@@ -240,6 +240,10 @@ export func save_shard(string id, string title, string artist, string root, stri
     //   还会把名额占满、拖累别的功能 ✗）
     var c1 = net.createClient()
     int round = 0
+    // ★ 2026-11-01：酷我 CDN 会**连续几片之后返回 `206` + 空正文**（实测：默认头 4 片后、
+    //   浏览器头 2 片后；每片新连接也一样，换连接能继续）⇒ 空正文不能当"下完"直接放弃，
+    //   要换一条新连接重试当前片。这里记连续失败次数，成功即清零 ✓
+    int emptyRetry = 0
     while round < 2 {
         round = round + 1
         int before = off
@@ -255,18 +259,44 @@ export func save_shard(string id, string title, string artist, string root, stri
             }
             string chunk = ""
             int crTotal = 0
+            int st = 0            // 本片 HTTP 状态（r 在 try 作用域里，下面诊断要用 ⇒ 提到外面）
             try {
                 // `replaceHeaders` 是覆盖（`addHeaders` 调多次会叠成两个 Range ✗）
                 c1.replaceHeaders(["Range: bytes=" + _str(off) + "-" + _str(off + SHARD - 1)])
                 var r = c1.get(u)
-                if not r.ok() { break }
+                st = r.statusCode
+                if not r.ok() {
+                    // ★ 2026-11-01：这几条原来是**全静默** break —— 酷我下载失败时控制台一句废话都没有，
+                    //   只能看到界面上的"下载失败（0 字节）"，分不清是直链过期、403 还是别的 ✗
+                    print("[dl] 第 " + _str(guard) + " 片 HTTP " + _str(r.statusCode) +
+                          "（off=" + _str(off) + "）err=" + r.error + "  url=" + u)
+                    break
+                }
                 crTotal = total_of(r.getHeader("Content-Range"))
                 chunk = r.rawBody()
             } catch e {
+                print("[dl] 第 " + _str(guard) + " 片抛异常：" + _str(e) + "（off=" + _str(off) + "）")
                 break
             }
             int n = chunk.byte_len()
-            if n <= 0 { break }
+            if n <= 0 {
+                // ★ 2026-11-01：`206` + 空正文 —— 换一条新连接重试**当前片**（不推进 off）。
+                //   连续 4 次都空才放弃（直链真过期了）；原来是直接 break ⇒ 一首歌下到几 MB
+                //   就报"下载中断"，用户点继续又从 .part 接着下，几 MB 后再次中断，永远下不完 ✗
+                emptyRetry = emptyRetry + 1
+                if emptyRetry > 4 {
+                    print("[dl] 第 " + _str(guard) + " 片连续空正文，放弃（off=" + _str(off) +
+                          " status=" + _str(st) + "）")
+                    break
+                }
+                try { c1.close() } catch eR { print("[dl] 重试前关客户端失败：" + _str(eR)) }
+                c1 = net.createClient()
+                // ⚠ 这里**不打日志**：酷我 CDN 每 4MB 左右就掐一次连接，一首无损要重试十几次
+                //   ⇒ 打出来会把控制台刷屏（用户实测后要求去掉 ✓）。真失败由下面的"连续 4 次"
+                //   分支报一行，用户只需要看到那一条。
+                continue
+            }
+            emptyRetry = 0
             // ② **边下边写**（不再攒在内存里到最后一次性写）：暂停/关窗都不丢已下部分 ✓
             try {
                 var fo = files.open(part, "ab")
@@ -280,8 +310,14 @@ export func save_shard(string id, string title, string artist, string root, stri
             off = off + n
             if total <= 0 and crTotal > 0 { total = crTotal }
             ch.send(["P", _str(off), _str(total)])
-            if total > 0 and off >= total { break }
-            if n < SHARD { break }                 // 服务端没按 Range 给 ⇒ 已经拿全了
+            if total > 0 {
+                if off >= total { break }
+                // ★ 2026-11-01：total 已知但**没下满** ⇒ 继续下一片，不要用 `n < SHARD` 收尾。
+                //   酷我 CDN 会返回不足一片的正文（实测 797344 / 660032 字节），旧逻辑把它
+                //   当成"已经拿全了"直接 break ⇒ 报"下载中断（4.9MB / 52.8MB）"✗
+            } else if n < SHARD {
+                break                              // 总长未知时，只能靠"没给满一片"判断已拿全
+            }
         }
         if off > before { break }                  // 这一轮有进展 ⇒ 正常结束
         // ③ 一片都没下进来（直链多半过期 / 403）⇒ **重新取直链**再试一次 ✓
