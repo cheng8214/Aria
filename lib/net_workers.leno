@@ -282,7 +282,23 @@ export func fetch_url(string url, string path, Channel ch, Channel? ctl = null) 
         ch.send([["ERR", "直链为空", path]])
         return
     }
-    string acc = ""
+    // ★★ 2026-10-31：**边下边写盘**，不再攒在内存里
+    //   原来是 `string acc = ""` + 每片 `acc = acc + chunk` —— 字符串拼接每次整份复制，
+    //   一首 110MB 无损 = 105 片（FF_SHARD=1MB）⇒ 累计分配 ≈ 105×55MB ≈ **5.8GB**
+    //   （实测峰值 6G，和这个算式对得上 ✗）
+    //   改成开文件逐片写：内存恒定 ~1MB（一片），与文件多大无关 ✓
+    //   `defer` 绑本函数作用域 ⇒ 正常结束 / 中途 return / 抛异常都会关 ✓
+    // ★★ 2026-10-31 二次修：改成由 LenoWeb 的**落盘通道**直接写文件（fetchToFile）
+    //   上一版虽然不累积 acc 了，但每片 `c.get()` 仍会在内存里造 3 份 1MB
+    //   （curl 的 64 个小块 + join 出的 _raw + 转码出的 body）⇒ 105 片下来几百 MB ✗
+    //   现在 curl 的写回调直接写文件，正文完全不进内存 ⇒ 内存恒定在几十 KB 级 ✓
+    try {
+        files.write(path, "")          // 建空文件（fetchToFile 以追加模式写）
+    } catch e0 {
+        print("[net] 建输出文件失败：" + _str(e0) + "   路径=" + path)
+        ch.send([["ERR", "建输出文件失败：" + _str(e0), path]])
+        return
+    }
     int off = 0
     int total = 0
     int guard = 0
@@ -302,31 +318,25 @@ export func fetch_url(string url, string path, Channel ch, Channel? ctl = null) 
                 return
             }
         }
-        string chunk = ""
-        int crTotal = 0
+        // ★ 正文不进内存：curl 的写回调直接落到文件（见 LenoWeb 的 _Sink）。
+        //   返回值 = 本片写入字节数；-1 = 失败
+        int n = -1
         try {
-            // 每片重设头：`replaceHeaders` 是**覆盖**（`addHeaders` 会叠加成两个 ✗）
-            c.replaceHeaders(["Range: bytes=" + _str(off) + "-" + _str(off + FF_SHARD - 1)])
-            var r = c.get(url)
-            if not r.ok() {
-                print("[net] 第 " + _str(guard) + " 片请求失败（ok=false，off=" + _str(off) + "）")
-                break
-            }
-            crTotal = ff_total_of(r.getHeader("Content-Range"))
-            chunk = r.rawBody()
+            n = c.fetchToFile(url, path, off, FF_SHARD)
         } catch e {
             print("[net] 第 " + _str(guard) + " 片抛异常：" + _str(e))
             break
         }
-        int n = chunk.byte_len()
         if n <= 0 {
-            print("[net] 第 " + _str(guard) + " 片拿到 0 字节（off=" + _str(off)
-                  + " 响应 ok / Content-Range 已取）⇒ 停止")
+            print("[net] 第 " + _str(guard) + " 片失败（off=" + _str(off) + "，返回 " + _str(n) + "）")
             break
         }
-        acc = acc + chunk
+        // 总长从响应头来（sink 模式下 Response.totalSize 恒为 0，不能用它 ✓）
+        if total <= 0 {
+            int ct = c.fullSize()
+            if ct > 0 { total = ct }
+        }
         off = off + n
-        if total <= 0 and crTotal > 0 { total = crTotal }
         // ⚠ 不要在这里 print 每片进度：一首无损近百片 ⇒ 控制台被刷屏（2026-10-30 移除 ✓）
         //   进度本来就走 `ch.send` 回给界面（下载列表里那根进度条），日志没有额外价值
         ch.send([["P", _str(off), _str(total), path]])
@@ -337,6 +347,8 @@ export func fetch_url(string url, string path, Channel ch, Channel? ctl = null) 
     if off <= 0 {
         // ★ 分片一片都没成 ⇒ **退回整文件下载**（能拿到就行，进度没了但别让功能死）
         //   常见原因：服务端不认 Range、`replaceHeaders` 把 UA 覆盖掉被拒、直链过期 ✓
+        //   ⚠ 此时输出文件已经被上面的 `files.open(path,"wb")` 建出来了（0 字节），
+        //     不删的话 `net.download` 往同一路径写没问题（覆盖），但失败时会留个空文件 ✗
         print("[net] 分片下载失败，改用整文件下载：" + path)
         try {
             net.download(url, path)
@@ -346,14 +358,17 @@ export func fetch_url(string url, string path, Channel ch, Channel? ctl = null) 
         }
         return
     }
-    try {
-        files.write(path, acc)
-    } catch e {
-        // ★ 这里失败过（目录不存在之类）⇒ 报 ERR 被上层当成"直链失效"，很误导
-        print("[net] 写盘失败：" + _str(e) + "   路径=" + path + "   字节=" + _str(acc.byte_len()))
-        ch.send([["ERR", "写盘失败：" + _str(e), path]])
-        return
-    }
+    // ★ 2026-10-31：数据已经**逐片写进文件**了（见循环里的 fetchToFile）⇒ 这里不再整份落盘。
+    //   原来这里是 `files.write(path, acc)` —— 那等于把已经攒好的 110MB 字符串再写一遍，
+    //   而且 `acc` 本身就是 6GB 的根源 ✓
+    //
+    // ★★ 下载完主动跑一次**完整 GC**：
+    //   刚才几十上百次请求在堆上留下大量已死的临时块（响应头、小块、路径字符串…）。
+    //   自动 GC 平时只做 Minor（年轻代），**Major 才走 HeapCompact 把空闲页还给 OS**；
+    //   而 Major 之后那次 compact 还有 60 秒节流 ⇒ 不主动触发的话，
+    //   任务管理器里的内存会一直挂着不降（看着像泄漏，其实只是没还回去 ✗）
+    //   `_gc()` 走的是 `gc_collect()` —— 它直接执行 Major GC ✓
+    try { _gc() } catch eG { print("[net] 收尾 GC 失败：" + _str(eG)) }
     // 成功这条也不打日志：界面已经有"下载完成"的系统通知 + 列表状态（2026-10-30 移除 ✓）
     ch.send([["OK", path]])
 }
