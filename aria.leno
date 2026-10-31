@@ -388,10 +388,14 @@ export struct Player {
     // 表格页副标题右侧的**文字按钮**（下载页的「全部暂停 / 全部开始」用它 ✓）
     string pageActionText = ""
     func():void pageAction = null
-    // 第二颗文字按钮：**危险动作**（下载页「全部删除」）—— 红字，和主按钮分开，
+    // 第二颗文字按钮：**危险动作**（下载页 / 最近播放页「全部删除」）—— 红字，和主按钮分开，
     //   2026-10-30 用户要求"下载列表要能全部删除，包括把正在下的停掉" ✓
+    //   2026-10-31 用户要求"最近播放也能全部删除" ⇒ 网格页也用这套字段 ✓
     string pageAction2Text = ""
     func():void pageAction2 = null
+    // 网格页卡片上那颗「删除」钮删什么：0 = 不显示 / 1 = 取消收藏（我喜欢）/ 2 = 去掉播放记录（最近播放）
+    //   `CardHooks.onDelete` 只有一根回调 ⇒ 靠这个字段区分当前页语义（两页不会同时存在 ✓）
+    int gridDelKind = 0
     // 歌词空态时浮在中间的「搜索歌词」钮（自动取不到歌词 ⇒ 用户手动兜底 ✓）
     Button lyrFindBtn
     Channel lyrFindCh              // 它跑在后台线程（要联网搜），回信走这里
@@ -1856,6 +1860,7 @@ Song nowSong
         pageAction = null
         pageAction2Text = ""
         pageAction2 = null
+        gridDelKind = 0
         // 旧页面的控件马上要被移出布局/销毁 ⇒ 登记表先清空（否则留着已销毁控件的引用 ✗）
         cardLikeBtns = []
         cardLikeKeys = []
@@ -1871,9 +1876,14 @@ Song nowSong
         if curNav == 1 or curNav == 2 {
             var bigSongs = page_songs(curNav)
             if bigSongs.len() > 0 {
-                // 只有「我喜欢」页给删除钮（删 = 取消收藏）；「最近播放」删了没意义 ✓
+                // 两页都给卡片删除钮：我喜欢 = 取消收藏；最近播放 = 只去掉播放记录
+                //   （★ 2026-10-31 用户要求：最近播放卡片上也能删，且要能「全部删除」✓）
+                if curNav == 2 {
+                    pageAction2Text = "全部删除"
+                    pageAction2 = func() { clear_recent() }
+                }
                 show_grid_page(page_name(curNav), "共 " + _str(bigSongs.len()) + " 首",
-                               bigSongs, curNav == 1)
+                               bigSongs, if curNav == 2 then 2 else 1)
                 return
             }
         }
@@ -3323,8 +3333,11 @@ Song nowSong
     // 大列表页：标题 + 副标题 + **虚拟网格**（只建可见卡片 ⇒ 上千条也不卡 ✓）
     //   与 show_table_page 同构，只是中间换成卡片墙；
     //   卡片怎么画仍归应用（`wide_card`），网格只管"哪些可见、摆哪、回收" ✓
-    // showDel：卡片上要不要多一颗「删除」按钮（只有「我喜欢」页给 —— 那里删 = 取消收藏 ✓）
-    pri func show_grid_page(string title, string sub, Array[Song] songs, bool showDel) {
+    // delKind：卡片上的「删除」钮删什么 —— 0 = 没有 / 1 = 取消收藏（我喜欢）/ 2 = 去掉播放记录（最近播放）
+    //   两页共用一套卡片，差别只在"删完之后动哪个数组"，由 `gridDelKind` 让 hooks.onDelete 分流 ✓
+    pri func show_grid_page(string title, string sub, Array[Song] songs, int delKind) {
+        bool showDel = delKind > 0
+        gridDelKind = delKind
         trackCards = false                 // 网格页：卡片会被 vg 回收复用 ⇒ 不登记引用
         pageRebuildOnLike = true           // 收藏变化会改列表成员（少一张/顺序）⇒ 只能重建 ✓
         drop_last_page()
@@ -3337,6 +3350,14 @@ Song nowSong
                                      pad_x: PAD, pad_y: 0, spacing: 8})
         hrow.add(ui.lbl(title, 25, C_TXT, true), {grow: 0, shrink: 0, align: 1})
         hrow.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+        // 危险动作（最近播放「全部删除」）：白底红字，口径与表格页的 pageAction2 完全一致 ✓
+        if pageAction2 != null and pageAction2Text != "" {
+            Button clr = SDL3.createButton({text: pageAction2Text, font_size: 11.5, w: 80, h: 28, radius: 14,
+                                            bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
+                                            text_color: #C0392BFF, border_color: C_LINE, padding: 8.0})
+            clr.on_click(func() { if pageAction2 != null { pageAction2() } })
+            hrow.add(clr, {grow: 0, shrink: 0, basis: 80, align: 1})
+        }
         mainCol.add(hrow, {grow: 0, shrink: 0, basis: 36, align: 3})
         HBox srow = SDL3.createHBox({x: 0, y: 0, w: 900, h: 18,
                                      pad_x: PAD, pad_y: 0, spacing: 8})
@@ -3359,7 +3380,8 @@ Song nowSong
                                                 bar_auto_hide: true, bar_hover_color: #A96E86F0})
         vg.set_builder(func(int i): any {
             if i < 0 or i >= songs.len() { return SDL3.createLabel({text: ""}) }
-            return cards.wide_card(songs[i], gcw, showDel, cardSize, hooks)
+            string dtip = if delKind == 2 then "从「最近播放」移除" else "从「我喜欢」删除"
+            return cards.wide_card(songs[i], gcw, showDel, cardSize, hooks, dtip)
         })
         mainCol.add(vg, {grow: 1, shrink: 1, align: 3})
         lastGrid = vg                 // 记下来，下次换页要 dispose ✓
@@ -4189,6 +4211,41 @@ Song nowSong
         refresh_after_like(sg)            // 网格页会按新列表重建：少一张、副标题数字也减 ✓
     }
 
+    // 「最近播放」卡片上的删除钮：**只去掉这条播放记录**
+    //   ⚠ 三件事都别做：不删磁盘文件（那是「本地音乐」页的事）、不动收藏、不停当前播放；
+    //   同一首按 歌名+歌手 判等 —— 与 push_recent 的去重口径一致 ✓
+    pri func remove_recent(Song sg) {
+        Array[Song] out = []
+        bool hit = false
+        for recentSongs to r {
+            if r.title == sg.title and r.artist == sg.artist { hit = true } else { out.add(r) }
+        }
+        if not hit { return }
+        recentSongs = out
+        save_library()                    // ★ 立刻落盘，重启后不会又冒出来 ✓
+        toast("已从「最近播放」移除：" + sg.title)
+        rebuild_content()                 // 网格页按新列表重建：少一张、副标题数字也减 ✓
+    }
+
+    // 「最近播放」页右上角「全部删除」：清空记录（先弹确认，说清"不删文件"）
+    //   ★ 2026-10-31 用户要求：最近播放要能一键全部删除 ✓
+    pri func clear_recent() {
+        if recentSongs.len() == 0 {
+            toast("最近播放已经是空的")
+            SDL3.markFrameRedraw()
+            return
+        }
+        SDL3.msgBox("全部删除",
+            ["会清空「最近播放」里的 " + _str(recentSongs.len()) + " 条播放记录。",
+             "只删记录，不会删除本地已下载的歌曲文件。"],
+            "全部删除", "取消", true, func() {
+                recentSongs = []
+                save_library()
+                toast("已清空最近播放")
+                rebuild_content()
+            })
+    }
+
     // 点 +：加进下载队列（目前没有歌单系统，先落到"下载"，等于收藏到本地 ✓）
     pri func queue_song(Song sg) {
         // ★ 高音质音源：不走酷我队列（sid 是网易云 id，酷我必然取不到地址 ✗）
@@ -4837,7 +4894,11 @@ Song nowSong
         hooks.onQueue = func(Song sg) { queue_song(sg) }
         // 「+」= 加入播放列表（不打断当前播放 ✓）
         hooks.onAddList = func(Song sg) { add_to_queue(sg) }
-        hooks.onDelete = func(Song sg) { unlike_song(sg) }
+        // 网格页卡片删除钮：我喜欢 = 取消收藏 / 最近播放 = 只去掉播放记录
+        //   （两页共用一根回调，靠 `gridDelKind` 分流 —— 页面上只有一份网格，不会串 ✓）
+        hooks.onDelete = func(Song sg) {
+            if gridDelKind == 2 { remove_recent(sg) } else { unlike_song(sg) }
+        }
         hooks.isPlaying = func(Song sg): bool { return is_now_playing(sg) }
         hooks.isLiked = func(Song sg): bool { return is_liked(ui.like_key(sg)) }
         hooks.onTrack = func(Song sg, Button b, ImageView iv) {

@@ -122,8 +122,11 @@ export func song_card(Song sg, CardHooks h): Card {
 }
 
 // ==================== 横卡：封面 + 歌名/歌手 + 一排图标 ====================
-//   showDel = 第四颗"删除"按钮（只在「我喜欢」页出现，删 = 取消收藏 ✓）
-export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h): HBox {
+//   showDel = 第四颗"删除"按钮（「我喜欢」/「最近播放」页出现）
+//   delTip  = 那颗钮的提示语 —— 两个页面删的**不是**一回事：
+//             我喜欢 = 取消收藏；最近播放 = 只去掉播放记录（★ 2026-10-31 用户要求可删）
+export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
+                      string delTip = "从「我喜欢」删除"): HBox {
     int pad = cs.pad_of(cw)
     int thumb = cs.thumb_of(cw)
     int btn = cs.btn_of(cw)
@@ -231,7 +234,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h): 
                                        w: btn, h: btn, radius: btn / 2,
                                        bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                        padding: 0.0, border: false, shadow: false,
-                                       tip: "从「我喜欢」删除"})
+                                       tip: delTip})
         Song s6 = sg
         xb.on_click(func() { h.onDelete(s6) })
         acts.add(xb, {grow: 0, shrink: 0, basis: btn, align: 1})
