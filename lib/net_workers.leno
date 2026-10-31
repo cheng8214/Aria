@@ -361,14 +361,6 @@ export func fetch_url(string url, string path, Channel ch, Channel? ctl = null) 
     // ★ 2026-10-31：数据已经**逐片写进文件**了（见循环里的 fetchToFile）⇒ 这里不再整份落盘。
     //   原来这里是 `files.write(path, acc)` —— 那等于把已经攒好的 110MB 字符串再写一遍，
     //   而且 `acc` 本身就是 6GB 的根源 ✓
-    //
-    // ★★ 下载完主动跑一次**完整 GC**：
-    //   刚才几十上百次请求在堆上留下大量已死的临时块（响应头、小块、路径字符串…）。
-    //   自动 GC 平时只做 Minor（年轻代），**Major 才走 HeapCompact 把空闲页还给 OS**；
-    //   而 Major 之后那次 compact 还有 60 秒节流 ⇒ 不主动触发的话，
-    //   任务管理器里的内存会一直挂着不降（看着像泄漏，其实只是没还回去 ✗）
-    //   `_gc()` 走的是 `gc_collect()` —— 它直接执行 Major GC ✓
-    try { _gc() } catch eG { print("[net] 收尾 GC 失败：" + _str(eG)) }
     // 成功这条也不打日志：界面已经有"下载完成"的系统通知 + 列表状态（2026-10-30 移除 ✓）
     ch.send([["OK", path]])
 }
