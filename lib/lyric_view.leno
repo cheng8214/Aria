@@ -14,6 +14,7 @@ import "SDL3" as SDL3
 import "./lyric.leno" as lyr
 import "./ui_kit.leno" as ui
 import strings
+import maths       // clamp / lerp / abs（插值与夹取一律用它，别手写 if ✗）
 use SDL3.(Canvas, Font, Renderer, Color)
 use lyr.Lrc
 
@@ -140,9 +141,7 @@ export struct LyricView {
         float t0 = data.secs[li]
         float t1 = if li + 1 < data.secs.len() then data.secs[li + 1] else t0 + 4.0
         if t1 <= t0 { return _float(cnt) }
-        float p = (pos - t0) / (t1 - t0)
-        if p < 0.0 { p = 0.0 }
-        if p > 1.0 { p = 1.0 }
+        float p = maths.clamp((pos - t0) / (t1 - t0), 0.0, 1.0)
         return p * _float(cnt)
     }
 
@@ -156,8 +155,7 @@ export struct LyricView {
         idx = ni
         fade = 0.0                                 // 新句淡入（落雪同样处理 ✓）
         float iy = PAD_LYR + _float(if ni < 0 then 0 else ni) * LH + LH / 2.0
-        target = iy - viewH / 2.0
-        if target < 0.0 { target = 0.0 }
+        target = maths.max(iy - viewH / 2.0, 0.0)   // 首句以上不留白（负数夹到 0 ✓）
         if first {
             // 第一次定位（进页面 / 换歌后第一句）**直接就位**：
             //   否则会从 0 滑到中间那句，像"整页在飘" ✗
@@ -169,10 +167,7 @@ export struct LyricView {
             animTo = target
             animT = 0.0
             // 距离越远给的时间略长（封顶，别让长跳变成"慢动作"✓）
-            float d = animTo - animFrom
-            if d < 0.0 { d = -d }
-            animDur = 0.30 + d * 0.0006
-            if animDur > 0.62 { animDur = 0.62 }
+            animDur = maths.clamp(0.30 + maths.abs(animTo - animFrom) * 0.0006, 0.30, 0.62)
         }
         SDL3.markFrameRedraw()                     // 起一帧，之后由 draw 接力（见 step_anim 末尾）
     }
@@ -186,23 +181,22 @@ export struct LyricView {
         float dt = 0.0
         if lastMs > 0 { dt = _float(nowMs - lastMs) / 1000.0 }
         lastMs = nowMs
-        if dt < 0.0 { dt = 0.0 }
         // 卡顿 / 窗口挂起后回来（dt 可能几秒）⇒ 这一帧别把整段路走完（会像"闪一下"✗）
-        if dt > 0.12 { dt = 0.12 }
+        dt = maths.clamp(dt, 0.0, 0.12)
         if animT < 1.0 {
-            animT = animT + dt / animDur
-            if animT > 1.0 { animT = 1.0 }
-            float t = animT
+            animT = maths.clamp(animT + dt / animDur, 0.0, 1.0)
             // smoothstep：3t²-2t³ —— 起手和收尾都慢、中间快 ⇒ 平缓（线性会"嗒"地停下 ✗）
-            off = animFrom + (animTo - animFrom) * (t * t * (3.0 - 2.0 * t))
-            if animT >= 1.0 { off = animTo }
+            //   ⚠ maths 没有 smoothstep（它只有 clamp/lerp/三角/对数这些），
+            //     所以这条多项式留在应用侧；要收进标准库就得动 C 模块（见 maths.c）
+            float t = animT
+            off = maths.lerp(animFrom, animTo, t * t * (3.0 - 2.0 * t))
+            if animT >= 1.0 { off = animTo }       // 收尾钉死，避免浮点残留导致一直"没到位"
         } else if off != target {
             // 兜底：窗口尺寸变化等让 target 变了但没有换行 ⇒ 直接跟上
             off = target
         }
         if fade < 1.0 {
-            fade = fade + dt / 0.26                // 约 0.26s 淡入完
-            if fade > 1.0 { fade = 1.0 }
+            fade = maths.clamp(fade + dt / 0.26, 0.0, 1.0)   // 约 0.26s 淡入完
         }
     }
 
@@ -267,9 +261,7 @@ export struct LyricView {
         for cps to cp {
             string one = strings.from_codepoint(cp)
             if one == "" or k >= cws.len() { continue }
-            float f = sung - _float(k)
-            if f < 0.0 { f = 0.0 }
-            if f > 1.0 { f = 1.0 }
+            float f = maths.clamp(sung - _float(k), 0.0, 1.0)   // 字内进度 0~1
             Color hi = ui.fade_color(#E76F9BFF, _int(90.0 + 165.0 * fade))
             r.drawText(f20, one, r.snapX(x0 + cxs[k]), r.snapY(y), ui.lerp_color(dim, hi, f))
             k = k + 1
