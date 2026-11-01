@@ -185,11 +185,10 @@ export struct LyricView {
         dt = maths.clamp(dt, 0.0, 0.12)
         if animT < 1.0 {
             animT = maths.clamp(animT + dt / animDur, 0.0, 1.0)
-            // smoothstep：3t²-2t³ —— 起手和收尾都慢、中间快 ⇒ 平缓（线性会"嗒"地停下 ✗）
-            //   ⚠ maths 没有 smoothstep（它只有 clamp/lerp/三角/对数这些），
-            //     所以这条多项式留在应用侧；要收进标准库就得动 C 模块（见 maths.c）
-            float t = animT
-            off = maths.lerp(animFrom, animTo, t * t * (3.0 - 2.0 * t))
+            // 平滑缓动：maths.smoothstep（3t²-2t³，2026-11-01 收进标准库）
+            //   起手和收尾都慢、中间快 ⇒ 平缓（线性会"嗒"地停下 ✗）
+            //   实测原生调用与手写多项式同速（差 < 2ns，见 Leno tools/bench_smoothstep.leno ✓）
+            off = maths.lerp(animFrom, animTo, maths.smoothstep(animT))
             if animT >= 1.0 { off = animTo }       // 收尾钉死，避免浮点残留导致一直"没到位"
         } else if off != target {
             // 兜底：窗口尺寸变化等让 target 变了但没有换行 ⇒ 直接跟上
