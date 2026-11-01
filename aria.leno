@@ -2041,20 +2041,33 @@ Song nowSong
             // 用**比例列宽**（`col_ratios`）：控件按当前宽度实时折算 ⇒ 窗口缩放自动跟随，
             //   不用再监听 resize 重建；图标列（16+6）由控件自己从总宽里扣掉 ✓
             float tw2 = _float(cardSize.content_w())
+            // ★ 2026-11-01：**歌手页不要「大小」列** —— 酷我 artistMusic 只给时长/专辑，
+            //   不给歌曲体积 ⇒ 那一列永远是空的，看着像漏数据 ✗（搜索结果有体积，照旧 5 列 ✓）
+            //   哪天真拿到体积，把下面 artistTbl 的三行还原成 5 列即可
+            bool artistTbl = curNav == -3
+            Array[string] tblHdrs = if artistTbl
+                                    then ["", "歌曲", "专辑", "时长"]
+                                    else ["", "歌曲", "专辑", "时长", "大小"]
+            Array[float] tblRatios = if artistTbl
+                                     then [0.06, 0.60, 0.23, 0.10]
+                                     else [0.06, 0.52, 0.22, 0.10, 0.09]
+            Array[int] tblAligns = if artistTbl
+                                   then [1, 0, 0, 1]
+                                   else [1, 0, 0, 1, 1]
             tbSearch = SDL3.createTable({x: 0, y: 0, w: tw2, h: 420.0,   // 高度由布局撑满 ✓
                                          item_h: rowH, header_h: 32, font_size: 13,
-                                         headers: ["", "歌曲", "专辑", "时长", "大小"],
+                                         headers: tblHdrs,
                                          row_numbers: false,             // 序号改成普通列（数字 / 播放图切换 ✓）
                                         // 右击菜单样式透传（Table 内部自建 MenuBar）：图标 24 = 48 源图的一半 ✓
                                         // 字号 12.5：菜单默认 15 在浅色小面板里又大又粗，看着别扭 ✗
                                         ctx_image_size: 16.0, ctx_item_h: 28.0, ctx_font_size: 12.5,
                                          // 合计 0.99（留 1% 余量，避免浮点累加恰好顶满 ✓）
-                                         col_ratios: [0.06, 0.52, 0.22, 0.10, 0.09],
-                                         aligns: [1, 0, 0, 1, 1],
+                                         col_ratios: tblRatios,
+                                         aligns: tblAligns,
                                          // **表头文字居中**（表体仍按列语义对齐 ✓）
                                          // 表头与数据列**同对齐** ——
                                          //   原来表头一律居中、下面内容左对齐，看着是两套排版 ✗
-                                         header_aligns: [1, 0, 0, 1, 1],
+                                         header_aligns: tblAligns,
                                          // 行图标：`image_col` 把该列画成 [图标 + 文字]，
                                          //   配 `image_path` 给**默认图标**⇒ 不用逐行 set_row_image ✓
                                          // 封面由**行控件**自己画（见下面的 set_cell_builder）✓
@@ -2883,8 +2896,8 @@ Song nowSong
 
             netSongs.add(sg)
             netIds.add(r[0])
-            // 列：歌曲（行控件）/ 专辑 / 时长 / 大小（接口不给体积 ⇒ 留空 ✓）
-            netRows.add(["", "", r[3], sg.dur, ""])
+            // 列：歌曲（行控件）/ 专辑 / 时长 —— 歌手页**没有「大小」列**（接口不给体积 ✓）
+            netRows.add(["", "", r[3], sg.dur])
         }
         int added = netSongs.len() - before
         if not append {
