@@ -24,6 +24,7 @@
 //   set ARIA_NAV=1                    # 启动就切到某个导航页（验"点导航真的换页" ✓）
 //   set ARIA_SEARCH=周杰伦            # 启动就搜酷我（联网；封面按拍补，缓存到临时目录 ✓）
 //   set ARIA_HOVERAT=20 + set ARIA_HOVERXY=320,200   # 第 N 拍把鼠标移到 (x,y)（验悬停效果 ✓）
+//   set ARIA_WHEEL=70:-100,90:-100   # 第 N 拍在结果表上注入滚轮（dy 负=向下；验"滚到底自动续页" ✓）
 import "SDL3" as SDL3
 import "./music_data.leno" as data
 import "web_net" as net
@@ -83,6 +84,10 @@ const int SIDE_W = 184       // 侧栏宽
 //   ★ 已改成虚拟滚动（只保留可见区附近的卡片）⇒ 页数不再受内存限制，
 //     给个很大的上值只为防止接口无限返回同内容（真正兜底靠 near_bottom 判空页 ✓）
 const int PL_MAX_PAGE = 200
+
+// 歌手页每页多少首（酷我 artistMusic 的 rn；实测 rn=100 一次约 118KB ✓）
+//   滚到接近底部就再拉一页 ⇒ 100 / 200 / 300…（封顶 artistTotal，周杰伦 1709）
+const int ARTIST_PAGE_N = 100
 
 const int TOP_H = 58         // 顶栏
 const int BAR_H = 66         // 底部播放条（82 太高，参考图约 60~66）
@@ -454,6 +459,19 @@ export struct Player {
     // 圆形头像控件登记：头像下到一张就**就地**换图（整页重建会闪 ✗）
     Array[ImageView] artAvatars = []
     Array[string] artKeys = []
+    // ---- 歌手页（curNav = -3）：走酷我**歌手专用接口**（lib/kuwo_artist.leno 的 page()）----
+    //   首屏 100 首，滚到底自动续 100（`tbSearch.near_bottom`，2026-11-01 给 Table 补的 ✓）
+    Channel apageCh               // 回信：["META", 总数, artistid, 歌手名] + 每首一行
+    string artistId = ""          // 当前歌手的 artistid（空 = 还没查到）
+    int artistTotal = 0           // 该歌手歌曲总数（周杰伦 1709）
+    int artistPageNo = 0          // 已请求到第几页（pn 从 1 开始）
+    bool artistMore = false       // 正在加载下一页（防重入 ✓）
+    // 结果表的行控件：**提成字段**才能"只追加、不重建"
+    //   （滚到底续页时整页重建会把滚动位置打回顶部 ✗）
+    Array[HBox] tblRowV = []
+    Array[HBox] tblNumL = []
+    Array[Canvas] tblNumI = []
+    RowHooks tblHooks
     // 歌单详情（curNav = 6）
     Channel plSongsCh
     string plArg = ""             // 当前打开的歌单 id
@@ -558,6 +576,8 @@ Song nowSong
     int click3At = 0
     string click3Raw = ""
     int lyricAt = 0           // >0 ⇒ 第 N 拍切到歌词页（只切页，不碰播放 ✓）
+    // ARIA_WHEEL="at:dy,..."：第 N 拍在结果表上注入滚轮（验"滚到底自动续页"✓）
+    Array[string] wheelSteps = []
 
 
     // ==================== 入口 ====================
@@ -595,6 +615,7 @@ Song nowSong
         plSongsCh = threads.channel(4)        // 歌单详情：歌曲回信
         artistCh = threads.channel(4)         // 发现页：热门歌手列表回信
         avatarCh = threads.channel(32)        // 热门歌手的头像（一张一条 ⇒ 容量给大点 ✓）
+        apageCh = threads.channel(8)          // 歌手页：一页 100 首一条消息 ✓
         SDL3.setTheme(appTheme())             // 粉主题：Table / Edit / 滚动条都跟着变粉 ✓
 
         // 字体可切换（必须在建任何控件**之前**设定，字体会在控件创建时加载）：
@@ -1000,6 +1021,12 @@ Song nowSong
             lastKw = ""
             nowSid = ""
             hasTable = false
+            // ★ 2026-11-01：切页时**必须**清掉"搜索中"标记。
+            //   `on_kuwo_search` 开头是 `if searching { return }` ⇒ 一旦哪次请求的回信没被处理
+            //   （比如歌手页的回信因为名字对不上被丢掉），这个标记就永远为真，
+            //   于是"点什么都没反应、搜索全无响应"——看着像网络全卡死 ✗
+            searching = false
+            artistMore = false
             // ★ 输入框里的关键词也是"搜索态"：`on_change` 会把它写进 query，
             //   而 build_content 在 query != "" 时走搜索分支 ⇒ 框里留着字，点哪个导航
             //   都显示"没有找到匹配的歌曲"（框里有内容就切不动）
@@ -1981,27 +2008,29 @@ Song nowSong
         if netSongs.len() > 0 and curNav != -4 and curNav != -2 and curNav != -6 {
             int rowH = 58
             // 每行一个行控件（封面 + 歌名/歌手 + ♥/⬇）—— 第 0 列交给它渲染 ✓
-            Array[HBox] srowV = []
-            RowHooks shk = new RowHooks()
-            shk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
-            shk.onLike = func(Song sg2) { toggle_song_like(sg2) }
-            shk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
-            shk.revealIcon = "download.png"
-            shk.revealTip = "下载到本地"
-            shk.onReveal = func(Song sg2) { queue_song(sg2) }
-            shk.showCover = false          // 不要行首那枚占位音符图（列表更干净 ✓）
+            // ⚠ 这些数组是**字段**（不是局部变量）：歌手页滚到底续页时要往同一张表里
+            //   追加行，闭包里得能读到"后来加进去的那些" ✓
+            tblRowV = []
+            tblHooks = new RowHooks()
+            tblHooks.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+            tblHooks.onLike = func(Song sg2) { toggle_song_like(sg2) }
+            tblHooks.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }   // ♥ 登记：取消喜欢时就地换图标 ✓
+            tblHooks.revealIcon = "download.png"
+            tblHooks.revealTip = "下载到本地"
+            tblHooks.onReveal = func(Song sg2) { queue_song(sg2) }
+            tblHooks.showCover = false     // 不要行首那枚占位音符图（列表更干净 ✓）
             for netSongs to it {
-                srowV.add(rv.song_row(it, _float(rowH), shk))
+                tblRowV.add(rv.song_row(it, _float(rowH), tblHooks))
             }
             // 序号列：数字 ↔ 播放图（点了播这一行）
-            Array[HBox] numL = []
-            Array[Canvas] numI = []
+            tblNumL = []
+            tblNumI = []
             for 0 : netSongs.len() - 1 to i {
                 int ri0 = i
                 // 序号列：数字 ↔ 播放钮（工厂在 `page_widgets`，五张表共用一套 ✓）
                 Array[Widget] nc = pw.number_cell(i, rowH, func() { play_net_row(ri0) })
-                numL.add(nc[0] as HBox)
-                numI.add(nc[1] as Canvas)
+                tblNumL.add(nc[0] as HBox)
+                tblNumI.add(nc[1] as Canvas)
             }
             // 列与 LenoMusic 的搜索页同一套口径（歌名/歌手/专辑/时长/格式/大小/来源），
             //   列宽合计 826 ≤ 内容宽 840 ⇒ 最右列不会被裁掉 ✓（LenoMusic 记过这个账）
@@ -2038,22 +2067,38 @@ Song nowSong
                                          sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
                                          sep_color: C_TRANS, border: false,          // 去外框/分隔线 ✓
                                          empty_text: "没有结果"})
-                                         tbSearch.set_rows(netRows)
+                                         // ⚠⚠ 必须传**副本**：`Table.set_rows` 存的是同一个数组引用
+                                         //   （`_rows = rs`），而 `add_row` 是往它尾部追加 ⇒
+                                         //   续页时 `add_row(netRows[ri])` 会把行又塞回 netRows 自己，
+                                         //   结果"数据行翻倍、只有前一半有行控件"（200 行之后光秃秃 ✗）
+                                         Array[Array[string]] rowsCopy = []
+                                         for netRows to rr { rowsCopy.add(rr) }
+                                         tbSearch.set_rows(rowsCopy)
                                          // 第 0 列交给行控件；`cell_interactive` 让 ♥/⬇ 能点 ✓
                                          tbSearch.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
-                                             if row < 0 or row >= srowV.len() { return null }
+                                             if row < 0 or row >= tblRowV.len() { return null }
                                              if col == 0 {
                                                  Widget? nw = null
                                                  // 正在播的这一行 ⇒ 跳动音柱（优先于 hover 的播放钮 ✓）
                                                  if row < netSongs.len() and is_now_playing(netSongs[row]) { nw = beatCv }
-                                                 else if hovered { nw = numI[row] }
-                                                 else { nw = numL[row] }
+                                                 else if hovered { nw = tblNumI[row] }
+                                                 else { nw = tblNumL[row] }
                                                  return nw
                                              }
-                                             if col == 1 { return srowV[row] }
+                                             if col == 1 { return tblRowV[row] }
                                              return null
                                              })
                                          tbSearch.set_cell_interactive(true)
+                                         // ★ 2026-11-01：滚到底自动续页（歌手页；别的表 artistTotal=0 ⇒ 不会触发）
+                                         //   ⚠ 必须在这里设（**add 进布局之前**）：Widget 是 struct，
+                                         //     布局里那份副本是 add 时拷过去的 —— 之后再设只设到我们这份副本上 ✗
+                                         tbSearch.on_reach_bottom(func() {
+                                             if curNav == -3 and not searching and not artistMore {
+                                                 if artistTotal > 0 and netSongs.len() < artistTotal {
+                                                     load_more_artist()
+                                                 }
+                                             }
+                                         }, 240.0)
                                           // ★ 只有**双击**才播放：单击 = 选中、右键 = 菜单（之前挂 on_select 会让右击也开播 ✗）
                                          //   行号一律过 `source_row`（表头排序后显示行 ≠ 数据行 ✓）
                                          tbSearch.on_dbl_click(func(int row, int col) { play_net_row(row) })
@@ -2765,32 +2810,19 @@ Song nowSong
             }
             // （旧的两音源混合兜底已彻底删除：现在音源由搜索框旁的按钮决定，
             //   各搜各的、结果不混 —— 见 on_kuwo_search 的 g_source 分支 ✓）
-            if curNav == -3 and artistArg != "" {
-                // 歌手页的搜索是**按歌手名**搜的：标题/副标题按歌手说话
-                //   （原来落成 "搜索结果 + 小酷「」" —— lastKw 是空的 ✗）
-                netMsg = "歌手：" + artistArg + " · " + _str(got.len()) + " 首（双击行播放）"
-            } else {
-                netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
-                // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
-                //   ⚠ 歌手页那次**不要**覆盖快照（否则「搜索结果」里是一堆"小酷「」"✗）
-                lastSongs = got
-                lastRows = trows
-                lastIds = ids
-                lastKwSaved = lastKw
-                hasLastSearch = true
-            }
-            // 侧栏「搜索结果」的计数只跟**真正的搜索**走（歌手页那次别改它 ✓）
-            if curNav != -3 {
-                searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
-                searchBtn.set_text_color(C_ACCENT)
-            }
+            netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
+            // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
+            //   （歌手页走的是 kart.page，不经过这里 ⇒ 不会污染这份快照 ✓）
+            lastSongs = got
+            lastRows = trows
+            lastIds = ids
+            lastKwSaved = lastKw
+            hasLastSearch = true
+            searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
+            searchBtn.set_text_color(C_ACCENT)
             query = ""
-            // ★ 2026-11-01：**歌手页不要被改成 0**。
-            //   原来搜索回来一律 `curNav = 0` ⇒ 人在歌手页、程序以为是首页：
-            //   ← 退出去再 → 前进回来时历史里的 (-3, 歌手名) 已经"对不上当前页"，
-            //   而且从歌手页点歌名时压栈的"来源页"也记成了首页 ⇒ 返回落到首页 ✗
-            if curNav != -3 { curNav = 0 }
-            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], curNav == 0 and i == 0) }
+            curNav = 0
+            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == 0) }
             for 0 : plBtns.len() - 1 to i {
                 plBtns[i].set_text_color(C_TXT_MID)
                 plBtns[i].set_bg_color(C_TRANS)
@@ -2804,6 +2836,97 @@ Song nowSong
             rebuild_content()
         }
         SDL3.markFrameRedraw()
+    }
+
+    // ==================== 歌手页（酷我专用接口，★ 2026-11-01）====================
+    //   协议见 lib/kuwo_artist.leno 的 page()：首行 META(总数, artistid, 名字, 第几页)，之后每首一行
+    //   首屏 100 首；滚到接近底部由 on_tick 调 load_more_artist() 续页 ✓
+    pri func apply_artist_page(Array[Array[string]] msg) {
+        if msg.len() == 0 { return }
+        Array[string] meta = msg[0]
+        if meta.len() < 4 or meta[0] != "META" { return }
+        // 过期回信（连着点两个歌手 / 换了歌手的回信才到）⇒ 丢掉 ✗
+        if meta[3] != "" and meta[3] != artistArg {
+            print("[artist] 丢弃过期回信：" + meta[3] + "（当前 " + artistArg + "）")
+            return
+        }
+        if curNav != -3 {
+            // 已经离开歌手页 ⇒ 别让"正在加载"标记把后续搜索全挡住（见 set_nav 的注释 ✓）
+            searching = false
+            artistMore = false
+            return
+        }
+        int pn = if meta.len() > 4 then _int(meta[4]) else 1
+        bool append = pn > 1
+        artistMore = false
+        artistTotal = _int(meta[1])
+        if meta[2] != "" { artistId = meta[2] }
+        searching = false
+        if not append {
+            netSongs = []
+            netRows = []
+            netIds = []
+        }
+        int before = netSongs.len()
+        for 1 : msg.len() - 1 to k {
+            Array[string] r = msg[k]
+            if r.len() < 5 or r[0] == "" { continue }
+            Song sg = new Song()
+            sg.sid = r[0]
+            sg.title = r[1]
+            sg.artist = r[2]
+            if r.len() > 6 and r[6] != "" {
+                sg.ext = r[6]
+                if r[6] == "flac" { sg.tag = "无损" }
+            }
+            sg.dur = ui.fmtTime(_float(_int(r[4])))
+
+            netSongs.add(sg)
+            netIds.add(r[0])
+            // 列：歌曲（行控件）/ 专辑 / 时长 / 大小（接口不给体积 ⇒ 留空 ✓）
+            netRows.add(["", "", r[3], sg.dur, ""])
+        }
+        int added = netSongs.len() - before
+        if not append {
+            netMsg = if netSongs.len() == 0
+                     then "没有查到「" + artistArg + "」的歌"
+                     else "歌手：" + artistArg + " · 共 " + _str(artistTotal) + " 首（双击行播放）"
+            rebuild_content()
+        } else {
+            // 续页：**不重建**（整页重建会把滚动位置打回顶部 ✗）⇒ 只往现有表里追加行
+            append_artist_rows(added)
+            netMsg = "歌手：" + artistArg + " · 已加载 " + _str(netSongs.len()) + " / " +
+                     _str(artistTotal) + " 首（双击行播放）"
+            print("[artist] 续页 " + _str(pn) + "：追加 " + _str(added) + " 首，共 " +
+                  _str(netSongs.len()) + " / " + _str(artistTotal))
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // 把最近新增的 `added` 首建成行控件 + 追加进表格（索引 = tblRowV.len() 起）
+    pri func append_artist_rows(int added) {
+        if not hasTable or added <= 0 { return }
+        int rowH = 58
+        for 0 : added - 1 to k {
+            int ri = tblRowV.len()
+            if ri >= netSongs.len() { break }
+            tblRowV.add(rv.song_row(netSongs[ri], _float(rowH), tblHooks))
+            // ⚠ 序号列的回调要绑**这一行**的下标 ⇒ 每轮建一个局部 int（闭包捕获按次 ✓）
+            Array[Widget] nc = pw.number_cell(ri, rowH, func() { play_net_row(ri) })
+            tblNumL.add(nc[0] as HBox)
+            tblNumI.add(nc[1] as Canvas)
+            tbSearch.add_row(netRows[ri], "")
+        }
+    }
+
+    // 续一页（滚到底自动调；也供"重试"用）
+    pri func load_more_artist() {
+        if artistMore or artistId == "" { return }
+        if artistTotal > 0 and netSongs.len() >= artistTotal { return }
+        artistMore = true
+        artistPageNo = artistPageNo + 1
+        print("[artist] 请求第 " + _str(artistPageNo) + " 页（已有 " + _str(netSongs.len()) + " 首）")
+        threads.start(kart.page, artistArg, artistId, artistPageNo, ARTIST_PAGE_N, apageCh)
     }
 
     // 表格里点一行 ⇒ 播放那首
@@ -3717,14 +3840,24 @@ Song nowSong
     pri func nav_apply(int nav, string arg) {
         curArg = arg                    // 记住当前页的参数（进歌词页时要把"来源页"压进栈 ✓）
         if nav == -3 {
+            // ★ 2026-11-01：改走**歌手专用接口**（以前是拿歌手名当关键词去 search，
+            //   只有 30 首、还会混进同名歌手的歌）。首屏 100 首，滚到底再续 ✓
             artistArg = arg
             curNav = -3
-            searchTitle = arg                  // 结果表标题直接写歌手名（下面搜索完会落到那张表 ✓）
-            netMsg = "歌手：" + arg + " · 正在搜索…"
+            searchTitle = arg                  // 结果表标题直接写歌手名 ✓
+            artistId = ""
+            artistTotal = 0
+            artistPageNo = 1
+            artistMore = false
+            netSongs = []
+            netRows = []
+            netIds = []
+            hasTable = false
             searching = true
+            netMsg = "歌手：" + arg + " · 正在加载…"
             rebuild_content()
             sv.set_scroll(0.0, 0.0)
-            threads.start(workers.search, arg, 30, searchCh)
+            threads.start(kart.page, arg, "", 1, ARTIST_PAGE_N, apageCh)
         } else if nav == -6 {
             // 歌词页：进页面就取歌词（同一首不重复取，见 request_lyric ✓）
             curNav = -6
@@ -5205,6 +5338,15 @@ Song nowSong
                 mpl = plCh.try_receive()
             }
         }
+        // ① 歌手页：一页 100 首（首行 META：总数 / artistid / 名字 / 第几页）
+        if apageCh != null {
+            var mpa = apageCh.try_receive()
+            while mpa != null {
+                var prows = mpa as Array[Array[string]]
+                if prows != null { apply_artist_page(prows) }
+                mpa = apageCh.try_receive()
+            }
+        }
         // ① 发现页「热门歌手」：列表回信
         if artistCh != null {
             var mart = artistCh.try_receive()
@@ -5757,6 +5899,21 @@ Song nowSong
             if beatPhase[0] > 1000.0 { beatPhase[0] = 0.0 }
         }
 
+        // ARIA_WHEEL="at:dy,at:dy"：第 at 拍在结果表上注入一次滚轮（dy 负 = 向下滚）
+        //   2026-11-01 给 SDL3 补了 testWheelAt —— 之前无头环境根本验不了"滚到底加载" ✓
+        if wheelSteps.len() > 0 {
+            var w0 = strings.split(wheelSteps[0], ":")
+            if w0.len() >= 2 {
+                int wAt = _int(w0[0])
+                if steps == wAt {
+                    wheelSteps.remove(0)
+                    SDL3.testWheelAt(win.getID(), 620.0, 420.0, _float(w0[1]))
+                    print("[wheel] 第 " + _str(wAt) + " 拍注入滚轮 dy=" + w0[1] +
+                          "（当前 " + _str(netSongs.len()) + " 行）")
+                }
+            }
+        }
+
         // 发现页「热门歌手」：第一次切到这个 Tab 才去拉**歌手列表**
         //   （放 tick 里而不是 Tab 回调里：回调里 rebuild_content 会把正在切页的
         //     TabControl 销毁，很危险 ✗；这里已经是"页面之外"的一拍，重建最安全 ✓）
@@ -5952,6 +6109,11 @@ Song nowSong
         if hv != null { hoverAt = _int(_str(hv)) }
         var ly = _env("ARIA_LYRIC")
         if ly != null { lyricAt = _int(_str(ly)) }
+        var tw = _env("ARIA_WHEEL")
+        if tw != null {
+            var tws = strings.split(_str(tw), ",")
+            for tws to oneStep { wheelSteps.add(oneStep) }
+        }
         var cvt = _env("ARIA_COVERTEST")
         if cvt != null { coverTestAt = _int(_str(cvt)) }
         var c2 = _env("ARIA_CLICK2")

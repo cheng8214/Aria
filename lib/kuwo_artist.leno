@@ -15,6 +15,8 @@ import "web_net" as net
 import strings
 import dirs
 import files
+import jsons
+use net.(HttpClient, Response)
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
 const URL = "https://www.kuwo.cn/singers"
@@ -100,6 +102,119 @@ export func hot(int limit, Channel ch) {
         print("[artist] 取热门歌手失败：" + _str(e))
     }
     ch.send(out)
+}
+
+// ==================== 歌手页（专用接口，★ 2026-11-01）====================
+// 之前歌手页是拿歌手名去 `search` 按关键词搜（30 条，还会混进同名歌手的歌 ✗）。
+// 酷我其实有专用接口（实测 2026-11-01 全部可用，只要 kw_token + csrf，**不需要 Secret**）：
+//   ① 按名字拿 artistid：http://search.kuwo.cn/r.s?...&ft=artist
+//      返回 `abslist[]` 里每条有 ARTIST / ARTISTID（单引号伪 JSON，jsons.decode 能解 ✓）
+//   ② 歌手歌曲：http://wapi.kuwo.cn/api/www/artist/artistMusic?artistid=&pn=&rn=
+//      `data.total` = 该歌手歌曲总数（周杰伦 1709）；`data.list[]` 每条：
+//        rid / name / artist / album / duration / pic120（专辑封面）/ hasLossless
+//      ⚠ `pn` 是**页码**（从 1 开始），不是 search 那边的偏移量 —— 别抄错 ✗
+//   ③ 歌手详情（暂未用到，留着）：http://wapi.kuwo.cn/api/www/artist/artistInfo?artistid=
+//      返回 musicNum / albumNum / artistFans / pic300
+//
+// 回信协议（一次请求一条消息）：
+//   ["META", 总数, artistid, 歌手名]              ← 第一条
+//   [rid, 歌名, 歌手, 专辑, 秒, 封面URL, "flac"/""] ← 之后每首一行
+const int PAGE_MAX_RN = 200          // 单页上限（再大响应就几 MB 了）
+
+func api_headers(HttpClient c) {
+    c.setUserAgent(UA)
+    c.addHeaders(["Cookie: kw_token=test123", "csrf: test123",
+                  "Referer: https://www.kuwo.cn/"])
+}
+
+// 按歌手名反查 artistid（取第一条；查不到返回 ""）
+//   ⚠ **不能用 jsons.decode**：这个老接口的 `desc`（歌手简介）里有**非法 UTF-8 字节**，
+//     整份解析会直接失败（实测 HTTP 200 / 59KB，decode 返回 null ✗）。
+//     我们只要一个数字 ⇒ 直接在原文里抠 `'ARTISTID':'336'` 最稳 ✓
+func find_id(HttpClient c, string name): string {
+    if name == "" { return "" }
+    string url = "http://search.kuwo.cn/r.s" + net.buildQuery({
+        "client": "kt", "all": name, "pn": "0", "rn": "5", "ft": "artist",
+        "rformat": "json", "encoding": "utf8", "itemset": "web_2013"
+    })
+    c.setUserAgent(UA)
+    var r = c.get(url)
+    if not r.ok() { return "" }
+    string text = r.body
+    // 优先找"歌手名完全对得上"的那条：`...,'ARTIST':'周杰伦','ARTISTID':'336',...`
+    //   （搜"BEYOND"时第一条可能是别的翻唱，按名字锚一下更准 ✓）
+    int from = 0
+    int np = strings.byte_find(text, "ARTIST':'" + name + "'", 0)
+    if np >= 0 { from = np }
+    int p = strings.byte_find(text, "'ARTISTID':'", from)
+    if p < 0 and from > 0 { p = strings.byte_find(text, "'ARTISTID':'", 0) }   // 名字没锚上 ⇒ 退回第一条
+    if p < 0 { return "" }
+    int s = p + 12
+    int e = strings.byte_find(text, "'", s)
+    if e <= s { return "" }
+    return strings.byte_slice(text, s, e - 1)
+}
+
+// 歌手歌曲一页 → 行（首行是 META）+ 回传总数
+export func page(string name, string id, int pn, int rn, Channel ch) {
+    Array[Array[string]] out = []
+    int total = 0
+    string aid = id
+    try {
+        var c = net.createClient()
+        api_headers(c)
+        if aid == "" { aid = find_id(c, name) }
+        if aid != "" {
+            if pn < 1 { pn = 1 }
+            if rn < 1 { rn = 100 }
+            if rn > PAGE_MAX_RN { rn = PAGE_MAX_RN }
+            string url = "http://wapi.kuwo.cn/api/www/artist/artistMusic" + net.buildQuery({
+                "artistid": aid, "pn": _str(pn), "rn": _str(rn), "httpsStatus": "1"
+            })
+            var r = c.get(url)
+            if r.ok() {
+                var root = jsons.decode(r.body) as Dict[string, any]
+                if root != null {
+                    var d = root["data"] as Dict[string, any]
+                    if d != null {
+                        total = jsons.get_int(d, "total", 0)
+                        var list = d["list"]
+                        if list is Array {
+                            for list to it {
+                                var one = it as Dict[string, any]
+                                if one == null { continue }
+                                string rid = _str(jsons.get_int(one, "rid", 0))
+                                string nm = jsons.get_str(one, "name", "")
+                                if rid == "" or rid == "0" or nm == "" { continue }
+                                string art = jsons.get_str(one, "artist", "")
+                                string fmt = if jsons.get_bool(one, "hasLossless", false) then "flac" else ""
+                                out.add([rid,
+                                         nm,
+                                         art,
+                                         jsons.get_str(one, "album", ""),
+                                         _str(jsons.get_int(one, "duration", 0)),
+                                         jsons.get_str(one, "pic120", ""),
+                                         fmt])
+                            }
+                        }
+                    }
+                }
+            } else {
+                print("[artist] 歌手歌曲接口失败：HTTP " + _str(r.statusCode) + "（artistid=" + aid + "）")
+            }
+        }
+        c.close()
+    } catch e {
+        print("[artist] 取歌手歌曲失败：" + _str(e))
+    }
+    // META 放最前：界面先读总数 / artistid / 第几页，再逐行追加 ✓
+    //   ⚠ META 里的名字必须是**调用方传进来的歌手名**（`name`），不能拿歌里的 `artist` 顶替 ——
+    //     合作/合唱的歌里 artist 是 "萱萱（戴潆萱）&周传雄" 这种拼串，界面按名字核对不上
+    //     就会把整条回信丢掉 ⇒ 页面永远停在"正在加载…"、`searching` 一直为真，
+    //     连搜索都被 `if searching { return }` 挡掉（2026-11-01 实测：点「周传雄」整个应用假死 ✗）
+    Array[Array[string]] msg = [["META", _str(total), aid, name, _str(pn)]]
+    for out to one { msg.add(one) }
+    ch.send(msg)
 }
 
 // 下载头像（工作线程）：每拿到一张就回一条 [歌手名, 本地路径]
