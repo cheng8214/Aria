@@ -8,6 +8,8 @@
 //   · **字体测量只在换歌词/换行时做**（每帧量 20 多次会把界面拖卡 ✗）
 //   · 逐字扫光按**字内进度**在"暗→亮"插值（整字硬切会看成"一格格跳" ✗）
 //   · 推进由 33ms 定时器驱动（`tick`），渲染回调只画 ⇒ 帧间隔均匀 ✓
+//   · 滚动/淡入一律**按真实时间**推进（`SDL3.getTicks()` 算 dt），不用"每步固定百分比" ——
+//     定时器被别的输入挤晚时（dt 忽大忽小），固定步长会时快时慢，看着就是"跟不上/一顿一顿" ✗
 import "SDL3" as SDL3
 import "./lyric.leno" as lyr
 import "./ui_kit.leno" as ui
@@ -33,8 +35,17 @@ export struct LyricView {
     int idx = -1               // 当前行（-1 = 还没到第一句）
     float off = 0.0            // 当前滚动偏移（像素）
     float target = 0.0         // 目标偏移（当前行居中）
+    // 换行滚动：从 animFrom 平滑走到 animTo，animT = 0→1 的**进度**（按时间推进 ✓）
+    //   为什么不用"每步 off += dv*0.22"：那是**按拍数**的指数逼近 ——
+    //   ① 第一步就吃掉 22%（换一句 42px 一上来就跳 9px，起手很生硬）
+    //   ② 定时器被输入事件挤晚时步长不变 ⇒ 速度忽快忽慢（"有时不平缓"的真凶 ✗）
+    float animFrom = 0.0
+    float animTo = 0.0
+    float animT = 1.0          // 1 = 已到位（不动画）
+    float animDur = 0.42       // 本次滚动时长（秒）
+    int lastMs = 0             // 上次 tick 的时刻（算 dt；0 = 还没开始）
     float viewH = 420.0        // 视口高（页面按窗口高算好传进来）
-    float fade = 1.0           // 当前行淡入（换句归 0，每步 +0.18）
+    float fade = 1.0           // 当前行淡入（换句归 0，按时间推进）
     float curW = 0.0           // 当前行整行宽度（20px 字体，换行时量一次）
     float textH = 20.0         // 15px 行高（建字体时量一次）
     float textH20 = 27.0
@@ -50,6 +61,10 @@ export struct LyricView {
         idx = -1
         off = 0.0
         target = 0.0
+        animFrom = 0.0
+        animTo = 0.0
+        animT = 1.0
+        lastMs = 0                 // 下一拍重新取基准时刻（别拿上一首的时间算 dt ✗）
         fade = 1.0
         curW = 0.0
         lineW = []
@@ -131,37 +146,70 @@ export struct LyricView {
         return p * _float(cnt)
     }
 
-    // 每 33ms 一步：换行 → 重算滚动目标 → 缓动 → 淡入 → 需要时请求一帧
+    // 33ms 一拍：**只做换行检测 / 起一段动画**（推进放在 draw 里，见 step_anim ✓）
+    //   原来在这里"每步 off += dv*0.22"：① 第一步就跳 22%（起手生硬）② 定时器被输入事件挤晚时
+    //   步长不变 ⇒ 速度忽快忽慢，观感就是"跟上了但有时不平缓" ✗
     func tick(float pos, bool playing) {
         int ni = index_at(pos)
-        if ni != idx {
-            idx = ni
-            fade = 0.0                       // 新句淡入（落雪同样处理 ✓）
-            float iy = PAD_LYR + _float(if ni < 0 then 0 else ni) * LH + LH / 2.0
-            target = iy - viewH / 2.0
-            if target < 0.0 { target = 0.0 }
-        }
-        float dv = target - off
-        bool moving = false
-        if dv > 0.5 or dv < -0.5 {
-            off = off + dv * 0.22            // 约 150ms 到位，比"每帧 22%"柔和 ✓
-            moving = true
-        } else if dv != 0.0 {
+        if ni == idx { return }
+        bool first = idx < 0                       // 刚进这一页 / 刚换歌
+        idx = ni
+        fade = 0.0                                 // 新句淡入（落雪同样处理 ✓）
+        float iy = PAD_LYR + _float(if ni < 0 then 0 else ni) * LH + LH / 2.0
+        target = iy - viewH / 2.0
+        if target < 0.0 { target = 0.0 }
+        if first {
+            // 第一次定位（进页面 / 换歌后第一句）**直接就位**：
+            //   否则会从 0 滑到中间那句，像"整页在飘" ✗
             off = target
-            moving = true
+            animT = 1.0
+        } else {
+            // 从**当前位置**起一段动画（上一段没走完就换句也不会跳 ✓）
+            animFrom = off
+            animTo = target
+            animT = 0.0
+            // 距离越远给的时间略长（封顶，别让长跳变成"慢动作"✓）
+            float d = animTo - animFrom
+            if d < 0.0 { d = -d }
+            animDur = 0.30 + d * 0.0006
+            if animDur > 0.62 { animDur = 0.62 }
+        }
+        SDL3.markFrameRedraw()                     // 起一帧，之后由 draw 接力（见 step_anim 末尾）
+    }
+
+    // 滚动 / 淡入向前走一步（**按真实 dt**，由 draw 开头调用）
+    //   放在渲染路径里是有意的：跟 Spinner / Toggle / Ring 的 `step()` 同一套做法 ——
+    //   动画跟着**真实帧率**走（60fps 就是 60 步），而 33ms 定时器只有 30 步，
+    //   慢速平移时能明显看出"一格一格" ✗
+    pri func step_anim() {
+        int nowMs = SDL3.getTicks()
+        float dt = 0.0
+        if lastMs > 0 { dt = _float(nowMs - lastMs) / 1000.0 }
+        lastMs = nowMs
+        if dt < 0.0 { dt = 0.0 }
+        // 卡顿 / 窗口挂起后回来（dt 可能几秒）⇒ 这一帧别把整段路走完（会像"闪一下"✗）
+        if dt > 0.12 { dt = 0.12 }
+        if animT < 1.0 {
+            animT = animT + dt / animDur
+            if animT > 1.0 { animT = 1.0 }
+            float t = animT
+            // smoothstep：3t²-2t³ —— 起手和收尾都慢、中间快 ⇒ 平缓（线性会"嗒"地停下 ✗）
+            off = animFrom + (animTo - animFrom) * (t * t * (3.0 - 2.0 * t))
+            if animT >= 1.0 { off = animTo }
+        } else if off != target {
+            // 兜底：窗口尺寸变化等让 target 变了但没有换行 ⇒ 直接跟上
+            off = target
         }
         if fade < 1.0 {
-            fade = fade + 0.18
+            fade = fade + dt / 0.26                // 约 0.26s 淡入完
             if fade > 1.0 { fade = 1.0 }
-            moving = true
         }
-        // 只在"界面真的在动"时请求一帧（暂停且滚动到位 ⇒ 不烧 CPU ✓）
-        if playing or moving { SDL3.markFrameRedraw() }
     }
 
     // 同上但带真实播放位置（逐字扫光要用最新 pos，不能在 draw 里读全局 ✗）
     func draw(Renderer r, float ox, float oy, float w, float ch, string noSongMsg, float pos) {
         float cx = ox + w / 2.0
+        step_anim()          // 滚动/淡入跟着**渲染帧**推进（30fps 定时器只负责换行检测 ✓）
         if data.texts.len() == 0 {
             string msg = if loading then "歌词加载中…" else noSongMsg
             var[float, float](mw, mh) = f15.measureString(msg)
@@ -187,6 +235,9 @@ export struct LyricView {
                            ui.fade_color(#35262BFF, a))
             }
         }
+        // 动作没走完 ⇒ 再要一帧（与 Spinner 的 `core.requestRedraw()` 同一套 ✓）
+        //   走完就停手，避免"静止了还 60fps 空转"
+        if animT < 1.0 or fade < 1.0 { SDL3.markFrameRedraw() }
     }
 
     // 当前行：逐字扫光（已唱的字强调色、未唱暗色；正在唱的那个按字内进度插值 ✓）
