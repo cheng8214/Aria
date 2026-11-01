@@ -9,7 +9,7 @@ import "../cards.leno" as cardlib    // ⚠ 别名别叫 `cards`：DiscoverCtx �
 import "../page_widgets.leno" as pw
 import "../row_view.leno" as rv
 import "../../music_data.leno" as data
-use SDL3.(VBox, HBox, Label, Button, ImageView, AnchorBox, ScrollView, Table,
+use SDL3.(VBox, HBox, Label, Button, Card, ImageView, AnchorBox, ScrollView, Table,
           TabControl, Canvas, Renderer, Color, Widget)
 use data.Song
 use cardlib.(CardSize, CardHooks)
@@ -28,14 +28,20 @@ export struct DiscoverCtx {
     CardSize cardSize
     CardHooks hooks
     float pad = 18.0
-    int tab = 0                               // 0=精选 / 1=新歌速递 / 2=热门歌手
+    int tab = 0                               // 0=精选 / 1=热门歌手（2026-11-01 去掉「新歌速递」）
     Array[Array[string]] cards = []           // [id, 名称, 本地封面, 播放量, 曲目数, 作者]
     bool loading = false                      // 推荐歌单加载中
-    Array[Song] newSongs = []
-    bool newLoading = false                   // 新歌加载中（首页那条线程）
+    // 热门歌手：每行 [歌手名, 本地头像路径]（头像还没下到 ⇒ 第二项为 ""，显示占位图 ✓）
+    Array[Array[string]] artists = []
+    bool artistLoading = false
     func(string, string, string):void onOpenPlaylist = null   // (歌单id, 名称, 封面)
     func(int):void onTab = null
     func(string):void onNotice = null          // 底栏提示
+    func(string):void onOpenArtist = null      // 点圆形头像 ⇒ 进歌手页
+    // 头像控件登记（下到一张就地 set_image，不整页重建 ⇒ 不闪 ✓）
+    //   ⚠ 用 ImageView：它是**图片本身按 radius 合成圆角蒙版**的（Button 只圆角化背景，
+    //     图片还是方的 ⇒ 头像看着是方块 ✗）
+    func(ImageView, string):void onTrackAvatar = null
 }
 
 // 卡片墙底部那条「加载中…」行（常驻，只切显隐）
@@ -52,7 +58,7 @@ export func set_loading_visible(bool v) {
     SDL3.markFrameRedraw()          // 显/隐各要一帧（Spinner 自己会继续请求重绘 ✓）
 }
 
-// 整页：标题行（+ 导入按钮）+ Tab（精选 / 新歌速递 / 热门歌手）
+// 整页：标题行（+ 导入按钮）+ Tab（精选 / 热门歌手）
 export func build_page(DiscoverCtx c): VBox {
     VBox page = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500,
                                  pad_x: c.pad, pad_y: 6, spacing: 8})
@@ -74,7 +80,7 @@ export func build_page(DiscoverCtx c): VBox {
 
     // 标签栏**不铺底**（bar_color 透明）+ 胶囊圆角（tab_radius = tab_h/2）
     TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: 900, h: 420,
-                                            tabs: ["精选", "新歌速递", "热门歌手"],
+                                            tabs: ["精选", "热门歌手"],
                                             tab_h: 34, font_size: 13.5,
                                             bar_color: TRANS, tab_color: TRANS,
                                             active_color: #F7D3E0FF, active_text_color: ACCENT,
@@ -82,7 +88,8 @@ export func build_page(DiscoverCtx c): VBox {
                                             tab_radius: 17.0, underline: false,
                                             bg_color: TRANS, border: false,
                                             border_color: TRANS,
-                                            active: c.tab})
+                                            // `c.tab` 可能残留旧值（去掉「新歌速递」后下标变了）⇒ 越界就回精选 ✓
+                                            active: if c.tab == 1 then 1 else 0})
     // 记住当前页：否则页面一重建就跳回「精选」✗
     tabs.on_change(func(int ti) { if c.onTab != null { c.onTab(ti) } })
 
@@ -134,42 +141,76 @@ export func build_page(DiscoverCtx c): VBox {
     }
     tabs.setPageLayout(0, scroll_wrap(pg0, cwAll, true))     // true = 登记滚动区（加载更多用）
 
-    // ② 新歌速递：复用首页已拉的 newSongs
-    VBox pg1 = SDL3.createVBox({x: 0, y: 0, w: cwAll, h: 420, pad_x: 0, pad_y: 6, spacing: 12})
-    if c.newSongs.len() == 0 {
-        if c.newLoading {
-            pg1.add(pw.loading_row("正在加载新歌…", cwAll), {grow: 0, shrink: 0, basis: 40, align: 3})
+    // ② 热门歌手：圆形头像网格（数据在 lib/kuwo_artist.leno，点一下进歌手页 ✓）
+    VBox pg1 = SDL3.createVBox({x: 0, y: 0, w: cwAll, h: 420, pad_x: 0, pad_y: 6, spacing: 8})
+    if c.artists.len() == 0 {
+        if c.artistLoading {
+            pg1.add(pw.loading_row("正在加载热门歌手…", cwAll), {grow: 0, shrink: 0, basis: 40, align: 3})
         } else {
-            pg1.add(ui.lbl("暂无新歌", 12, TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 3})
+            pg1.add(ui.lbl("热门歌手加载失败 · 点「精选」再切回来可重试", 12, TXT_DIM, false),
+                    {grow: 0, shrink: 0, basis: 30, align: 3})
         }
     } else {
-        // ⚠ 卡宽/卡高用 `cardSize` 那套（与首页/虚拟网格一致）：
-        //   `wide_card` 是按"封面在上、标题/艺人在下、图标一行"设计的，
-        //   随手压到 155 宽会把它挤成竖长条 ✗
-        int cols1 = c.cardSize.cols()
-        float cwn = _float(c.cardSize.card_cw(c.cardSize.shelf_avail()))
-        float hn = _float(c.cardSize.h_of(_int(cwn)))
+        // 6 列 × N 行：圆形头像（直径 d）+ 名字一行
+        //   直径按列宽算但有上限（120px 源图 ⇒ 显示别超 100，高 DPI 也清晰 ✓）
+        int cols = 6
+        float gap = 12.0
+        float slot = (cwAll - gap * _float(cols - 1)) / _float(cols)
+        float d = slot - 8.0
+        if d > 100.0 { d = 100.0 }
+        float rowH = d + 34.0
         int j = 0
-        while j < c.newSongs.len() and j < cols1 * 3 {
-            HBox rown = SDL3.createHBox({x: 0, y: 0, w: cwAll, h: hn,
-                                         pad_x: 0, pad_y: 0, spacing: 14.0})
-            for 0 : cols1 - 1 to cj {
+        while j < c.artists.len() {
+            HBox rw = SDL3.createHBox({x: 0, y: 0, w: cwAll, h: rowH,
+                                       pad_x: 0, pad_y: 0, spacing: gap})
+            for 0 : cols - 1 to cj {
                 int idx2 = j + cj
-                if idx2 < c.newSongs.len() {
-                    rown.add(cardlib.wide_card(c.newSongs[idx2], _int(cwn), false, c.cardSize, c.hooks),
-                             {grow: 0, shrink: 0, basis: cwn, align: 3})
+                if idx2 < c.artists.len() {
+                    Array[string] a = c.artists[idx2]
+                    string nm = if a.len() > 0 then a[0] else ""
+                    string av = if a.len() > 1 and a[1] != "" then a[1] else ui.ico("music.png")
+                    // 圆形头像：ImageView + radius = d/2（图片会被合成成正圆 ✓）
+                    ImageView ab = SDL3.createImageView({w: d, h: d, radius: d / 2.0, image_path: av,
+                                                         bg_color: #EFE3EDFF, tip: nm})
+                    if c.onTrackAvatar != null { c.onTrackAvatar(ab, nm) }
+                    // 居中：外层 HBox `justify: 1`（Label 自己不会居中，见歌词页那条注释 ✓）
+                    HBox cr = SDL3.createHBox({x: 0, y: 0, w: slot, h: d,
+                                               pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
+                    cr.add(ab, {grow: 0, shrink: 0, basis: d, align: 1})
+                    HBox nr = SDL3.createHBox({x: 0, y: 0, w: slot, h: 18,
+                                               pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
+                    // `max_w` + truncate：长名字（"伍佰 & China Blue"）不会画到隔壁格子上 ✓
+                    Label nl = SDL3.createLabel({text: nm, font_size: 11.5, text_color: TXT,
+                                                 max_w: slot - 4.0, truncate: 1, tip: nm})
+                    nr.add(nl, {grow: 0, shrink: 0, align: 1})
+                    VBox inner = SDL3.createVBox({x: 0, y: 0, w: slot, h: rowH,
+                                                  pad_x: 0, pad_y: 5, spacing: 4})
+                    inner.add(cr, {grow: 0, shrink: 0, basis: d, align: 3})
+                    inner.add(nr, {grow: 0, shrink: 0, basis: 18, align: 3})
+                    // ★ 2026-11-01：整格包一层 **bare Card** —— 悬停才有反馈：
+                    //   淡粉底 + 上浮 3px + 手型光标（Card 自带，见 sdl_card 的 hover_lift ✓）。
+                    //   原来只有裸 ImageView：鼠标移上去**一点动静都没有**，看不出能点 ✗
+                    //   点击交给 Card ⇒ 点头像、点名字都能进歌手页 ✓
+                    //   圆角取 (直径+16)/2 ⇒ 悬停底色本身也是个圆（不是方卡片，配圆形头像 ✓）
+                    Card cell = SDL3.createCard({x: 0, y: 0, w: slot, h: rowH, bare: true,
+                                                 radius: (d + 16.0) / 2.0,
+                                                 bg_color: TRANS, hover_color: #F7D3E066,
+                                                 hover_lift: 4.0, content_pad: 0.0,
+                                                 content_click_through: true})
+                    cell.set_content(inner)
+                    cell.on_click(func() { if c.onOpenArtist != null { c.onOpenArtist(nm) } })
+                    rw.add(cell, {grow: 0, shrink: 0, basis: slot, align: 1})
+                } else {
+                    rw.add(SDL3.createHBox({x: 0, y: 0, w: slot, h: rowH,
+                                            pad_x: 0, pad_y: 0, spacing: 0}),
+                           {grow: 0, shrink: 0, basis: slot, align: 1})
                 }
             }
-            pg1.add(rown, {grow: 0, shrink: 0, basis: hn, align: 3})
-            j = j + cols1
+            pg1.add(rw, {grow: 0, shrink: 0, basis: rowH, align: 3})
+            j = j + cols
         }
     }
     tabs.setPageLayout(1, scroll_wrap(pg1, cwAll, false))
-
-    // ③ 热门歌手：待接歌手接口
-    VBox pg2 = SDL3.createVBox({x: 0, y: 0, w: cwAll, h: 420, pad_x: 0, pad_y: 6, spacing: 8})
-    pg2.add(ui.lbl("热门歌手 · 即将上线", 12, TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 3})
-    tabs.setPageLayout(2, pg2)
 
     page.add(tabs, {grow: 1, shrink: 1, align: 3})
     return page

@@ -107,6 +107,27 @@ export func art_of(string dir, string title, string artist): string {
     return dirs.join(d, safe_name(artist + " - " + title) + ".jpg")
 }
 
+// 下载列表里那一行的封面（★ 2026-11-01：原来这一列永远只有音符占位图 ✗）
+//   ⚠ **纯本地判断，不联网**：表格是同步建的（几十行），这里再去请求封面会卡住界面
+//   ① 下载目录里已经有同名 `.jpg` ⇒ 直接用（与「本地音乐」显示的是同一张 ✓）
+//   ② 封面缓存里已有（搜过 / 播过就会落一张）：
+//        · 小易（ff）源 = `covers/ff_<id>.jpg`（见 net_workers 的 ffsearch ✓）
+//        · 酷我源      = `covers/<id>_120.jpg`（见 kuwo_cover 的 cache_name ✓）
+//   都没有就返回 ""，由调用方显示音符占位图 ✓
+export func job_cover(Array[string] j, string root): string {
+    if j.len() < 3 { return "" }
+    string art = art_of(root, j[1], j[2])
+    if files.exists(art) { return art }
+    if j[0] == "" { return "" }
+    string cd = dirs.join(root, "covers")
+    if j.len() > 8 and j[8] == "ff" {                 // 小易源（src 见 job_new 的第 9 项 ✓）
+        string f1 = dirs.join(cd, "ff_" + j[0] + ".jpg")
+        return if files.exists(f1) then f1 else ""
+    }
+    string f2 = dirs.join(cd, cover.cache_name(j[0], "120"))
+    return if files.exists(f2) then f2 else ""
+}
+
 // 下载一首：id → `dir/<歌手> - <歌名>.mp3`；已存在直接算成功（不重复下）
 //   顺便把封面也落到**同名 .jpg**（本地音乐列表要用它显示缩略图 ✓）
 //   ⚠ 同步、几百 KB/s：一首 4–5 MB 约 1–3 秒，调用方自行决定要不要放线程

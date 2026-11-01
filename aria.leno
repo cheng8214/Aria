@@ -23,11 +23,13 @@
 //   set ARIA_SIZE=1000x680            # 指定窗口尺寸（验布局自适应 ✓）
 //   set ARIA_NAV=1                    # 启动就切到某个导航页（验"点导航真的换页" ✓）
 //   set ARIA_SEARCH=周杰伦            # 启动就搜酷我（联网；封面按拍补，缓存到临时目录 ✓）
+//   set ARIA_HOVERAT=20 + set ARIA_HOVERXY=320,200   # 第 N 拍把鼠标移到 (x,y)（验悬停效果 ✓）
 import "SDL3" as SDL3
 import "./music_data.leno" as data
 import "web_net" as net
 import "./lib/kuwo_core.leno" as kuwo   // 酷我音乐（搜索/直链；从 D:\CLeno\LenoMusic 取来 ✓）
 import "./lib/kuwo_cover.leno" as cover // 酷我封面（详情页 pic120 → 500px 大图，单独模块 ✓）
+import "./lib/kuwo_artist.leno" as kart // 热门歌手（官方歌手页 SSR → 圆形头像，单独模块 ✓）
 import "./lib/net_workers.leno" as workers  // 后台线程入口（搜索/首页分区/封面分片）
 import "./lib/downloads.leno" as dl         // 下载 + 本地曲库扫描
 import "./lib/store.leno" as store          // 本地持久化（喜欢 / 最近播放 → 缓存\library.json）
@@ -310,6 +312,9 @@ export struct Player {
     string lastKwSaved = ""
     Array[Array[string]] netRows = []  // 表格行：歌名/歌手/专辑/时长/格式/大小/来源
     string netMsg = ""             // 搜索状态：正在搜 / N 首 / 失败原因
+    // 结果表的标题：普通搜索 = "搜索结果"；从「热门歌手」/歌手名进来 = 歌手名
+    //   （原来写死"搜索结果" ⇒ 点歌手进去看到的是"搜索结果 + 小酷「」"✗）
+    string searchTitle = "搜索结果"
     Array[string] netIds = []      // 与 netSongs 对应的酷我 id（取音源用）
     // ----- 搜索线程（LenoMusic 口径：工作线程跑网络，UI 用 try_receive 排空）-----
     Channel searchCh
@@ -435,9 +440,20 @@ export struct Player {
     Array[Array[string]] plCards = []
     int plPage = 0                // 已加载到第几页（滚到底 → +1 继续拉 ✓）
     float plScrollY = 0.0         // 加载更多前的滚动位置（重建后要恢复，否则跳回顶部 ✗）
-    // 发现页当前 Tab（0=精选 / 1=新歌速递 / 2=热门歌手）
+    // 发现页当前 Tab（0=精选 / 1=热门歌手；2026-11-01 去掉「新歌速递」）
     //   ⚠ 必须存字段：点卡片 ♥ / 播放会 rebuild_content()，Tab 会重建回第 0 页 ✗
     int discTab = 0
+    // ---- 发现页「热门歌手」（lib/kuwo_artist.leno）----
+    Channel artistCh              // 歌手列表回信（Array[Array[string]]：[名字, 头像URL]）
+    Channel avatarCh              // 头像回信（每条 [名字, 本地路径]）
+    Array[Array[string]] hotArtists = []
+    // 本会话是否已发起过拉取（防止 tick 每拍重复拉 ⇒ 网络死循环 ✗）
+    //   失败后重试的入口是"切回「精选」再点回来"（见 disc_ctx 的 onTab ✓）
+    bool artistAsked = false
+    bool artistLoading = false
+    // 圆形头像控件登记：头像下到一张就**就地**换图（整页重建会闪 ✗）
+    Array[ImageView] artAvatars = []
+    Array[string] artKeys = []
     // 歌单详情（curNav = 6）
     Channel plSongsCh
     string plArg = ""             // 当前打开的歌单 id
@@ -577,6 +593,8 @@ Song nowSong
         bangCardsCh = threads.channel(4)      // 卡片墙回信（多榜前 3 首）
         plCh = threads.channel(4)             // 发现页：推荐歌单回信
         plSongsCh = threads.channel(4)        // 歌单详情：歌曲回信
+        artistCh = threads.channel(4)         // 发现页：热门歌手列表回信
+        avatarCh = threads.channel(32)        // 热门歌手的头像（一张一条 ⇒ 容量给大点 ✓）
         SDL3.setTheme(appTheme())             // 粉主题：Table / Edit / 滚动条都跟着变粉 ✓
 
         // 字体可切换（必须在建任何控件**之前**设定，字体会在控件创建时加载）：
@@ -1001,6 +1019,7 @@ Song nowSong
         netRows = lastRows
         netIds = lastIds
         netMsg = "小酷「" + lastKwSaved + "」· " + _str(lastSongs.len()) + " 首（双击行播放）"
+        searchTitle = "搜索结果"              // 从歌手页回来时可能还留着歌手名 ⇒ 复位 ✓
         curNav = -1
         for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
         for 0 : plBtns.len() - 1 to i {
@@ -1359,6 +1378,9 @@ Song nowSong
             dsg.title = j[1]
             dsg.artist = j[2]
             dsg.sid = j[0]                    // ★ 行尾那颗"暂停/继续"靠它回查队列 ✓
+            // ★ 2026-11-01：行首封面 —— 原来这一列永远是音符占位图，
+            //   明明下载目录里已有同名 .jpg（「本地音乐」能显示），下载列表却看不到 ✗
+            dsg.cover = dl.job_cover(j, ui.cacheRoot())
             string st = if j.len() > 3 then j[3] else ""
             RowHooks hk = hkPause
             if st == "1" { hk = hkDone }
@@ -1370,8 +1392,10 @@ Song nowSong
                                     headers: ["", "歌曲", "格式", "大小", "进度", "状态"],
                                     row_numbers: false,                         // 序号改成普通列（数字/播放钮切换 ✓）
                                     // 合计 0.98（必须留余量：合计 1.00 会常驻横向滚动条 ✓）
-                                    //   大小列加宽（"14.3 / 28.6 MB" 比单个值长），歌曲列相应收窄
-                                    col_ratios: [0.06, 0.40, 0.09, 0.18, 0.12, 0.13],
+                                    //   大小列要看 "14.3 / 28.6 MB"，格式列只有 FLAC/MP3
+                                    //   ★ 2026-11-01：行首加了封面（占 40+12）⇒ 歌曲列让出一点宽度，
+                                    //     否则稍长的歌名会被省略号吃掉（原来只有占位音符时不用这么宽 ✓）
+                                    col_ratios: [0.06, 0.43, 0.09, 0.17, 0.12, 0.11],
                                     aligns: [1, 0, 1, 2, 1, 1],
                                     header_aligns: [1, 0, 1, 2, 1, 1],   // 与数据列同对齐 ✓
                                     cell_types: ["", "", "", "", "progress", ""],
@@ -1870,6 +1894,8 @@ Song nowSong
         rowLikeKeys = []
         rankCovers = []
         rankCoverSids = []
+        artAvatars = []          // 发现页「热门歌手」的圆形头像（旧控件已销毁 ⇒ 断引用 ✓）
+        artKeys = []
         // ★ 大列表（我喜欢 / 最近播放）走**虚拟网格页**：卡片是真控件（每张 7 个），
         //   上百张之后每帧布局/绘制就会拖垮界面（1000 张实测一帧几百毫秒 ✗）
         //   vg 只构建可见的十几张，滚动时回收复用 ⇒ 几千条也稳 ✓
@@ -2079,9 +2105,9 @@ Song nowSong
             //   期间只显示加载页（Spinner + 进度文字），不要一条条往外蹦 ✓
             //   进度看 `netMsg`（"正在解析… 已找到 N 首"）
             if searching {
-                show_loading_page("搜索结果", netMsg, "正在解析音质…")
+                show_loading_page(searchTitle, netMsg, "正在解析音质…")
             } else {
-                show_table_page("搜索结果", netMsg, tbSearch)
+                show_table_page(searchTitle, netMsg, tbSearch)
             }
             return
         }
@@ -2469,8 +2495,9 @@ Song nowSong
             return
         }
         // ==================== 发现（curNav = 5）====================
-        //   参考「发现好音乐」：Tab（精选 / 新歌速递 / 热门歌手）
+        //   参考「发现好音乐」：Tab（精选 / 热门歌手）
         //   精选 = 推荐歌单卡片墙（kuwo_playlist.recommend → workers.playlists）
+        //   热门歌手 = 圆形头像网格（kuwo_artist.hot → 头像缓存在 cache/covers/ar_<名字>.jpg）
         if curNav == 5 {
             // 整页构建在 `lib/pages/discover.leno`（拆分第三步 ✓）
             trackCards = false
@@ -2560,6 +2587,7 @@ Song nowSong
         if searching { return }                 // 一次只跑一个，重复回车不排队 ✓
         searching = true
         lastKw = kw
+        searchTitle = "搜索结果"                 // 手动搜索 ⇒ 结果表标题（歌手页那条是歌手名 ✓）
         // ★ 两个音源**各搜各的**，结果不混在一个列表里（原来那套"兜底混合"已删 ✓）
         if g_source == "ff" {
             // 高清音源：清空现有结果，逐条渐进追加
@@ -2737,20 +2765,32 @@ Song nowSong
             }
             // （旧的两音源混合兜底已彻底删除：现在音源由搜索框旁的按钮决定，
             //   各搜各的、结果不混 —— 见 on_kuwo_search 的 g_source 分支 ✓）
-            netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
-            // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
-            lastSongs = got
-            lastRows = trows
-            lastIds = ids
-            lastKwSaved = lastKw
-            hasLastSearch = true
-            {
+            if curNav == -3 and artistArg != "" {
+                // 歌手页的搜索是**按歌手名**搜的：标题/副标题按歌手说话
+                //   （原来落成 "搜索结果 + 小酷「」" —— lastKw 是空的 ✗）
+                netMsg = "歌手：" + artistArg + " · " + _str(got.len()) + " 首（双击行播放）"
+            } else {
+                netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
+                // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
+                //   ⚠ 歌手页那次**不要**覆盖快照（否则「搜索结果」里是一堆"小酷「」"✗）
+                lastSongs = got
+                lastRows = trows
+                lastIds = ids
+                lastKwSaved = lastKw
+                hasLastSearch = true
+            }
+            // 侧栏「搜索结果」的计数只跟**真正的搜索**走（歌手页那次别改它 ✓）
+            if curNav != -3 {
                 searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
                 searchBtn.set_text_color(C_ACCENT)
             }
             query = ""
-            curNav = 0
-            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == 0) }
+            // ★ 2026-11-01：**歌手页不要被改成 0**。
+            //   原来搜索回来一律 `curNav = 0` ⇒ 人在歌手页、程序以为是首页：
+            //   ← 退出去再 → 前进回来时历史里的 (-3, 歌手名) 已经"对不上当前页"，
+            //   而且从歌手页点歌名时压栈的"来源页"也记成了首页 ⇒ 返回落到首页 ✗
+            if curNav != -3 { curNav = 0 }
+            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], curNav == 0 and i == 0) }
             for 0 : plBtns.len() - 1 to i {
                 plBtns[i].set_text_color(C_TXT_MID)
                 plBtns[i].set_bg_color(C_TRANS)
@@ -3449,13 +3489,69 @@ Song nowSong
         c.tab = discTab
         c.cards = plCards
         c.loading = plLoading
-        c.newSongs = newSongs
-        c.newLoading = homeLoading
+        c.artists = artist_rows()
+        c.artistLoading = artistLoading
         c.onOpenPlaylist = func(string id, string nm, string cp) { open_playlist(id, nm, cp) }
-        c.onTab = func(int ti) { discTab = ti }
+        c.onTab = func(int ti) {
+            discTab = ti
+            // 上次没拉到（空表）又切回「精选」⇒ 允许下次进「热门歌手」再试一次
+            //   ⚠ 不能直接在 tick 里重试：条件一直是真会变成"死循环拉网络" ✗
+            if ti == 0 and hotArtists.len() == 0 { artistAsked = false }
+        }
         // 页面的"通知"统一走应用内 toast：底栏歌手位只放歌手名（2026-10-30 用户要求 ✓）
         c.onNotice = func(string t) { toast(t) }
+        c.onOpenArtist = func(string nm) { open_artist(nm) }
+        c.onTrackAvatar = func(ImageView iv2, string nm) {
+            artAvatars.add(iv2)
+            artKeys.add(nm)
+        }
         return c
+    }
+
+    // 热门歌手 → 页面用的行 [名字, 本地头像路径]（**纯本地**：缓存里没有就给空串，
+    //   由后台线程补下，回信后 sync_artist_avatar 就地换图 ✓）
+    pri func artist_rows(): Array[Array[string]] {
+        Array[Array[string]] out = []
+        string cd = ui.coverCacheDir()
+        for hotArtists to r {
+            if r.len() < 1 or r[0] == "" { continue }
+            out.add([r[0], kart.cached_avatar(cd, r[0])])
+        }
+        return out
+    }
+
+    // 热门歌手列表回信（工作线程）⇒ 直接用 + 起头像下载线程（分 3 片并行 ✓）
+    pri func apply_hot_artists(Array[Array[string]] rows) {
+        artistLoading = false
+        hotArtists = rows
+        if curNav == 5 { rebuild_content() }
+        if rows.len() > 0 {
+            int shards = 3
+            if rows.len() < shards { shards = rows.len() }
+            for 0 : shards - 1 to s {
+                Array[Array[string]] part = []
+                int k = s
+                while k < rows.len() {
+                    part.add(rows[k])
+                    k = k + shards
+                }
+                threads.start(kart.avatars, part, ui.coverCacheDir(), avatarCh)
+            }
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // 一张头像到手 ⇒ 就地换图（按歌手名找登记的按钮；找不到=已经换页了，什么都不做 ✓）
+    pri func sync_artist_avatar(string nm, string path) {
+        if nm == "" or path == "" { return }
+        bool hit = false
+        for 0 : artKeys.len() - 1 to i {
+            if artKeys[i] == nm {
+                artAvatars[i].set_image(path)
+                hit = true
+            }
+        }
+        if hit { SDL3.markFrameRedraw() }
     }
 
     // 打包歌单详情要的状态 + 回调 ✓
@@ -3560,13 +3656,22 @@ Song nowSong
     }
 
     // ==================== 导航历史（前进 / 后退）====================
-    //   只记"点进去的页面"：0 首页 / -3 歌手页 / -4 歌曲页；侧栏导航不记 ⇒ 栈干净 ✓
+    //   记「点进去的详情页」：-3 歌手页 / -4 歌曲页，外加它们的**来源页**（见 nav_push ✓）
+    //   侧栏导航本身不入栈（否则点一圈侧栏就攒一堆）⇒ 只有详情页和它的来源页在栈里 ✓
     pri func nav_push(int nav, string arg) {
         Array[int] nv = []
         Array[string] ag = []
         for 0 : histPos to i {
             nv.add(histNav[i])
             ag.add(histArg[i])
+        }
+        // ★ 2026-11-01：进详情页前，先把**来源页**压进去。
+        //   侧栏导航（首页/发现/我喜欢…）本来就不入栈 ⇒ 从「热门歌手」点进歌手页时
+        //   栈是空的（histPos = 0）⇒ ← 灰着点不动，"退回上一页"完全失效 ✗
+        //   这里补一条：栈顶不是"当前页"就先记下它，返回时才知道该回哪 ✓
+        if nv.len() == 0 or nv[nv.len() - 1] != curNav {
+            nv.add(curNav)
+            ag.add(curArg)
         }
         nv.add(nav)
         ag.add(arg)
@@ -3614,6 +3719,7 @@ Song nowSong
         if nav == -3 {
             artistArg = arg
             curNav = -3
+            searchTitle = arg                  // 结果表标题直接写歌手名（下面搜索完会落到那张表 ✓）
             netMsg = "歌手：" + arg + " · 正在搜索…"
             searching = true
             rebuild_content()
@@ -5018,8 +5124,16 @@ Song nowSong
         }
         if hoverAt > 0 and steps == hoverAt {
             hoverAt = 0
-            SDL3.testMoveAt(win.getID(), 320.0, 200.0)
-            print("[hover] 已注入鼠标移动 @ (320,200)")
+            // 悬停坐标：默认 (320,200)（结果是表格某行的高度）；ARIA_HOVERXY=x,y 可指定
+            float hx = 320.0
+            float hy = 200.0
+            var hxy = _env("ARIA_HOVERXY")
+            if hxy != null {
+                var pxy = strings.split(_str(hxy), ",")
+                if pxy.len() >= 2 { hx = _float(pxy[0]); hy = _float(pxy[1]) }
+            }
+            SDL3.testMoveAt(win.getID(), hx, hy)
+            print("[hover] 已注入鼠标移动 @ (" + _str(_int(hx)) + "," + _str(_int(hy)) + ")")
             // ARIA_CLICK=x,y：顺手注入一次点击（验证"点 ♥ 之后图标就地切换"这类联动 ✓）
             var ck = _env("ARIA_CLICK")
             if ck != null {
@@ -5089,6 +5203,24 @@ Song nowSong
                 var prw = mpl as Array[Array[string]]
                 if prw != null { apply_playlists(prw) }
                 mpl = plCh.try_receive()
+            }
+        }
+        // ① 发现页「热门歌手」：列表回信
+        if artistCh != null {
+            var mart = artistCh.try_receive()
+            while mart != null {
+                var arows = mart as Array[Array[string]]
+                if arows != null { apply_hot_artists(arows) }
+                mart = artistCh.try_receive()
+            }
+        }
+        // ① 发现页「热门歌手」：头像一张一张回来 ⇒ 就地换图（不整页重建 ✓）
+        if avatarCh != null {
+            var mav = avatarCh.try_receive()
+            while mav != null {
+                var av = mav as Array[string]
+                if av != null and av.len() >= 2 { sync_artist_avatar(av[0], av[1]) }
+                mav = avatarCh.try_receive()
             }
         }
         // ① 排空排行榜**卡片墙**线程的回信
@@ -5623,6 +5755,16 @@ Song nowSong
         if playing {
             beatPhase[0] = beatPhase[0] + 0.045
             if beatPhase[0] > 1000.0 { beatPhase[0] = 0.0 }
+        }
+
+        // 发现页「热门歌手」：第一次切到这个 Tab 才去拉**歌手列表**
+        //   （放 tick 里而不是 Tab 回调里：回调里 rebuild_content 会把正在切页的
+        //     TabControl 销毁，很危险 ✗；这里已经是"页面之外"的一拍，重建最安全 ✓）
+        if curNav == 5 and discTab == 1 and not artistAsked {
+            artistAsked = true
+            artistLoading = true
+            threads.start(kart.hot, kart.HOT_N, artistCh)
+            rebuild_content()            // 立刻显示"正在加载热门歌手…"
         }
 
         // 发现页「精选」：① 虚拟滚动（只保留可见区附近的卡片）

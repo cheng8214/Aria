@@ -1,0 +1,125 @@
+// kuwo_artist.leno — 热门歌手（发现页「热门歌手」Tab）
+// ----------------------------------------------------------------------------
+// 数据源：官方歌手页 https://www.kuwo.cn/singers 里**服务端渲染**的 artistList。
+//   每条形如：
+//     pic120:"https:\u002F\u002Fimg1.kuwo.cn\u002Fstar\u002Fstarheads\u002F120\u002F...jpg",
+//     isStar:a,content_type:b,aartist:"Jay Chou",name:"周杰伦",pic70:"..."
+//   `pic120` 与 `name` 在这里都是**字面量**（实测 SSR 里有 60 条，
+//   少数条目会复用前面定义过的参数名，所以只认"字面量 name"这一种 ✓）
+//   ⇒ 按出现顺序配对：一条 pic120 后面第一个 name:"..." 就是这位歌手的名字。
+//   这个页面的 HTML 我们已经在 kuwo_cover 里抓过（找 pic120），口径一致 ✓
+//
+// ⚠ 不换 /500/ 大图：圆形头像最大显示 ~100px，120px 图解码只有 120×120×4 ≈ 57KB ✓
+// ⚠ 网络调用（hot / avatars）都**要在工作线程里跑**，界面线程只读结果 ✓
+import "web_net" as net
+import strings
+import dirs
+import files
+
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+const URL = "https://www.kuwo.cn/singers"
+
+// 显示多少个（6 列 × 3 行 = 18；要改只改这一处 ✓）
+export const int HOT_N = 18
+
+// 头像缓存有效性下限：真实头像 ≥ 1KB（0 字节 / 1×1 假图是下载失败落下的坏文件 ✗）
+const int MIN_PIC = 1024
+
+func usable(string f): bool {
+    if not files.exists(f) { return false }
+    try {
+        return files.read(f).byte_len() >= MIN_PIC
+    } catch e {
+        return false
+    }
+}
+
+// 文件名里不能出现的字符一律换下划线（歌手名带 "/" 的不少：AC/DC、伍佰 & China Blue ✓）
+func safe(string s): string {
+    string out = s
+    var bad = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\r", "\t"]
+    for bad to b { out = out.replace(b, "_") }
+    return out
+}
+
+// 头像缓存路径：`<封面缓存目录>/ar_<歌手名>.jpg`（与歌曲封面 `<id>_120.jpg` 同目录，互不冲突 ✓）
+export func avatar_file(string cacheDir, string name): string {
+    return dirs.join(cacheDir, "ar_" + safe(name) + ".jpg")
+}
+
+// 已缓存且可用的头像（**纯本地判断，不联网**）—— 没有就返回 ""，界面显示占位图 ✓
+export func cached_avatar(string cacheDir, string name): string {
+    if cacheDir == "" or name == "" { return "" }
+    string f = avatar_file(cacheDir, name)
+    return if usable(f) then f else ""
+}
+
+// ==================== 解析 ====================
+// HTML → 行 [歌手名, 头像 URL]
+export func parse_hot(string body, int limit): Array[Array[string]] {
+    Array[Array[string]] out = []
+    if limit < 1 { limit = HOT_N }
+    int p = strings.byte_find(body, "pic120:\"", 0)
+    while p >= 0 and out.len() < limit {
+        int s = p + 8
+        int e = strings.byte_find(body, "\"", s)
+        if e < 0 { break }
+        // `\u002F` 是 JSON 转义过的 `/`（同一个坑，kuwo_cover.pic_url 里已注明 ✓）
+        string url = strings.byte_slice(body, s, e - 1).replace("\\u002F", "/")
+        // 名字：这条 URL 之后第一个 name:"..."（字面量）
+        string nm = ""
+        int np = strings.byte_find(body, "name:\"", e)
+        if np >= 0 {
+            int ns = np + 6
+            int ne = strings.byte_find(body, "\"", ns)
+            if ne >= 0 { nm = strings.byte_slice(body, ns, ne - 1) }
+        }
+        if url.starts_with("http") and nm != "" {
+            // `&nbsp;` 这类 HTML 实体顺手清掉（少数名字里带）
+            out.add([nm.replace("&nbsp;", " "), url])
+        }
+        // 下一条从这条 URL 之后找（避免同一个 pic120 被重复计入 ✓）
+        p = strings.byte_find(body, "pic120:\"", e)
+    }
+    return out
+}
+
+// ==================== 网络（工作线程）====================
+// 回信：Array[Array[string]]，每行 [歌手名, 头像 URL]；失败回空表（界面显示"重进本页"提示 ✓）
+export func hot(int limit, Channel ch) {
+    Array[Array[string]] out = []
+    try {
+        var c = net.createClient()
+        c.setUserAgent(UA)
+        c.addHeaders(["Cookie: kw_token=test123", "csrf: test123",
+                      "Referer: https://www.kuwo.cn/"])
+        var r = c.get(URL)
+        if r.ok() { out = parse_hot(r.body, limit) }
+        c.close()
+    } catch e {
+        print("[artist] 取热门歌手失败：" + _str(e))
+    }
+    ch.send(out)
+}
+
+// 下载头像（工作线程）：每拿到一张就回一条 [歌手名, 本地路径]
+//   ⚠ 已缓存的直接回，不重复请求 ✓
+export func avatars(Array[Array[string]] rows, string cacheDir, Channel ch) {
+    if cacheDir == "" { return }
+    try { dirs.mkdir_p(cacheDir) } catch e0 { print("[artist] 建封面目录失败：" + _str(e0)) }
+    var c = net.createClient()
+    c.setUserAgent(UA)
+    c.addHeaders(["Referer: https://www.kuwo.cn/"])
+    for rows to row {
+        if row.len() < 2 or row[0] == "" or row[1] == "" { continue }
+        string f = avatar_file(cacheDir, row[0])
+        if not usable(f) {
+            try { net.download(row[1], f) } catch e {
+                print("[artist] 下头像失败（" + row[0] + "）：" + _str(e))
+                continue
+            }
+        }
+        if usable(f) { ch.send([row[0], f]) }
+    }
+    c.close()
+}
