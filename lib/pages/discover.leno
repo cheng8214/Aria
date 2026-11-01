@@ -234,6 +234,15 @@ export func scroll_y(): float {
     if dscSvp.len() == 0 { return 0.0 }
     return dscSvp[0].get_scroll_y()
 }
+
+// 滚动区视口的「布局版本号」（框架 `ScrollView.get_layout_epoch`，视口被布局撑大/缩小时自增）
+//   虚拟滚动靠它知道"视口变了 ⇒ 可见行数变了 ⇒ 必须按新视口补填/回收"：
+//   窗口放大后下半屏一片空白就是漏了这个判断（用户实测 ✓）
+//   -1 = 还没登记滚动区（本页还没建 / 不是精选页）
+export func layout_epoch(): int {
+    if dscSvp.len() == 0 { return -1 }
+    return dscSvp[0].get_layout_epoch()
+}
 export func restore_scroll(float y) {
     if dscSvp.len() == 0 or y <= 0.0 { return }
     dscSvp[0].set_scroll(0.0, y)
@@ -279,9 +288,21 @@ func fill_row(int r) {
 export func sync_visible(float scrollY) {
     int n = vRows.len()
     if n == 0 { return }
-    // 视口 380 + 上下各留 1 行余量（滚动时不至于看到空白 ✓）
+    // ★ 2026-11-01 修「窗口放大后下面一大片空白」：
+    //   这里原先把视口高**写死 380**（= `scroll_wrap` 建滚动区时的初始 h），可 ScrollView 是
+    //   `grow` 的、会跟着窗口长高 ⇒ 最大化到 1080p 时真实视口 ≈ 700，而填充窗口只算到
+    //   `scrollY + 380 + 160` ⇒ 视口底部那 1~2 行的**空行槽**永远没人填 ⇒ 看上去就是
+    //   "下半屏什么都没有"，而且怎么滚都一直缺那一段（用户实测抓到 ✓）
+    //   ⇒ 视口高一律取滚动区的**实际高度**；重建后同一拍里它还没被布局撑开（仍是 380）
+    //     就退回 380，下一拍 tick 会按真实高度补齐 ✓
+    float vh = 380.0
+    if dscSvp.len() > 0 {
+        float hh = dscSvp[0].get_h()
+        if hh > vh { vh = hh }
+    }
+    // 视口高 + 上下各留 1 行余量（滚动时不至于看到空白 ✓）
     int first = _int((scrollY - 160.0) / vRowH)
-    int last = _int((scrollY + 380.0 + 160.0) / vRowH)
+    int last = _int((scrollY + vh + 160.0) / vRowH)
     if first < 0 { first = 0 }
     if last >= n { last = n - 1 }
     for 0 : n - 1 to r {

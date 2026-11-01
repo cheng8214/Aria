@@ -445,6 +445,12 @@ export struct Player {
     Array[Array[string]] plCards = []
     int plPage = 0                // 已加载到第几页（滚到底 → +1 继续拉 ✓）
     float plScrollY = 0.0         // 加载更多前的滚动位置（重建后要恢复，否则跳回顶部 ✗）
+    // 精选页虚拟滚动的"上次重排依据"：滚动位置 + 视口布局版本（框架 ScrollView.get_layout_epoch）
+    //   ★ 2026-11-01：窗口放大后视口变高 ⇒ 可见行数变多，必须按新视口补填下面几行，
+    //     否则下半屏是空行槽（用户实测"放大后下面一大片空白"✗）。
+    //     两个都没变才跳过重排（省掉每拍 O(行数) 的遍历；重建后置 -1 逼它重排一次 ✓）
+    int dscEpoch = -1
+    float dscLastSy = -1.0
     // 发现页当前 Tab（0=精选 / 1=热门歌手；2026-11-01 去掉「新歌速递」）
     //   ⚠ 必须存字段：点卡片 ♥ / 播放会 rebuild_content()，Tab 会重建回第 0 页 ✗
     int discTab = 0
@@ -5166,6 +5172,9 @@ Song nowSong
     pri func rebuild_content() {
         // 记下这次是按多宽的窗口排的版 —— resize 后拿它比较，尺寸不同才重建 ✓
         lastBuildW = _int(win.getSize().w)
+        // 整页重建 ⇒ 滚动区/行槽都是新的 ⇒ 下一拍 tick 必须重排一次（否则按旧依据跳过 ✗）
+        dscEpoch = -1
+        dscLastSy = -1.0
         cardSize.winW = lastBuildW                  // 卡片尺寸按新窗口宽重算（lib/cards.leno）
         content.dispose()
         content.clear()
@@ -5941,7 +5950,15 @@ Song nowSong
         //                 ② 滚到接近底部 ⇒ 自动加载下一页（无限滚 ✓）
         if curNav == 5 and discTab == 0 and plCards.len() > 0 {
             float sy = page_disc.scroll_y()
-            page_disc.sync_visible(sy)               // 换页/滚动的行填收（没变化时是空转 ✓）
+            // 只有在「滚动位置」或「视口布局」真变了时才重排：
+            //   视口版本号覆盖"窗口放大/缩小、最大化还原"这类**滚动位置没变但可见行数变了**的
+            //   情况（漏了它 → 放大后下面一直是空行槽，用户实测 ✗）
+            int ep = page_disc.layout_epoch()
+            if ep != dscEpoch or sy != dscLastSy {
+                dscEpoch = ep
+                dscLastSy = sy
+                page_disc.sync_visible(sy)           // 换页/滚动的行填收（没变化时是空转 ✓）
+            }
             // 底部「加载中…」行跟着 plLoading 显隐（常驻一行 ⇒ 不用重建整页、滚动不跳 ✓）
             page_disc.set_loading_visible(plLoading)
             if not plLoading and page_disc.near_bottom(200.0) {
