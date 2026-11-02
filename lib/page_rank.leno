@@ -1,0 +1,492 @@
+// lib/page_rank.leno — Player 的方法（extend，2026-11-02 从 player_impl.leno 拆出）
+
+import "./player.leno" as pl
+use pl.Player
+import "./player_core.leno" as ext_pl0
+import "./page_lyric.leno" as ext_pa1
+import "./page_search.leno" as ext_pa2
+import "./player_playback.leno" as ext_pl4
+import "./player_tick.leno" as ext_pl5
+use pl.LibraryData
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
+          HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
+          VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
+import "../music_data.leno" as data
+use data.(Song, Shelf, NavItem)
+import "web_net" as net
+import "./kuwo_core.leno" as kuwo
+import "./kuwo_cover.leno" as cover
+import "./kuwo_artist.leno" as kart
+import "./net_workers.leno" as workers
+import "./downloads.leno" as dl
+import "./store.leno" as store
+import "./settings.leno" as cfgset
+import "./session.leno" as session
+use session.PlaySession
+import "./settings_win.leno" as cfgwin
+import "./probes.leno" as probe
+import "./library.leno" as lib
+import "./row_view.leno" as rv
+use rv.RowHooks
+import "./cards.leno" as cards
+use cards.(CardSize, CardHooks)
+import files
+import "./page_widgets.leno" as pw
+import "./pages/home.leno" as page_home
+use page_home.HomeCtx
+import "./pages/discover.leno" as page_disc
+use page_disc.(DiscoverCtx, PlaylistCtx)
+import "./pages/rank.leno" as page_rank
+use page_rank.RankCtx
+import "./pages/overlays.leno" as page_ov
+import "./lyric_view.leno" as lv
+use lv.LyricView
+import "./ui_kit.leno" as ui
+import "./lyric.leno" as lyr
+use lyr.Lrc
+import strings
+import dirs
+import times
+import threads
+import Sys
+import "Music" as audio
+use audio.(Sound, Spectrum)
+import "./ffapi_core.leno" as ffpg
+
+extend pl.Player {
+    func nav_update_btns() {
+        // ← 除了"历史栈还能退"，**排行榜详情页也能退**（退到卡片墙，见 nav_back 开头）
+        //   不加这一条的话：从侧栏直接进排行榜（set_nav 不入栈）⇒ histPos=0 ⇒ 按钮灰着点不动 ✗
+        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == 6)
+        fwdBtn.set_enabled(histPos >= 0 and histPos < histNav.len() - 1)
+        SDL3.markFrameRedraw()
+    }
+
+    func nav_back() {
+        // 歌单详情页：顶栏 ← 先回发现页（与排行榜详情同一套处理 ✓）
+        if curNav == 6 {
+            curNav = 5
+            rebuild_content()
+            nav_update_btns()
+            return
+        }
+        // 排行榜详情页：顶栏的 ← 先退回**卡片墙**（它只是页内的一层，不该占历史栈 ✓）
+        if curNav == 4 and bangDetail {
+            bangDetail = false
+            rebuild_content()
+            nav_update_btns()          // 回到卡片墙后 ← 该变灰（没东西可退了 ✓）
+            return
+        }
+        if histPos <= 0 { return }
+        histPos = histPos - 1
+        nav_apply(histNav[histPos], histArg[histPos])
+    }
+
+    func nav_fwd() {
+        if histPos < 0 or histPos >= histNav.len() - 1 { return }
+        histPos = histPos + 1
+        nav_apply(histNav[histPos], histArg[histPos])
+    }
+
+    func nav_apply(int nav, string arg) {
+        curArg = arg                    // 记住当前页的参数（进歌词页时要把"来源页"压进栈 ✓）
+        if nav == -3 {
+            // ★ 2026-11-01：改走**歌手专用接口**（以前是拿歌手名当关键词去 search，
+            //   只有 30 首、还会混进同名歌手的歌）。首屏 100 首，滚到底再续 ✓
+            artistArg = arg
+            curNav = -3
+            searchTitle = arg                  // 结果表标题直接写歌手名 ✓
+            artistId = ""
+            artistTotal = 0
+            artistPageNo = 1
+            artistMore = false
+            netSongs = []
+            netRows = []
+            netIds = []
+            hasTable = false
+            searching = true
+            netMsg = "歌手：" + arg + " · 正在加载…"
+            rebuild_content()
+            sv.set_scroll(0.0, 0.0)
+            threads.start(kart.page, arg, "", 1, pl.ARTIST_PAGE_N, apageCh)
+        } else if nav == -6 {
+            // 歌词页：进页面就取歌词（同一首不重复取，见 request_lyric ✓）
+            curNav = -6
+            rebuild_content()
+            sv.set_scroll(0.0, 0.0)
+            request_lyric()
+        } else if nav == -4 {
+            songArg = arg
+            curNav = -4
+            rebuild_content()
+            sv.set_scroll(0.0, 0.0)
+            // 相关歌曲：**按歌名搜**（同曲的其他版本/翻唱/同专辑），不是按歌手 ✗
+            //   之前传的是 `one.artist` ⇒ 搜出来全是同一歌手的歌，
+            //     看着像"点歌曲却进了歌手搜索"；改成歌名 + 30 条 ✓
+            Song one = find_song(arg)
+            string kwRel = one.title
+            if kwRel != "" {
+                relatedSearch = true          // 回信后只刷相关歌曲表，**不切页** ✓
+                threads.start(workers.search, kwRel, 30, searchCh)
+            }
+        } else {
+            songArg = ""
+            set_nav(if nav < 0 then 0 else nav)
+        }
+        // 排行榜：第一次进页面就拉当前榜（之后靠下拉 / 刷新按钮 ✓）
+        if nav == 4 { enter_rank() }
+        nav_update_btns()
+    }
+
+    // 点卡片上的**歌名** ⇒ 歌曲页；点**歌手** ⇒ 歌手页（两者都进历史 ✓）
+    func open_song(Song sg) {
+        if sg.sid == "" and sg.path == "" { return }
+        nav_push(-4, if sg.sid != "" then sg.sid else sg.path)
+        nav_apply(-4, if sg.sid != "" then sg.sid else sg.path)
+    }
+
+    func open_artist(string name) {
+        if name == "" { return }
+        nav_push(-3, name)
+        nav_apply(-3, name)
+    }
+
+    // 是不是同一个歌手：相等或**包含**（合唱写法「A/B」「A、B」都算 ✓）
+    func same_artist(Song s, string name): bool {
+        if name == "" or s.artist == "" { return false }
+        if s.artist == name { return true }
+        // `strings` 没有 contains ⇒ 用 split 切一下，切出 2 段以上就是包含 ✓
+        var parts = strings.split(s.artist, name)
+        return parts.len() > 1
+    }
+
+    // 按 sid / 本地路径找回 Song（歌曲页要用）
+    //   ⚠ 查找顺序很重要：**先找"带真封面"的那几个列表**（最近播放 / 推荐 / 新歌），
+    //     最后才查 netSongs —— 搜索结果是占位封面，先命中它就会把真封面覆盖成紫色占位图 ✗
+    func find_song(string key): Song {
+        for recentSongs to s { if s.sid == key or s.path == key { return s } }
+        for recSongs to s { if s.sid == key or s.path == key { return s } }
+        for newSongs to s { if s.sid == key or s.path == key { return s } }
+        for netSongs to s { if s.sid == key or s.path == key { return s } }
+        Song empty = new Song()
+        return empty
+    }
+
+    // 相关歌曲（歌曲页底部表格）
+    //   应以**这首歌的搜索结果**为主（同曲其他版本/翻唱/同专辑），
+    //     不再只挑"同歌手"——否则看起来就像点歌曲却只看到歌手列表 ✗
+    //   · 优先：netSongs（歌曲页那次按**歌名**搜到的 30 条），排除自己
+    //   · 兜底：还没搜回来时，用本地已有的同歌手歌凑数（避免空白）
+    func related_songs(Song cur): Array[Song] {
+        Array[Song] out = []
+        for netSongs to s {
+            if s.sid != cur.sid and not ui.has_sid(out, s.sid) { out.add(s) }
+        }
+        if out.len() == 0 {
+            for recSongs to s {
+                if same_artist(s, cur.artist) and s.sid != cur.sid and not ui.has_sid(out, s.sid) { out.add(s) }
+            }
+            for newSongs to s {
+                if same_artist(s, cur.artist) and s.sid != cur.sid and not ui.has_sid(out, s.sid) { out.add(s) }
+            }
+            for recentSongs to s {
+                if same_artist(s, cur.artist) and s.sid != cur.sid and not ui.has_sid(out, s.sid) { out.add(s) }
+            }
+        }
+        // 上限 30 首：歌曲页表格内部会滚动 ✓
+        if out.len() > 30 {
+            Array[Song] top = []
+            for 0 : 29 to i { top.add(out[i]) }
+            return top
+        }
+        return out
+    }
+
+    // 「换一批」：**只刷新被点的那一个区**
+    //   kind 1 = 为你推荐（关键词 4 组轮换）/ 2 = 最近添加
+    func refresh_section(int kind) {
+        // 取多少首也**跟着列数走**:推荐 6 行、新歌 2 行（写死 24/9 时换列数就会留半行 ✗）
+        int colsNow = cardSize.cols()
+        if kind == 1 {
+            Array[string] kws = ["热歌", "新歌榜", "流行", "经典"]
+            recBatch = (recBatch + 1) % kws.len()
+            homeLoading = true                                   // 只让推荐段显示占位 ✓
+            threads.start(workers.section, "REC", kws[recBatch], colsNow * 6, homeCh)
+        } else if kind == 2 {
+            Array[string] kws2 = ["新歌", "新歌榜", "最新", "首发"]
+            newBatch = (newBatch + 1) % kws2.len()
+            threads.start(workers.section, "NEW", kws2[newBatch], colsNow * 2, homeCh)
+        }
+        if curNav == 0 { rebuild_content() }
+        SDL3.markFrameRedraw()
+    }
+
+    // 设置窗「蒙版透明度」拖动时的**实时预览**（2026-10-31 用户要求"拖动就能看到窗口变化"）
+    //   蒙版是 `paint_bg` 里每帧按 `pl.g_veil` 画的矩形 ⇒ 改值 + 重画立即见效，不必动背景纹理 ✓
+    func preview_veil(int v) {
+        pl.g_veil = cfgset.clamp_veil(v)
+        SDL3.markFrameRedraw()
+    }
+
+    // 取消 / 关掉设置窗 ⇒ 蒙版回到磁盘里已保存的值（预览只是"试穿"，不写盘 ✓）
+    func restore_veil() {
+        pl.g_veil = cfgset.clamp_veil(cfgset.load().veil)
+        SDL3.markFrameRedraw()
+    }
+
+    func open_settings() {
+        string def = dirs.join(dirs.script_dir(), "cache")
+        // 页签图标：常规=齿轮、下载=download、外观=pifu（皮肤 ✓ 48×48 源图按 1/3 显示为 16）
+        Array[string] icons = [ui.ico("setting.png"), ui.ico("download.png"), ui.ico("pifu.png")]
+        cfgwin.show(def, icons, func(cfgset.Settings s) {
+            apply_settings(s)
+            rebuild_content()          // 缓存目录可能变了 ⇒ 本地音乐/下载列表要重扫 ✓
+            SDL3.markFrameRedraw()
+        }, func(int v) { preview_veil(v) },     // 拖动蒙版滑块 ⇒ 主窗口实时变 ✓
+           func() { restore_veil() })           // 取消 / 关窗 ⇒ 恢复已保存的值 ✓
+    }
+
+    // ==================== 持久化（缓存\library.json：喜欢 + 最近播放）====================
+    //   原来只在内存里，重启就没了 ✗
+    // 落盘 / 读回都在 lib/library.leno（存成什么形状归它管 ✓）
+    func save_library() {
+        lib.save(ui.cacheRoot(), likedList, recentSongs)
+    }
+
+    func load_library() {
+        LibraryData ld = lib.load(ui.cacheRoot())
+        likedList = ld.liked
+        recentSongs = ld.recent
+        sync_liked_keys()                 // likedSids 由快照派生（增删只维护 likedList 一处 ✓）
+        if ld.likedLegacy { backfill_liked() }
+    }
+
+    // 由 likedList 重建 key 集合（♥ 图标查询用）
+    func sync_liked_keys() {
+        Array[string] out = []
+        for likedList to s {
+            string k = ui.like_key(s)
+            if k != "" { out.add(k) }
+        }
+        likedSids = out
+    }
+
+    // 老数据（library.json 里只有 key）升级：拿 key 去各个列表里把歌找回来
+    //   找不到的（比如那轮搜索早被覆盖）就先留空标题 —— 至少不会"整条消失" ✓
+    func backfill_liked() {
+        bool changed = false
+        for 0 : likedList.len() - 1 to i {
+            if likedList[i].title != "" { continue }
+            Song hit = find_song_by_key(ui.like_key(likedList[i]))
+            if hit.title != "" {
+                likedList[i] = hit
+                changed = true
+            }
+        }
+        if changed { save_library() }
+    }
+
+    // ---------- 老收藏补全（只有 id、没有歌名）----------
+    //   什么时候会缺：library.json 是老格式（`likes` 纯 id 列表），升级后读出来的 Song
+    //   只有 sid、title 为空。后台按 id 反查一次就能补回来（仅网易云 id 查得到 ✓）
+    func kick_id_lookup() {
+        if idInfoBusy or idInfoCh == null { return }
+        for likedList to s {
+            if s.title != "" or s.sid == "" { continue }        // 有名字 / 本地文件 ⇒ 不用查
+            bool tried = false
+            for lookupTried to t { if t == s.sid { tried = true } }
+            if tried { continue }
+            lookupTried.add(s.sid)          // 先记下再发（失败也不再反复请求 ✓）
+            idInfoBusy = true
+            threads.start(workers.id_info, s.sid, idInfoCh)
+            return
+        }
+    }
+
+    // 回信：长度 ≥ 5 ⇒ 查到了（[id, 歌名, 歌手, 封面, "ff"]）
+    func apply_id_info(Array[string] a) {
+        idInfoBusy = false
+        if a.len() < 5 { return }
+        string sid = a[0]
+        for 0 : likedList.len() - 1 to i {
+            if likedList[i].sid != sid { continue }
+            likedList[i].title = a[1]
+            likedList[i].artist = a[2]
+            if a[3] != "" { likedList[i].cover = a[3] }
+            likedList[i].src = "ff"         // 能按这个 id 解析出歌 ⇒ 走小易那条播放路 ✓
+            save_library()
+            if curNav == 1 { rebuild_content() }
+            SDL3.markFrameRedraw()
+            return
+        }
+    }
+
+    // 按 like_key 在所有已知列表里找同一首（含**排行榜 / 歌单** —— 老实现漏的正是这两个 ✗）
+    func find_song_by_key(string k): Song {
+        if k == "" { return new Song() }
+        for recentSongs to s { if ui.like_key(s) == k { return s } }
+        for recSongs to s { if ui.like_key(s) == k { return s } }
+        for newSongs to s { if ui.like_key(s) == k { return s } }
+        for netSongs to s { if ui.like_key(s) == k { return s } }
+        for bangSongs to s { if ui.like_key(s) == k { return s } }
+        for plSongs to s { if ui.like_key(s) == k { return s } }
+        for localCache to s { if ui.like_key(s) == k { return s } }
+        for dl.scan(ui.cacheRoot()) to s { if ui.like_key(s) == k { return s } }
+        return new Song()
+    }
+
+    // ==================== 喜欢 / 添加（卡片上的两个小按钮）====================
+    func is_liked(string key): bool {
+        return lib.is_liked(likedSids, key)
+    }
+
+    // 「我喜欢」页的数据 = **收藏快照本身**
+    //   ★ 2026-10-31 修：不再"拿 key 去现有数组里反查" ——
+    //     ① 在**排行榜 / 歌单**收藏的歌，bangSongs / plSongs 压根没参与反查 ⇒ 一进这页就空；
+    //     ② 切走榜单 / 重新搜索后原数组被覆盖 ⇒ 连已经收好的也跟着消失 ✗
+    //   现在收藏时就存了整首歌（lib/library.leno 的 `liked`），这页直接读它 ✓
+    func liked_songs(): Array[Song] {
+        // 渲染前补个**可辨识的占位**：老数据只有 id、标题还空着（回填时那首歌的列表没加载）
+        //   ⇒ 否则「我喜欢」页会出现一张**空白卡**，用户以为又坏了 ✗
+        //   注意只改返回的副本，磁盘里仍然留空 ⇒ 下次启动还能继续尝试补全 ✓
+        bool anyBlank = false
+        for likedList to s { if s.title == "" { anyBlank = true } }
+        if not anyBlank { return likedList }
+        Array[Song] out = []
+        for likedList to s {
+            if s.title != "" { out.add(s); continue }
+            Song c = new Song()
+            c.sid = s.sid
+            c.path = s.path
+            c.cover = s.cover
+            c.src = s.src
+            c.dur = s.dur
+            c.ext = s.ext
+            if s.path != "" {
+                c.title = "本地文件"
+                // 只截尾部（路径可能很长；不要用 split("\\") —— 反斜杠转义在字符串里很绕 ✓）
+                c.artist = if s.path.len() > 26 then "…" + s.path.slice(s.path.len() - 26, s.path.len() - 1) else s.path
+            } else {
+                c.title = "未知歌曲 " + s.sid
+                c.artist = "信息待补全"
+            }
+            out.add(c)
+        }
+        return out
+    }
+
+    // 搜索建议回信 ⇒ 取歌名去重填进下拉（最多 8 条，同名的只留一条 ✓）
+    func apply_suggestions(Array[Array[string]] rows) {
+        Array[string] out = []
+        for rows to r {
+            // ⚠ 回信第一行是状态标记 ["OK",""]（2 项）—— 数据行是 7 项，
+            //   不挡掉的话列表里会冒出一条 "OK" ✗
+            if r.len() < 7 { continue }
+            string t = r[0]
+            if t == "" { continue }
+            bool dup = false
+            for out to o { if o == t { dup = true } }
+            if not dup { out.add(t) }
+            if out.len() >= 8 { break }
+        }
+        // 用户可能已经在输入别的词了 ⇒ 下拉内容不符就丢掉，别闪一下又变 ✗
+        if sugKw != strings.trim(search.get_text()) { return }
+        search.set_suggestions(out)
+        SDL3.markFrameRedraw()
+    }
+
+    // 点 ♥：加/取消喜欢（在线用 sid、本地用 file:路径 ⇒ 两种情况都能收藏 ✓）
+    func toggle_song_like(Song sg) {
+        string key = ui.like_key(sg)
+        if key == "" {
+            toast("这首歌既没有音源 id 也没有本地文件，收不了")
+            return
+        }
+        // 有则删、无则加；**两个容器一起维护**：
+        //   likedSids 管 ♥ 状态，likedList 管「我喜欢」页的内容（存整首歌 ✓）
+        if is_liked(key) {
+            likedSids = lib.remove(likedSids, key)
+            likedList = lib.remove_song(likedList, key)
+        } else {
+            likedSids = lib.add_key(likedSids, key)
+            likedList = lib.add_song(likedList, sg)     // ★ 快照：排行榜/歌单/搜索哪来的都行 ✓
+        }
+        save_library()                   // ★ 立刻落盘（重启后「我喜欢」还在 ✓）
+        // ♥ 图标本身就是反馈 ⇒ 不再往底栏写"已喜欢/已取消"（那里只放歌手名 ✓）
+        sync_like_icon()                 // 底栏 ♥ 跟着变（它和卡片共用一份数据 ✓）
+        refresh_after_like(sg)
+    }
+
+    // 收藏状态变了之后怎么刷新 —— **能不重建就不重建**（整页重建会让「换一批」胶囊闪一下 ✗）
+    //   · 卡片页：登记表里同 key 的 ♥ 就地换图标（同一首可能在"继续收听/为你推荐"各出现一次 ✓）
+    //   · 网格页（我喜欢/最近播放）：列表成员会变 ⇒ 只能重建
+    //   · 表格页 / 歌曲页：没有 ♥ 可刷 ⇒ 只重绘底栏，页面一个字都不动 ✓
+    // ==================== 发现页（推荐歌单）====================
+    func enter_discover() {
+        if plCards.len() == 0 and not plLoading {
+            plLoading = true
+            plAsked = true
+            plPage = 1
+            threads.start(workers.playlists, plPage, 18, ui.coverCacheDir(), plCh)
+        }
+    }
+
+    // 滚到底 ⇒ 拉下一页（防重入靠 plLoading；页码自增 ✓）
+    //   ⚠ 页数必须封顶：滚动区**不做虚拟化**，每页 18 张卡的控件全都留在内容树里
+    //     ⇒ 页数越多内存越线性涨（纹理有 LRU 兜底，控件没有 ✗）
+    func load_more_playlists() {
+        if plLoading { return }
+        if plPage >= pl.PL_MAX_PAGE { return }        // 到顶了，不再拉 ✓
+        plScrollY = page_disc.scroll_y()          // 记住位置，重建后恢复
+        plLoading = true
+        page_disc.set_loading_visible(true)       // 立刻出现，不等下一拍 tick（点到就能看到反馈 ✓）
+        plPage = plPage + 1
+        threads.start(workers.playlists, plPage, 18, ui.coverCacheDir(), plCh)
+    }
+
+    // 回信：每行 [id, 名称, 本地封面, 播放量, 曲目数, 作者]
+    func apply_playlists(Array[Array[string]] rows) {
+        plLoading = false
+        if rows.len() == 0 {
+            // 第 1 页就空 ⇒ 真没有；后续页空 ⇒ **没有更多了**（页码退回，别清空已有卡片 ✗）
+            if plPage <= 1 { plCards = [] } else { plPage = plPage - 1 }
+            if curNav == 5 { rebuild_content() }
+            return
+        }
+        if rows[0].len() > 0 and rows[0][0] == "ERR" {
+            string why = if rows[0].len() > 1 then rows[0][1] else "?"
+            toast("推荐歌单加载失败：" + why)
+            SDL3.markFrameRedraw()
+            return
+        }
+        // 第 1 页：整表替换；第 2 页起：**追加**（加载更多 ✓）
+        if plPage <= 1 { plCards = rows }
+        else { for rows to r { plCards.add(r) } }
+        if curNav == 5 {
+            rebuild_content()
+            page_disc.restore_scroll(plScrollY)   // 恢复滚动位置（否则跳回顶部 ✗）
+            plScrollY = 0.0
+        } else {
+            SDL3.markFrameRedraw()
+        }
+    }
+
+    // 点歌单卡片 ⇒ 进歌单详情（curNav = 6）
+    func open_playlist(string id, string nm, string cp) {
+        if id == "" { return }
+        plArg = id
+        plTitle = nm
+        plCover = cp
+        plSongsLoading = true
+        plSongs = []
+        plSongsRows = []
+        curNav = 6
+        threads.start(workers.playlistsongs, id, 100, plSongsCh)
+        rebuild_content()
+        sv.set_scroll(0.0, 0.0)
+        nav_update_btns()
+    }
+
+    // 歌单歌曲回信：[sid, 歌名, 歌手, 专辑, 时长秒]
+}

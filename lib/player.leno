@@ -171,6 +171,12 @@ export var g_veil = 158
 // 封面逻辑在 lib/kuwo_cover.leno（单独模块，别塞进界面文件 ✓）
 
 // ==================== 应用 ====================
+// 原 struct 内的关联常量（extend 里用不了 ⇒ 提到模块级，按 pl.X 访问）
+export const float LYR_LINE_H = 42.0
+export const float LYR_PAD = 24.0
+export const int SPEC_BARS = 24
+export const float SPEC_H = 72.0
+
 export struct Player {
     // ----- 窗口骨架 -----
     Window win

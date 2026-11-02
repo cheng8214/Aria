@@ -32,7 +32,12 @@
 
 import "./lib/player.leno" as pl
 use pl.Player
-import "./lib/player_impl.leno" as pi   // Player 的方法（extend）
+import "./lib/player_core.leno" as pcore
+import "./lib/page_lyric.leno" as plyr
+import "./lib/page_search.leno" as psearch
+import "./lib/page_rank.leno" as prank
+import "./lib/player_playback.leno" as pplay
+import "./lib/player_tick.leno" as ptick
 
 main() {
     Player p = new Player()

@@ -1,0 +1,1250 @@
+// lib/player_core.leno — Player 的方法（extend，2026-11-02 从 player_impl.leno 拆出）
+
+import "./player.leno" as pl
+use pl.Player
+import "./page_lyric.leno" as ext_pa1
+import "./page_search.leno" as ext_pa2
+import "./page_rank.leno" as ext_pa3
+import "./player_playback.leno" as ext_pl4
+import "./player_tick.leno" as ext_pl5
+use pl.LibraryData
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
+          HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
+          VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
+import "../music_data.leno" as data
+use data.(Song, Shelf, NavItem)
+import "web_net" as net
+import "./kuwo_core.leno" as kuwo
+import "./kuwo_cover.leno" as cover
+import "./kuwo_artist.leno" as kart
+import "./net_workers.leno" as workers
+import "./downloads.leno" as dl
+import "./store.leno" as store
+import "./settings.leno" as cfgset
+import "./session.leno" as session
+use session.PlaySession
+import "./settings_win.leno" as cfgwin
+import "./probes.leno" as probe
+import "./library.leno" as lib
+import "./row_view.leno" as rv
+use rv.RowHooks
+import "./cards.leno" as cards
+use cards.(CardSize, CardHooks)
+import files
+import "./page_widgets.leno" as pw
+import "./pages/home.leno" as page_home
+use page_home.HomeCtx
+import "./pages/discover.leno" as page_disc
+use page_disc.(DiscoverCtx, PlaylistCtx)
+import "./pages/rank.leno" as page_rank
+use page_rank.RankCtx
+import "./pages/overlays.leno" as page_ov
+import "./lyric_view.leno" as lv
+use lv.LyricView
+import "./ui_kit.leno" as ui
+import "./lyric.leno" as lyr
+use lyr.Lrc
+import strings
+import dirs
+import times
+import threads
+import Sys
+import "Music" as audio
+use audio.(Sound, Spectrum)
+import "./ffapi_core.leno" as ffpg
+
+extend pl.Player {
+    func run() {
+        SDL3.ttfInit()
+        searchCh = threads.channel(4)         // 搜索回信通道（一次一条 ✓）
+        ffCh = threads.channel(4)             // ffapi 兜底搜索回信 ✓
+        // ⚠ 容量必须够大：分片下载每 1MB 发一条进度，容量 4 会**发一条堵一条** ✗
+        //   （酷我那套 `dlCh` 用的就是 64 ✓）
+        urlCh = threads.channel(64)           // 高音质直链下载回信（进度 + 完成）✓
+        ffHighCh = threads.channel(4)         // 最高规格解析回信 ✓
+        ffFillCh = threads.channel(8)         // 体积回填（逐条，容量大点免得堵 ✓）
+        coverCh = threads.channel(8)          // 封面回信通道
+        dlCh = threads.channel(64)            // 下载进度回传（分片下载每 1MB 一条 ✓）
+        playCh = threads.channel(8)           // 播放前取音源（一次一首 ✓）
+        sugCh = threads.channel(4)            // 搜索建议（一个词一条 ✓）
+        homeCh = threads.channel(4)           // 首页分区（为你推荐/最近添加）回信通道
+        lyrCh = threads.channel(4)            // 歌词回信（一首一条 ✓）
+        lyrFindCh = threads.channel(4)        // 「搜索歌词」回信（点一次一条 ✓）
+        idInfoCh = threads.channel(4)         // 老收藏按 id 反查歌名（一次一条 ✓）
+        dlCtl = threads.channel(4)            // 下载控制（给 worker 发"暂停"）✓
+        ffPlayCtl = threads.channel(1)        // 试听下载的空控制通道（永不发消息，见字段注释 ✓）
+        // 下载队列**落盘历史**：重启后原样恢复（"下载中"已在 load_jobs 里降级成"已暂停"✓）
+        dlJobs = dl.load_jobs(ui.cacheRoot())
+        // 读回之后才允许 save_dl 写盘（见 save_dl 注释 ✓）；
+        // 文件在但**读坏了**时内存里只能拿到空队列 —— 这时**不允许**覆盖磁盘，
+        //   否则一次解析失败就把几十条任务永久抹掉（不可恢复 ✗），宁可这次不落盘 ✓
+        dlLoaded = not dl.load_bad()
+        if not dlLoaded {
+            print("[dl] downloads.json 读取失败：本次会话不会覆盖它（请检查该文件）")
+        }
+        bangCh = threads.channel(4)           // 排行榜回信（单个榜）
+        bangCardsCh = threads.channel(4)      // 卡片墙回信（多榜前 3 首）
+        plCh = threads.channel(4)             // 发现页：推荐歌单回信
+        plSongsCh = threads.channel(4)        // 歌单详情：歌曲回信
+        artistCh = threads.channel(4)         // 发现页：热门歌手列表回信
+        avatarCh = threads.channel(32)        // 热门歌手的头像（一张一条 ⇒ 容量给大点 ✓）
+        apageCh = threads.channel(8)          // 歌手页：一页 100 首一条消息 ✓
+        SDL3.setTheme(pl.appTheme())             // 粉主题：Table / Edit / 滚动条都跟着变粉 ✓
+
+        // 字体可切换（必须在建任何控件**之前**设定，字体会在控件创建时加载）：
+        //   ARIA_FONT=light  ⇒ 雅黑 Light（msyhl.ttc）：笔画更细、大标题更秀气
+        //   ARIA_FONT=<路径> ⇒ 任意 ttf/ttc（自带字体也能这么挂）
+        var fenv = _env("ARIA_FONT")
+        if fenv != null {
+            string fv = _str(fenv)
+            if fv == "light" {
+                string lp = SDL3.defaultCjkFontLight()
+                if lp != "" { SDL3.setUiFont(lp) }
+            } else if fv != "" {
+                SDL3.setUiFont(fv)
+            }
+        }
+
+        win = SDL3.createWindow({title: "Aria — LenoSDL3", w: pl.WIN_W, h: pl.WIN_H, flags: 0x20})
+        if not win.ok { SDL3.ttfQuit(); return }
+        win.setMinSize(980, 660)
+
+        // 排行榜下拉：榜单菜单固定 31 个（kuwo.bangmenu()），启动时建一次
+        //   页面里只 add ⇒ 展开/滚动状态不会因为重建而丢 ✓
+        Array[Array[string]] bmenus = kuwo.bangmenu()
+        Array[string] bnames = []
+        for bmenus to bm { bnames.add(bm[1]) }
+        rankBox = SDL3.createComboBox({w: 220, h: 34, font_size: 13, radius: 17, pad_x: 14.0,
+                                       items: bnames, popup_h: 280, item_h: 28,
+                                       bg_color: pl.C_FIELD, border_color: pl.C_LINE, text_color: pl.C_TXT,
+                                       hover_color: #F3D3E2FF, sel_color: #F7C3D8FF})
+        rankBox.set_selected(0)
+        rankBox.on_change(func(int idx) { load_bang(idx) })
+
+        // ---- 自绘标题栏（win.add 后系统边框自动去掉 ✓）----
+        tb = SDL3.createTitleBar({title: "Aria", h: pl.TB_H, font_size: 12,
+                                  bg_color: pl.C_SIDE, text_color: pl.C_TXT_DIM,
+                                  icon_color: pl.C_TXT_MID, hover_color: pl.C_ACC_SOFT,
+                                  show_separator: false})
+        win.add(tb)
+        tbH = tb.get_h()
+        // 关闭前问一句（还有下载没完成时）—— TitleBar 没接 on_close 才自己关，
+        //   接了就把"关不关"完全交给我们 ✓（见 sdl_titlebar 的 btn == 3 分支）
+        tb.on_close(func() { on_close_app() })
+
+        // ---- 播放列表面板（右侧浮层，默认隐藏）----
+        //   为什么用 `win.add` 而不是塞进 body：它要**盖在**内容区上面（z 更高），
+        //   而且不该占布局空间 ✓；坐标是窗口绝对坐标（右下角贴底栏上方）
+        qRoot = SDL3.createPanel({x: pl.WIN_W - 284, y: pl.WIN_H - 560, w: 268, h: 470,
+                                  bg_color: #FFFFFFF7, radius: 16,
+                                  border: true, border_color: #E8D5DEFF, clip: true})
+        qPanel = SDL3.createVBox({x: 0, y: 0, w: 268, h: 470, pad_x: 12, pad_y: 10, spacing: 6})
+        HBox qh = SDL3.createHBox({x: 0, y: 0, w: 244, h: 30, pad_x: 0, pad_y: 0, spacing: 8})
+        qh.add(ui.lbl("播放列表", 14, pl.C_TXT, true), {grow: 0, shrink: 0, align: 1})
+        qh.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+        Button qClear = SDL3.createButton({image_path: ui.ico("menu_delete_all.png"), image_size: 16,
+                                           w: 26, h: 26, radius: 8,
+                                           bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                           padding: 0.0, border: false, shadow: false, tip: "清空列表"})
+        qClear.on_click(func() { queue_clear() })
+        qh.add(qClear, {grow: 0, shrink: 0, basis: 26, align: 1})
+        Button qClose = SDL3.createButton({text: "×", font_size: 16, w: 26, h: 26, radius: 8,
+                                          bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                          text_color: pl.C_TXT_DIM, padding: 0.0,
+                                          border: false, shadow: false, tip: "关闭"})
+        qClose.on_click(func() { toggle_queue() })
+        qh.add(qClose, {grow: 0, shrink: 0, basis: 26, align: 1})
+        qPanel.add(qh, {grow: 0, shrink: 0, basis: 30, align: 3})
+        qSub = ui.lbl("0 首", 10.5, pl.C_TXT_DIM, false)
+        qPanel.add(qSub, {grow: 0, shrink: 0, basis: 18, align: 3})
+        // 滚动条：宽度 6 + 半透明（默认 12 的实心条在小面板里又粗又抢眼 ✗）
+        ScrollView qsv = SDL3.createScrollView({x: 0, y: 0, w: 244, h: 396, smooth: true,
+                                                bg_color: pl.C_TRANS, border: false,
+                                                bar_w: 6.0,
+                                                bar_color: #C9A9B880,
+                                                bar_hover_color: #B98FA0B0})
+        qList = SDL3.createVBox({x: 0, y: 0, w: 244, h: 396, pad_x: 0, pad_y: 0, spacing: 2})
+        qsv.set_content(qList)
+        qPanel.add(qsv, {grow: 1, shrink: 1, align: 3})
+        qRoot.setLayout(qPanel)
+        win.add(qRoot)
+        qOpen = false
+        qRoot.set_visible(false)
+
+        // ---- 轻提示（toast）：已上移框架托管（2026-10-30，见 sdl_toast.leno）----
+        //   margin = 胶囊底边距窗口底部：旧实现顶边在 vh-66-92、胶囊高 38 ⇒ 底边距底 120，
+        //   这里取同值，视觉与旧版逐像素一致 ✓（底栏 66 + 上方留 92 - 胶囊高 38）
+        SDL3.setToastMargin(120.0)
+
+        // 当前播放行的跳动音柱（**一个实例**给所有表格复用：同一时刻只有一行在播 ✓）
+        beatCv = page_ov.make_beat(beatPhase)
+
+        // ---- 恢复上次的播放队列（★ 不自动播：只把队列和「当前曲目」摆回来 ✓）----
+        //   进度也恢复（底栏时长从断点开始显示），点播放键就接着播
+        var sess0 = session.load(cfgset.store_path())
+        if sess0.queue.len() > 0 {
+            queue = sess0.queue
+            qIdx = sess0.cur
+            if qIdx >= 0 and qIdx < queue.len() {
+                Song qs = queue[qIdx]
+                // ★ 2026-10-31：本地文件可能已经被删 / 改名了。
+                //   这时还把歌名摆到底栏，就成了**只能看不能播**的幽灵曲目 ——
+                //   点播放毫无反应（`createSound` 打不开、静默失败），用户只会觉得"播放坏了" ✗
+                //   ⇒ 文件不在就**不摆当前曲目**（队列本身保留，用户去列表里点它仍会报错提示 ✓）
+                if qs.path != "" and not files.exists(qs.path) {
+                    print("[session] 上次那首的本地文件不在了，跳过恢复：" + qs.path)
+                    qIdx = -1
+                } else {
+                    nowSong = qs
+                    nowSid = qs.sid
+                    pos = sess0.pos
+                    // 时长也一起恢复 —— 只恢复 pos 会让底栏显示 `03:20 / 00:00`
+                    //   （有进度没总时长，看着像"未在播放却在走时间" ✗）
+                    //   真播时 `start_play_file` 会用解码器读到的值覆盖，所以这里不必太准 ✓
+                    if sess0.dur > 0.0 {
+                        dur = sess0.dur
+                        durKnown = true
+                        totTime.set_text(ui.fmtTime(dur))
+                    }
+                    sync_play_ui()
+                }
+            }
+        }
+
+        // ---- 音量浮窗：**竖条**（参考图：白圆角条 + 顶部数字 + 竖直滑块）----
+        //   贴在底栏音量图标正上方，宽度只有按钮那么宽（不挡内容 ✓）
+        volRoot = SDL3.createCard({x: pl.WIN_W - 128, y: pl.WIN_H - 300, w: 52, h: 188,
+                                   bare: true, radius: 18, content_pad: 6,
+                                   bg_color: #FFFFFFF2, border: true, border_color: #E8D5DEFF})
+        // 用 AnchorBox **显式**给尺寸：VBox 的 grow 会把滑块撑宽（thumb 直径 = w*0.45，
+        //   被撑到容器宽就变成一根"温度计" ✗）
+        AnchorBox vcol = SDL3.createAnchorBox({x: 0, y: 0, w: 40, h: 176})
+        // 数字要**水平居中**：Label 自己是左对齐的 ⇒ 外面套一层 justify:1 的 HBox ✓
+        HBox vtop = SDL3.createHBox({x: 0, y: 0, w: 40, h: 22, pad_x: 0, pad_y: 0,
+                                     spacing: 0, justify: 1})
+        volPct = ui.lbl("68", 13, pl.C_TXT, true)
+        vtop.add(volPct, {grow: 0, shrink: 0, basis: 26, align: 1})
+        vcol.add(vtop, {left: 0, top: 0, w: 40, h: 22})
+        // 竖直滑块：细杆 + 紫色填充 + 底部圆点（配色照参考图）
+        volSld = SDL3.createSlider({x: 0, y: 0, w: 12, h: 146, vertical: true,
+                                    value: g_vol, min: 0.0, max: 100.0,   // 用恢复后的音量 ✓
+                                    show_value: false,
+                                    fill_color: #6E4E9EFF, track_color: #E6DEF3FF,
+                                    thumb_color: #6E4E9EFF})
+        volSld.on_change(func(float v) {
+            on_volume(v)              // 里面会写 g_vol ✓
+            sync_vol_ui()
+        })
+        vcol.add(volSld, {left: 14, top: 28, w: 12, h: 146})   // 居中：40 宽里 12 宽 → left 14
+        volRoot.set_content(vcol)
+        win.add(volRoot)
+        volOpen = false
+        volRoot.set_visible(false)
+
+        // ---- 根：上=主体（撑满）/ 下=播放条（定高）----
+        root = SDL3.createVBox({x: 0, y: 0, w: pl.WIN_W, h: _float(pl.WIN_H) - tbH,
+                                pad_x: 0, pad_y: 0, spacing: 0})
+        win.setRootAt(root, 0.0, tbH)
+
+        body = SDL3.createHBox({x: 0, y: 0, w: pl.WIN_W, h: 500, pad_x: 0, pad_y: 0, spacing: 0})
+        root.add(body, {grow: 1, shrink: 1, align: 3})
+
+        // 先读设置（缓存目录 / 优先格式 / 线程数）—— ui.cacheRoot() 依赖它，必须在建界面之前 ✓
+        apply_settings(cfgset.load())
+    // 诊断/探针：`ARIA_SRC=ff` 启动即选高音质源（正常启动保持 kuwo ✓）
+    var srcEnv = _env("ARIA_SRC")
+    if srcEnv != null and _str(srcEnv) != "" { g_source = _str(srcEnv) }
+        // 卡片回调注入（lib/cards.leno 不认识 Player，播放/收藏/下载都由这里接上 ✓）
+        init_card_hooks()
+        // 再把喜欢/最近播放读回来（必须在建界面之前，否则首页第一帧是空的 ✓）
+        load_library()
+        build_side()
+        build_main()
+        build_bar()
+
+        // 历史栈的起点 = 首页（之后点歌名/歌手才有"后退"可回 ✓）
+        nav_push(0, "")
+        nav_update_btns()
+
+        start_timer()
+        self_test()
+        // 调试开关：ARIA_TOAST=任意值 ⇒ 启动即弹一条轻提示（验证样式/位置用 ✓）
+        var tv = _env("ARIA_TOAST")
+        if tv != null and _str(tv) != "" { toast("轻提示：这段文字会在 2.4 秒后自动淡出") }
+
+        win.run(func(Event ev): bool { return on_event(ev) },
+                func(Renderer r) { paint_bg(r) })
+        save_user_state()         // ★ 退出前落盘：音量 / 队列 / 当前曲目 / 进度
+                                  //   （放在这里 = 所有退出路径都会走到 ✓：✕ 按钮 / SDL_QUIT / requestExit）
+        shutdown_audio()          // 兜底（requestExit / SDL_QUIT 路径；重复调用无害 ✓）
+        if bgTex != null { SDL3.destroyTexture(bgTex); bgTex = null }   // 背景纹理自己收 ✓
+        SDL3.ttfQuit()
+    }
+
+    // 背景：**画在控件之下**（窗内回调在控件之前跑 ✓）
+    //   ① 背景插画 bk.jpg：ASPECT_FILL 取源图一块 ⇒ 不变形；取景**偏右**（人物在右侧，别裁脸 ✓）
+    //   ② 压一层 65% 白遮罩 ⇒ 深色插画上仍用深色文字也看得清（"毛玻璃"观感 ✓）
+    //   ③ 没有 bk.jpg 就退回原来的粉色渐变（删了图也不会黑屏 ✓）
+    func paint_bg(Renderer r) {
+        var[float, float](ow, oh) = r.getOutputSize()
+        r.clearColor(pl.C_BG_BOT)
+        if bgTex == null and not bgTried {
+            bgTried = true
+            // 设置里选了背景图就用它，否则用内置 bk.jpg（两个都失败 ⇒ 退回粉色渐变 ✓）
+            string path = if pl.g_bgPath != "" then pl.g_bgPath else ui.img("bk.jpg")
+            bgTex = SDL3.loadImageTexture(r.handle, path)
+        }
+        if bgTex != null {
+            var[float, float](tw, th) = r.getTextureSize(bgTex)
+            if tw > 1.0 and th > 1.0 {
+                float sc = ow / tw
+                if oh / th > sc { sc = oh / th }
+                float sw = ow / sc
+                float sh = oh / sc
+                float sx = (tw - sw) * 0.60          // 0.5 = 正中；偏右一些保住人物脸部 ✓
+                float sy = (th - sh) * 0.5
+                if sx < 0.0 { sx = 0.0 }
+                if sy < 0.0 { sy = 0.0 }
+                if sx + sw > tw { sx = tw - sw }
+                if sy + sh > th { sy = th - sh }
+                r.drawTextureFromTo(bgTex, sx, sy, sw, sh, 0.0, 0.0, ow, oh)
+                // 遮罩透明度来自设置（0 = 原图，255 = 全白）；用 withAlpha 明确构造 Color，
+                //   ⚠ 别写 `#FFFFFF00 + veil` —— 字面量+int 的类型推断会让 alpha 丢失（实测遮罩变没了 ✗）
+                r.setColor(SDL3.withAlpha(#FFFFFFFF, pl.g_veil))
+                r.fillRect(0.0, 0.0, ow, oh)
+                return
+            }
+        }
+        r.fillGradientRect(0.0, 0.0, ow, oh, pl.C_BG_TOP, pl.C_BG_BOT, 0)
+    }
+
+    // ==================== 侧栏 ====================
+    func build_side() {
+        side = SDL3.createVBox({x: 0, y: 0, w: pl.SIDE_W, h: 400,
+                                pad_x: 12, pad_y: 14, spacing: 2, bg_color: pl.C_SIDE})
+        body.add(side, {grow: 0, shrink: 0, basis: pl.SIDE_W, align: 3})
+
+        // ---- 品牌行：主色圆 + 名字（参考图左上的圆形头像位 ✓）----
+        HBox brand = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 34,
+                                      pad_x: 0, pad_y: 0, spacing: 9})
+        Button logo = SDL3.createButton({image_path: ui.ico("music.png"), image_size: 16,
+                                         w: 30, h: 30, radius: 15,
+                                         bg_color: pl.C_ACCENT, hover_color: pl.C_ACCENT,
+                                         padding: 0.0, border: false, shadow: false})
+        brand.add(logo, {grow: 0, shrink: 0, basis: 30, align: 1})
+        brand.add(ui.lbl("Aria", 15, pl.C_TXT, true), {grow: 1, shrink: 1, align: 1})
+        side.add(brand, {grow: 0, shrink: 0, basis: 46, align: 3})
+
+        // ---- 主导航（图标 + 文字，选中 = 浅粉胶囊 + 主色字 ✓）----
+        //   分成三段建：①首页 ②「我的音乐」组 +（下载 / 搜索结果）③「发现」组
+        //   为什么要拆：参考图里"下载管理"属于「我的音乐」组，而它现在是单独建的按钮，
+        //   如果全在主循环后追加，就会跑到「发现」组下面 ✗
+        //   ⚠ 段边界写死 0..3 / 4..，与 data.navMain() 的顺序绑定（i 就是页面号）✓
+        var mains = data.navMain()
+        for 0 : 3 to i {
+            if mains[i].group != "" {
+                side.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
+            }
+            new_nav(mains[i], i)
+        }
+
+        // ---- 「下载」：搜索结果 / 继续收听里右击「下载」的东西都进这里 ----
+        dlBtn = SDL3.createButton({text: "下载管理", font_size: 14,
+                                   align: "left", padding: 14.0, radius: 10, h: 40,
+                                   image_path: ui.ico("download.png"), image_size: 17,
+                                   image_gap: 9, image_pos: "left", image_tint: pl.C_TXT_DIM,
+                                   border: false, shadow: false, tip: "下载队列与历史"})
+        dlBtn.set_bg_color(pl.C_TRANS)
+        dlBtn.set_hover_color(#FFFFFFC8)
+        dlBtn.set_text_color(pl.C_TXT_DIM)
+        dlBtn.on_click(func() { open_downloads() })
+        side.add(dlBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
+
+        // ---- 「搜索结果」：回到上次搜索的那张表（没搜过时是灰的 ✓）----
+        searchBtn = SDL3.createButton({text: "搜索结果", font_size: 14,
+                                       align: "left", padding: 14.0, radius: 10, h: 40,
+                                       image_path: ui.ico("search.png"), image_size: 17,
+                                       image_gap: 9, image_pos: "left", image_tint: pl.C_TXT_DIM,
+                                       border: false, shadow: false,
+                                       tip: "回到上次搜索的结果"})
+        searchBtn.set_bg_color(pl.C_TRANS)
+        searchBtn.set_hover_color(#FFFFFFC8)
+        searchBtn.set_text_color(pl.C_TXT_DIM)
+        searchBtn.on_click(func() { open_last_search() })
+        side.add(searchBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
+
+        // 第二段：排行榜 / 发现
+        for 4 : mains.len() - 1 to i {
+            if mains[i].group != "" {
+                side.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
+            }
+            new_nav(mains[i], i)
+        }
+
+        // ---- 歌单分组头「创建的歌单 +」----
+        HBox plHead = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 28,
+                                       pad_x: 0, pad_y: 0, spacing: 4})
+        plHead.add(ui.lbl("创建的歌单", 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        Button addBtn = SDL3.createButton({text: "+", font_size: 15.0, w: 22, h: 22, radius: 11,
+                                           bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                           text_color: pl.C_TXT_DIM, padding: 0.0,
+                                           border: false, shadow: false, tip: "新建歌单"})
+        plHead.add(addBtn, {grow: 0, shrink: 0, basis: 22, align: 1})
+        side.add(plHead, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+        // ---- 歌单列表（图标 + 名字 + 右侧曲目数 ✓）----
+        var pls = data.navPlaylists()
+        for 0 : pls.len() - 1 to i { new_pl(pls[i], i + navBtns.len()) }
+
+        // ---- 底部：弹性空隙（「更多」按钮已去掉，没接任何功能 ✓ 2026-10-26）----
+        side.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+    }
+
+    // 侧栏分组小标题（灰色小字 + 左边距，与参考图一致 ✓）
+    func group_head(string t): HBox {
+        HBox h = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 30,
+                                  pad_x: 14, pad_y: 0, spacing: 0})
+        h.add(ui.lbl(t, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, align: 1})
+        return h
+    }
+
+    // 建一个主导航项（idx 传进来 ⇒ 闭包按值记住它 ✓）
+    func new_nav(NavItem it, int idx) {
+        // 与 CoCo Music 的侧栏对齐：14px / 高 40 / 圆角 10 / 左内边距 14 ——
+        //   原来 13px+34 行高偏紧，读起来"挤" ✓
+        // 图标（参考图那种：图标在左、文字在后，灰色线框感）
+        string ip = if it.icon != "" then ui.ico(it.icon) else ""
+        Button b = SDL3.createButton({text: it.name, font_size: 14,
+                                      align: "left", padding: 14.0, radius: 10, h: 40,
+                                      image_path: ip, image_size: 17, image_gap: 9,
+                                      image_pos: "left", image_tint: pl.C_TXT_DIM,   // 统一灰色（彩色图标凑在一起太花 ✗）
+                                      border: false, shadow: false})
+        style_nav(b, idx == curNav)
+        b.on_click(func() { set_nav(idx) })
+        navBtns.add(b)
+        side.add(b, {grow: 0, shrink: 0, basis: 40, align: 3})
+    }
+
+    // 建一个歌单项（**只有名字**，不再显示右侧曲目数 —— 那些数字是编的，2026-10-26 去掉 ✓）
+    func new_pl(NavItem it, int idx) {
+        Button b = SDL3.createButton({text: it.name, font_size: 13,
+                                      align: "left", padding: 14.0, radius: 9, h: 34,
+                                      border: false, shadow: false})
+        b.set_bg_color(pl.C_TRANS)
+        b.set_hover_color(#FFFFFFC8)
+        b.set_text_color(pl.C_TXT_MID)
+        b.on_click(func() { set_nav(idx) })
+        plBtns.add(b)
+        side.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
+    }
+
+    // 导航项样式：选中 = 浅粉底 + 主色字/图标；未选中 = 透明 + 暖灰（悬停有底 ✓）
+    //   初始化与切换都走这里 ⇒ 只有一处定义 ✓
+    func style_nav(Button b, bool active) {
+        if active {
+            b.set_bg_color(pl.C_ACC_SOFT)
+            b.set_hover_color(pl.C_ACC_SOFT)
+            b.set_text_color(pl.C_ACCENT)
+        } else {
+            b.set_bg_color(pl.C_TRANS)
+            b.set_hover_color(#FFFFFFC8)
+            b.set_text_color(pl.C_TXT_MID)
+        }
+    }
+
+    func set_nav(int idx) {
+        // 点了导航要真的**换页**（原来只改高亮 ⇒ 曾出现"点了没切换"）
+        //   内容区按新页面重建（标题 / 说明 / 卡片都跟着换），并回到顶部。
+        bool changed = idx != curNav
+        curNav = idx
+        // 排行榜 / 发现：侧栏走的是 set_nav（不经过 nav_apply）⇒ 在这里触发首屏拉取 ✓
+        if idx == 4 { enter_rank() }
+        if idx == 5 { enter_discover() }
+        // 进「我喜欢」时再试一次补全：老数据只有 id、没有歌名，首次启动回填时
+        // 排行榜/歌单/搜索那几个数组可能还没加载 ⇒ 到这里通常已经加载过了 ✓
+        if idx == 1 { backfill_liked() }
+        // 切到大列表页 ⇒ 从第一批重新开始（否则上次翻到 300 条会一直背着 ✓）
+        searchBtn.set_bg_color(pl.C_TRANS)
+        searchBtn.set_hover_color(#FFFFFFC8)
+        if hasLastSearch { searchBtn.set_text_color(pl.C_TXT_MID) }
+        dlBtn.set_bg_color(pl.C_TRANS)              // 离开下载页 ⇒ 它的高亮也要撤 ✓
+        dlBtn.set_hover_color(#FFFFFFC8)
+        dlBtn.set_text_color(pl.C_TXT_MID)          // ⚠ 文字色也得撤：原来只撤了底色 ⇒
+                                                 //   点了下载管理再点别的，「下载管理」几个字仍是粉色 ✗
+        for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == idx) }
+        for 0 : plBtns.len() - 1 to i {
+            Button b = plBtns[i]
+            if (i + navBtns.len()) == idx {
+                b.set_text_color(pl.C_ACCENT)
+                b.set_bg_color(pl.C_ACC_SOFT)
+                b.set_hover_color(pl.C_ACC_SOFT)
+            } else {
+                b.set_text_color(pl.C_TXT_MID)
+                b.set_bg_color(pl.C_TRANS)
+                b.set_hover_color(#FFFFFFC8)
+            }
+        }
+        if changed {
+            // ★ 切页必须**退出搜索态**：`build_content` 里"有 netSongs 就渲染结果表并 return"，
+            //   不清空的话标题换了、内容还是那张表（标题"最近播放"、下面是酷我结果）
+            netSongs = []
+            netRows = []
+            netIds = []
+            netMsg = ""
+            lastKw = ""
+            nowSid = ""
+            hasTable = false
+            // ★ 2026-11-01：切页时**必须**清掉"搜索中"标记。
+            //   `on_kuwo_search` 开头是 `if searching { return }` ⇒ 一旦哪次请求的回信没被处理
+            //   （比如歌手页的回信因为名字对不上被丢掉），这个标记就永远为真，
+            //   于是"点什么都没反应、搜索全无响应"——看着像网络全卡死 ✗
+            searching = false
+            artistMore = false
+            // ★ 输入框里的关键词也是"搜索态"：`on_change` 会把它写进 query，
+            //   而 build_content 在 query != "" 时走搜索分支 ⇒ 框里留着字，点哪个导航
+            //   都显示"没有找到匹配的歌曲"（框里有内容就切不动）
+            //   ⇒ 切页时**连输入框一起清空**（浏览器点新链接也是这个行为 ✓）
+            query = ""
+            search.set_text("")
+            rebuild_content()
+            sv.set_scroll(0.0, 0.0)      // 换页回顶部（否则停在上一个页面的位置 ✓）
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // 回到上次搜索（左侧「搜索结果」入口；curNav = -1 特指这一页）
+    func open_last_search() {
+        if not hasLastSearch { return }
+        netSongs = lastSongs
+        netRows = lastRows
+        netIds = lastIds
+        netMsg = "小酷「" + lastKwSaved + "」· " + _str(lastSongs.len()) + " 首（双击行播放）"
+        searchTitle = "搜索结果"              // 从歌手页回来时可能还留着歌手名 ⇒ 复位 ✓
+        curNav = -1
+        for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
+        for 0 : plBtns.len() - 1 to i {
+            plBtns[i].set_text_color(pl.C_TXT_MID)
+            plBtns[i].set_bg_color(pl.C_TRANS)
+        }
+        {
+            searchBtn.set_bg_color(pl.C_ACC_SOFT)
+            searchBtn.set_hover_color(pl.C_ACC_SOFT)
+            searchBtn.set_text_color(pl.C_ACCENT)
+        }
+        rebuild_content()
+        sv.set_scroll(0.0, 0.0)
+        SDL3.markFrameRedraw()
+    }
+
+    // 打开下载列表（curNav = -2 特指这一页）
+    func open_downloads() {
+        curNav = -2
+        netSongs = []
+        netRows = []
+        netMsg = ""
+        hasTable = false
+        for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
+        for 0 : plBtns.len() - 1 to i {
+            plBtns[i].set_text_color(pl.C_TXT_MID)
+            plBtns[i].set_bg_color(pl.C_TRANS)
+        }
+        searchBtn.set_bg_color(pl.C_TRANS)
+        searchBtn.set_hover_color(#FFFFFFC8)
+        if hasLastSearch { searchBtn.set_text_color(pl.C_TXT_MID) }
+        dlBtn.set_bg_color(pl.C_ACC_SOFT)
+        dlBtn.set_hover_color(pl.C_ACC_SOFT)
+        dlBtn.set_text_color(pl.C_ACCENT)
+        rebuild_content()
+        sv.set_scroll(0.0, 0.0)
+        SDL3.markFrameRedraw()
+    }
+
+    // 侧栏「下载 (N)」角标
+    func refresh_dl_btn() {
+        int p = dl.pending(dlJobs)
+        if p > 0 { dlBtn.set_text("下载 (" + _str(p) + ")") } else { dlBtn.set_text("下载") }
+        dlBtn.set_text_color(if p > 0 then pl.C_ACCENT else pl.C_TXT_MID)
+        // 队列一变就落盘（所有"加入下载队列"的入口都会走到这里 ✓）
+        save_dl()
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 主区：顶栏 + 滚动内容 ====================
+    func build_main() {
+        mainCol = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500, pad_x: 0, pad_y: 0, spacing: 0})
+        body.add(mainCol, {grow: 1, shrink: 1, align: 3})
+
+        // ---- 顶栏 ----
+        topBar = SDL3.createHBox({x: 0, y: 0, w: 900, h: pl.TOP_H, pad_x: pl.PAD, pad_y: 0, spacing: 10})
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+
+        // 前进/后退：用图标（48 源图按 1/3 显示为 16，整数倍不糊 ✓）
+        backBtn = SDL3.createButton({image_path: ui.ico("houtui.png"), image_size: 16,
+                                     w: 30, h: 30, radius: 15,
+                                     bg_color: #FFFFFFAA, hover_color: #FFFFFFFF,
+                                     padding: 0.0, border: false, shadow: false, tip: "后退"})
+        backBtn.on_click(func() { nav_back() })
+        topBar.add(backBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
+        fwdBtn = SDL3.createButton({image_path: ui.ico("qianjin.png"), image_size: 16,
+                                    w: 30, h: 30, radius: 15,
+                                    bg_color: #FFFFFFAA, hover_color: #FFFFFFFF,
+                                    padding: 0.0, border: false, shadow: false, tip: "前进"})
+        fwdBtn.on_click(func() { nav_fwd() })
+        topBar.add(fwdBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
+        topBar.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+
+        // 可编辑下拉：外观与原来的胶囊输入框一致（radius 18 / pad_x 16），
+        //   下拉里放**搜索建议**（输入停下 400ms 后后台搜 8 条，取歌名去重 ✓）
+        // 当作搜索框用 ⇒ **不要下拉箭头、不要外框**（视觉上就是一个胶囊输入框 ✓）；
+        //   下拉里的 hover/选中色要给足对比，否则白底上"划过去没反应"（实测 ✗）
+        search = SDL3.createComboBox({w: 300, h: 36, font_size: 13, radius: 18, pad_x: 16.0,
+                                      editable: true, items: [],
+                                      placeholder: "搜索歌曲、歌手",
+                                      popup_h: 232, item_h: 28,
+                                      show_arrow: false, border: false,
+                                      icon: ui.ico("sousuo.png"), icon_size: 16.0, icon_gap: 6.0,
+                                      bg_color: pl.C_FIELD, border_color: pl.C_LINE, text_color: pl.C_TXT,
+                                      hover_color: #F3D3E2FF, sel_color: #F7C3D8FF})
+        // 文本变化 ⇒ 本地过滤 + 排一次建议请求（防抖）
+        search.on_text_change(func() {
+            on_search()
+            string kw = strings.trim(search.get_text())
+            if kw.len() == 0 {
+                search.set_suggestions([])     // 空词 ⇒ 收起列表 ✓
+                sugAt = -1
+            } else {
+                sugAt = steps + 2              // 约 400ms 后再发请求（每拍 200ms）
+            }
+        })
+        // 选中某条建议 ⇒ 直接用它搜酷我（文本已由控件填好 ✓）
+        search.on_change(func(int idx) { on_kuwo_search() })
+        // 回车 = 搜酷我（联网 ✓）；下拉由 `on_kuwo_search()` 开头统一收起 ✓
+        search.on_enter(func(string t) { on_kuwo_search() })
+        topBar.add(search, {grow: 0, shrink: 0, basis: 300, align: 1})
+
+        // 音源切换（拆分后的设计：两个音源**各搜各的**，结果不混在一个列表里 ✓）
+        //   酷我 = 原来的搜索；高音质 = ffapi（试听按设置音质、下载固定取最高规格）
+        //   ⚠ 回调用字段 `srcBtn` 而不是局部变量：闭包捕获的是创建时的副本，
+        //     直接 `srcBtn.set_text` 改不到界面上的那个 ✗
+        //   ⚠ 界面上对外一律叫「小酷 / 小易」（2026-10-30 用户定的产品名）；
+        //     代码里的 `kuwo` / `ff` / `g_source` 取值**不动**（那是内部标识，改了会牵一发动全身 ✓）
+        srcBtn = SDL3.createButton({text: "小酷", font_size: 11, w: 56, h: 26, radius: 13,
+                                    padding: 8.0, bg_color: #FFFFFFB0, hover_color: #FFFFFFFF,
+                                    text_color: pl.C_TXT_MID, border: false, shadow: false,
+                                    tip: "切换音源：小酷 / 小易"})
+        srcBtn.on_click(func() {
+            g_source = if g_source == "kuwo" then "ff" else "kuwo"
+            // ⚠ 不往底栏写提示：按钮文字本身已经变了（那里只放歌手名，2026-10-30 用户明确要求 ✓）
+            srcBtn.set_text(if g_source == "kuwo" then "小酷" else "小易")
+            SDL3.markFrameRedraw()
+        })
+        topBar.add(srcBtn, {grow: 0, shrink: 0, basis: 56, align: 1})
+
+        // ---- 设置（齿轮，2026-10-26 需求）----
+        topBar.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: 6, align: 1})
+        Button gear = SDL3.createButton({image_path: ui.ico("setting.png"), image_size: 24,
+                                         w: 30, h: 30, radius: 15,
+                                         bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                         padding: 0.0, border: false, shadow: false,
+                                         tip: "设置"})
+        gear.on_click(func() { open_settings() })
+        topBar.add(gear, {grow: 0, shrink: 0, basis: 34, align: 1})
+
+        // ---- 滚动内容 ----
+        sv = SDL3.createScrollView({x: 0, y: 0, w: 900, h: 500, fit_w: true, step: 64,
+                                    smooth: true, bg_color: pl.C_TRANS, border: false,
+                                    bar_color: #E9CBD6FF})
+        mainCol.add(sv, {grow: 1, shrink: 1, align: 3})
+
+        content = SDL3.createVBox({x: 0, y: 0, w: 900, h: 900, pad_x: pl.PAD, pad_y: 4, spacing: 8})
+        sv.set_content(content)
+
+        build_content()
+    }
+
+    // ==================== 内容区两种形态 ====================
+    //   · 卡片页：顶栏 + ScrollView（内容自己往下排）
+    //   · 表格页：顶栏 + Table **直接占满剩余高度**（grow:1，表格内部滚动）
+    //   表格以前塞在 ScrollView 的 content 里、高度按行数写死
+    //     ⇒ 只有 2 行时就是一条小横条
+    func show_scroll() {
+        trackCards = true                  // 卡片页：卡片长驻，可登记引用做就地更新 ✓
+        pageRebuildOnLike = false
+        drop_last_page()
+        mainCol.clear()
+        // ⚠ `mainCol.clear()` 只把控件移出布局，**Window 的渲染列表里还留着**
+        //   ⇒ 换页后旧控件会继续画在原来的坐标上（卡片页/网格页互相叠在一起 ✗）
+        //   所以复用控件进出页面时必须自己管 visible ✓
+        sv.set_visible(true)
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+        mainCol.add(sv, {grow: 1, shrink: 1, align: 3})
+    }
+
+    // 表格页：顶栏 + 「标题/副标题」+ 表格（表格吃满剩余高度，内部自己滚 ✓）
+    //   ⚠ 不能只放表格：那样页面标题会被顶掉（截图里表头直接贴着顶栏 ✗）
+    // 只有加载中的页面：标题 + 副标题 + Spinner 行
+    //   （与首页/排行榜的加载观感完全一致 —— 任何"等数据"的地方都用它 ✓）
+    func show_loading_page(string title, string sub, string text) {
+        trackCards = false
+        pageRebuildOnLike = false
+        drop_last_page()
+        mainCol.clear()
+        sv.set_visible(false)
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500,
+                                     pad_x: pl.PAD, pad_y: 6, spacing: 8})
+        page.add(ui.lbl(title, 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+        page.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+        page.add(pw.loading_row(text, _float(cardSize.content_w())), {grow: 0, shrink: 0, basis: 40, align: 3})
+        page.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+        lastPage = page
+        hasLastPage = true
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 下载列表页（Tab 分「进行中 / 已完成 / 全部」，2026-10-30）====================
+    //   为什么不沿用 show_table_page：已完成的任务会一直堆着（几十上百条），
+    //   和"还在下的"混在一张表里 ⇒ 想找没下完的得翻半天 ✗
+    //   ⇒ TabControl 分页，每页各建一张表（表格自己滚，页面不滚 ✓）
+    //   口径：state 1 = 已完成；其余（0 排队 / 5 下载中 / 2 失败 / 3 已暂停）都算「进行中」✓
+    func show_dl_page() {
+        trackCards = false
+        pageRebuildOnLike = false
+        // 每次重建都是新表（旧的已销毁）⇒ 登记表先清空，避免 patch 打到死控件 ✗
+        dlTables = []
+        dlMaps = []
+        drop_last_page()
+        mainCol.clear()
+        sv.set_visible(false)
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500,
+                                     pad_x: pl.PAD, pad_y: 6, spacing: 8})
+        page.add(ui.lbl("下载列表", 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+
+        // ---- 副标题行：左统计 + 右两颗按钮（全部删除 / 全部暂停-开始）----
+        HBox subRow = SDL3.createHBox({x: 0, y: 0, w: 900, h: 32, pad_x: 0, pad_y: 0, spacing: 6})
+        int pend = dl.pending(dlJobs)
+        int doneN = 0
+        for dlJobs to j0 {
+            if j0.len() > 3 and j0[3] == "1" { doneN = doneN + 1 }
+        }
+        string sub = "还没有下载任务 · 搜索结果里右击「下载」"
+        if dlJobs.len() > 0 {
+            string q = if pend > 0 then "排队 " + _str(pend) + " 个 · " else ""
+            sub = q + "共 " + _str(dlJobs.len()) + " 个任务（已完成 " + _str(doneN) + "）"
+        }
+        subRow.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        if dlJobs.len() > 0 {
+            // 「全部删除」：危险动作 ⇒ 白底红字（与主按钮同尺寸，只靠颜色区分 ✓）
+            // ⚠ 变量名别叫 `del`（保留字，编译直接报错 ✗）
+            Button delBtn = SDL3.createButton({text: "全部删除", font_size: 11.5, w: 80, h: 28, radius: 14,
+                                               bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
+                                               text_color: #C0392BFF, border_color: pl.C_LINE, padding: 8.0})
+            delBtn.on_click(func() { download_all_delete() })
+            subRow.add(delBtn, {grow: 0, shrink: 0, basis: 80, align: 1})
+            Button pa = SDL3.createButton({text: if dl.has_active(dlJobs) then "全部暂停" else "全部开始",
+                                           font_size: 11.5, w: 80, h: 28, radius: 14,
+                                           bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
+                                           text_color: pl.C_TXT, border_color: pl.C_LINE, padding: 8.0})
+            pa.on_click(func() { toggle_all_dl() })
+            subRow.add(pa, {grow: 0, shrink: 0, basis: 80, align: 1})
+        }
+        page.add(subRow, {grow: 0, shrink: 0, basis: 32, align: 3})
+
+        // ---- Tab（样式与发现页那排一致：透明底 + 胶囊圆角 ✓）----
+        float cwAll = _float(cardSize.content_w() - pl.PAD * 2)
+        TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: 900, h: 400,
+                                                tabs: ["进行中", "已完成", "全部"],
+                                                tab_h: 32, font_size: 13,
+                                                bar_color: pl.C_TRANS, tab_color: pl.C_TRANS,
+                                                active_color: #F7D3E0FF, active_text_color: pl.C_ACCENT,
+                                                text_color: pl.C_TXT_MID, accent_color: pl.C_ACCENT,
+                                                tab_radius: 16.0, underline: false,
+                                                bg_color: pl.C_TRANS, border: false,
+                                                border_color: pl.C_TRANS,
+                                                active: dlTab})
+        tabs.on_change(func(int ti) { dlTab = ti })
+        Array[int] doing = []
+        Array[int] done = []
+        Array[int] allJ = []
+        for 0 : dlJobs.len() - 1 to i {
+            Array[string] j = dlJobs[i]
+            if j.len() < 4 { continue }
+            allJ.add(i)
+            if j[3] == "1" { done.add(i) } else { doing.add(i) }
+        }
+        tabs.setPageLayout(0, dl_tab_page(doing, cwAll, false))
+        tabs.setPageLayout(1, dl_tab_page(done, cwAll, true))
+        tabs.setPageLayout(2, dl_tab_page(allJ, cwAll, false))
+        page.add(tabs, {grow: 1, shrink: 1, align: 3})
+        // ⚠ 别漏了这一步：page 只有 add 进 mainCol 才会被布局/渲染（漏了就是整页空白 ✗）
+        mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+
+        lastPage = page
+        hasLastPage = true
+        SDL3.markFrameRedraw()
+    }
+
+    // 造一套"下载行"的动作用钩子（♥ / 打开目录 / 行尾那颗按钮）
+    //   `extraIcon` 决定行尾是什么：pause.png = 暂停、play.png = 继续、"" = 不显示
+    func dl_hooks(string extraIcon, string extraTip): RowHooks {
+        RowHooks hk = new RowHooks()
+        hk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+        hk.onLike = func(Song sg2) { toggle_song_like(sg2) }
+        hk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
+        hk.revealIcon = "menu_open_dir.png"
+        hk.revealTip = "打开下载目录"
+        hk.onReveal = func(Song sg2) {
+            if not dl.open_dir(ui.cacheRoot()) {
+                toast("打开目录失败：" + ui.cacheRoot())
+                SDL3.markFrameRedraw()
+            }
+        }
+        hk.extraIcon = extraIcon
+        hk.extraTip = extraTip
+        hk.onExtra = func(Song sg2) { toggle_one_dl(sg2.sid) }
+        return hk
+    }
+
+    // 登记一条"路径 → 任务 id"（小易下载起线程前调 ✓）
+    func dl_track_path(string path, string id) {
+        if path == "" or id == "" { return }
+        dlPathKeys.add(path)
+        dlPathIds.add(id)
+    }
+
+    // 任务结束（成功/失败）后把登记删掉，别让映射表无限增长 ✓
+    func dl_untrack_path(string path) {
+        for 0 : dlPathKeys.len() - 1 to i {
+            if dlPathKeys[i] == path {
+                dlPathKeys.remove(i)
+                dlPathIds.remove(i)
+                return
+            }
+        }
+    }
+
+    // 按回信里的路径找回队列行号（-1 = 不是我们的任务，比如试听那条 ✓）
+    func dl_job_of_path(string path): int {
+        if path == "" { return -1 }
+        for 0 : dlPathKeys.len() - 1 to i {
+            if dlPathKeys[i] == path {
+                string id = dlPathIds[i]
+                for 0 : dlJobs.len() - 1 to k {
+                    if dlJobs[k].len() > 3 and dlJobs[k][0] == id { return k }
+                }
+            }
+        }
+        return -1
+    }
+
+    // 造一张下载表（一个 Tab 页）：`idxs` = 要显示的任务下标（指向 dlJobs）
+    //   ⚠ 双击/播放用**下标映射**回到 dlJobs，不能把显示行当队列行（见 play_job ✓）
+    func dl_tab_page(Array[int] idxs, float w, bool doneTab): VBox {
+        VBox pg = SDL3.createVBox({x: 0, y: 0, w: w, h: 380, pad_x: 0, pad_y: 0, spacing: 0})
+        if idxs.len() == 0 {
+            pg.add(ui.lbl(if doneTab then "还没有下载完成的任务" else "没有未完成的任务",
+                          11.5, pl.C_TXT_DIM, false),
+                   {grow: 0, shrink: 0, basis: 30, align: 3})
+            pg.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+            return pg
+        }
+        Array[Array[string]] rows = []
+        Array[HBox] rowV = []
+        // ★ 2026-10-30：行尾那颗按钮**要按状态换图标** ——
+        //   原来三套都写死 `pause.png`，点了暂停界面还是一颗暂停图标
+        //   （用户实测："点了虽然暂停了，但按钮没变化" ✗）⇒ 这里建三套，逐行挑 ✓
+        // 行尾图标用**线性版**（`pause_line.png` / `start.png`，2026-10-30 用户提供）：
+        //   18px 的小按钮上，实心黑圆（旧的 `pause.png` / `play.png`）比 ♥、文件夹那些
+        //   线性图标重一档；底栏那颗大播放钮继续用实心版 ✓
+        RowHooks hkPause = dl_hooks("pause_line.png", "暂停这一条")
+        RowHooks hkPlay  = dl_hooks("start.png", "继续这一条")
+        RowHooks hkDone  = dl_hooks("", "")          // 已完成：不给"暂停/继续"按钮
+
+        Array[HBox] numL = []
+        Array[Canvas] numI = []
+        for 0 : idxs.len() - 1 to i {
+            int jobIdx = idxs[i]
+            Array[Widget] nc = pw.number_cell(i, 58, func() { play_job(jobIdx) })
+            numL.add(nc[0] as HBox)
+            numI.add(nc[1] as Canvas)
+        }
+        for idxs to jobIdx {
+            Array[string] j = dlJobs[jobIdx]
+            // 列：序号（控件）/ 歌曲（行控件）/ 格式 / 大小 / 进度 / 状态
+            rows.add(["", "", j[5], dl.size_of(j), dl.percent_of(j), dl.state_text(j)])
+            Song dsg = new Song()
+            dsg.title = j[1]
+            dsg.artist = j[2]
+            dsg.sid = j[0]                    // ★ 行尾那颗"暂停/继续"靠它回查队列 ✓
+            // ★ 2026-11-01：行首封面 —— 原来这一列永远是音符占位图，
+            //   明明下载目录里已有同名 .jpg（「本地音乐」能显示），下载列表却看不到 ✗
+            dsg.cover = dl.job_cover(j, ui.cacheRoot())
+            string st = if j.len() > 3 then j[3] else ""
+            RowHooks hk = hkPause
+            if st == "1" { hk = hkDone }
+            else if st == "3" or st == "2" { hk = hkPlay }
+            rowV.add(rv.song_row(dsg, 58.0, hk))
+        }
+        Table t = SDL3.createTable({x: 0, y: 0, w: w, h: 380.0,
+                                    item_h: 58, header_h: 32, font_size: 13,
+                                    headers: ["", "歌曲", "格式", "大小", "进度", "状态"],
+                                    row_numbers: false,                         // 序号改成普通列（数字/播放钮切换 ✓）
+                                    // 合计 0.98（必须留余量：合计 1.00 会常驻横向滚动条 ✓）
+                                    //   大小列要看 "14.3 / 28.6 MB"，格式列只有 FLAC/MP3
+                                    //   ★ 2026-11-01：行首加了封面（占 40+12）⇒ 歌曲列让出一点宽度，
+                                    //     否则稍长的歌名会被省略号吃掉（原来只有占位音符时不用这么宽 ✓）
+                                    col_ratios: [0.06, 0.43, 0.09, 0.17, 0.12, 0.11],
+                                    aligns: [1, 0, 1, 2, 1, 1],
+                                    header_aligns: [1, 0, 1, 2, 1, 1],   // 与数据列同对齐 ✓
+                                    cell_types: ["", "", "", "", "progress", ""],
+                                    sortable: false, zebra: false, resizable: false,
+                                    text_color: pl.C_TXT,
+                                    bg_color: pl.C_TRANS, header_color: pl.C_TRANS,
+                                    row_radius: 12, row_pad_x: 10,
+                                    sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                    sep_color: pl.C_TRANS, border: false,
+                                    empty_text: "没有任务"})
+        t.set_rows(rows)
+        t.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+            if row < 0 or row >= rowV.len() { return null }
+            if col == 0 {
+                Widget? nw = null
+                if hovered { nw = numI[row] } else { nw = numL[row] }
+                return nw
+            }
+            if col == 1 { return rowV[row] }
+            return null
+        })
+        t.set_cell_interactive(true)
+        t.on_dbl_click(func(int row, int col) {
+            if row >= 0 and row < idxs.len() { play_job(idxs[row]) }
+        })
+        // 登记「表 + 映射」⇒ 进度回信可以只 set_cell（不重建整页 ✓）
+        dlTables.add(t)
+        dlMaps.add(idxs)
+        pg.add(t, {grow: 1, shrink: 1, align: 3})
+        return pg
+    }
+
+    // 只刷这一行的「大小 / 进度 / 状态」三格（进度回信用 ✓）
+    //   ⚠ `Table.set_cell` 只改数据、**不请求重绘** ⇒ 这里必须自己 markFrameRedraw ✓
+    //   找不到（这行不在当前 Tab / 已经换页）⇒ 什么都不做（切 Tab 时会整页重建 ✓）
+    func dl_patch_row(int jobIdx) {
+        if curNav != -2 { return }
+        if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
+        Array[string] j = dlJobs[jobIdx]
+        bool hit = false
+        for 0 : dlTables.len() - 1 to ti {
+            if ti >= dlMaps.len() { break }
+            Array[int] mp = dlMaps[ti]
+            for 0 : mp.len() - 1 to row {
+                if mp[row] == jobIdx {
+                    // 列序：0 序号 / 1 歌曲(行控件) / 2 格式 / 3 大小 / 4 进度 / 5 状态
+                    dlTables[ti].set_cell(row, 3, dl.size_of(j))
+                    dlTables[ti].set_cell(row, 4, dl.percent_of(j))
+                    dlTables[ti].set_cell(row, 5, dl.state_text(j))
+                    hit = true
+                }
+            }
+        }
+        if hit { SDL3.markFrameRedraw() }
+    }
+
+    func show_table_page(string title, string sub, Table t) {
+        trackCards = false                 // 表格页：没有卡片，表里也没有 ♥ 列 ✓
+        pageRebuildOnLike = false
+        drop_last_page()
+        mainCol.clear()
+        sv.set_visible(false)          // 表格页不用 ScrollView（见 show_scroll 的注释 ✓）
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500,
+                                     pad_x: pl.PAD, pad_y: 6, spacing: 8})
+        page.add(ui.lbl(title, 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+        // 副标题行：搜索中前面挂一个转圈（和酷我加载时同一套观感 ✓）；
+        //   右端可选一颗「刷新」钮（`pageRefresh` 非 null 的页才有，见本地音乐 ✓）
+        HBox subRow = SDL3.createHBox({x: 0, y: 0, w: 900, h: 32,
+                                       pad_x: 0, pad_y: 0, spacing: 6})
+        if searching {
+            subRow.add(SDL3.createSpinner({size: 13, thickness: 1.8, color: pl.C_ACCENT,
+                                           track_color: #F6DCE5FF, running: true}),
+                       {grow: 0, shrink: 0, basis: 13, align: 1})
+        }
+        subRow.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        if pageAction2 != null and pageAction2Text != "" {
+            // 危险动作（下载页「全部删除」）：白底红字 —— 与主按钮**同尺寸同位置**，
+            //   只靠颜色区分，不抢「全部开始」的视觉重心 ✓
+            Button ab2 = SDL3.createButton({text: pageAction2Text, font_size: 11.5, w: 80, h: 28, radius: 14,
+                                           bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
+                                           text_color: #C0392BFF, border_color: pl.C_LINE, padding: 8.0})
+            ab2.on_click(func() { if pageAction2 != null { pageAction2() } })
+            subRow.add(ab2, {grow: 0, shrink: 0, basis: 80, align: 1})
+        }
+        if pageAction != null and pageActionText != "" {
+            Button ab = SDL3.createButton({text: pageActionText, font_size: 11.5, w: 80, h: 28, radius: 14,
+                                           bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
+                                           text_color: pl.C_TXT, border_color: pl.C_LINE, padding: 8.0})
+            ab.on_click(func() { if pageAction != null { pageAction() } })
+            subRow.add(ab, {grow: 0, shrink: 0, basis: 80, align: 1})
+        }
+        if pageRefresh != null {
+            // 32 直径 + **白底半透明**：24 那版是透明底，压在浅色插画上又小又淡，
+            //   根本看不出是个按钮（2026-10-30 用户反馈"太小了" ✗）
+            Button rfb = SDL3.createButton({image_path: ui.ico("refresh.png"), image_size: 20,
+                                            w: 32, h: 32, radius: 16,
+                                            bg_color: #FFFFFF9E, hover_color: #FFFFFFFF,
+                                            padding: 0.0, border: false, shadow: false,
+                                            tip: "刷新列表"})
+            rfb.on_click(func() { if pageRefresh != null { pageRefresh() } })
+            subRow.add(rfb, {grow: 0, shrink: 0, basis: 32, align: 1})
+        }
+        page.add(subRow, {grow: 0, shrink: 0, basis: 32, align: 3})
+        page.add(t, {grow: 1, shrink: 1, align: 3})
+        mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+        lastPage = page
+        hasLastPage = true
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 歌词页 ====================
+    //   点底栏**头像**或**歌词按钮**进来：左=大圆封面（播放时慢转），右=歌词，当前行高亮 ✓
+    //   截图参考：唱片在左、歌词在右、当前行橙色加粗
+    // 频谱柱数：**必须与 createSpectrum(f, nBands) 传的一致**（每根柱对应一个对数频段）
+
+    // 当前到底有没有一首歌在播
+    //   ⚠ 不能只看 `nowSid`：**本地文件**播放时 sid 是故意留空的（sid = 酷我 id，本地文件没有）
+    //     ⇒ 只看 sid 会把"本地文件在播"误判成"没在播"，歌词页副标题和右侧提示都写"还没有在播的歌" ✗
+    //     （2026-10-30 实测：本地音乐里放「落了白」时封面/歌名/歌手都对，只有这两处提示是错的）
+    func has_now(): bool {
+        return nowSid != "" or nowSong.title != "" or nowSong.path != ""
+    }
+
+    func show_lyric_page() {
+        show_scroll()
+        content.add(ui.lbl("歌词", 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+        string sub = if has_now() then nowTitle.get_text() + " · " + nowArtist.get_text() else "还没有在播的歌"
+        content.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+
+        // 歌词视口高：窗口高 −（顶栏 58 + 标题区 ~56 + 底栏 ~90 + 边距）—— 尽量吃满剩余高度 ✓
+        float lvh = _float(win.getSize().h) - 240.0
+        if lvh < 240.0 { lvh = 240.0 }
+        lyric.viewH = lvh
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: _float(cardSize.content_w()), h: lvh,
+                                    pad_x: 0, pad_y: 10, spacing: pl.PAD})
+        // 左：大圆封面 + **图片下方**歌名 / 歌手（整体顶对齐 ⇒ 图片上移 ✓）
+        int cs = 240
+        VBox left = SDL3.createVBox({x: 0, y: 0, w: _float(cs), h: lvh,
+                                     pad_x: 0, pad_y: 0, spacing: 10})
+        // 封面优先用**已在本地缓存**的那张（纯本地判断，不联网 —— cover_of() 是会下网的 ✗）：
+        //   点播一首刚搜到的歌时 nowSong.cover 往往还是空的，此时缓存里若已有就直接用 ✓
+        string cp0 = ui.coverPath(nowSong.cover)
+        if nowSong.sid != "" {
+            string lc = dirs.join(ui.coverCacheDir(), cover.cache_name(nowSong.sid, "120"))
+            if files.exists(lc) { cp0 = lc }
+        }
+        lyricBigCover = SDL3.createImageView({w: _float(cs), h: _float(cs), radius: _float(cs) / 2.0,
+                                             image_path: cp0,
+                                             bg_color: #F3E4EBFF, tip: "点击返回"})
+        lyricBigCover.on_click(func() { open_lyrics(false) })   // 再点一下收回去 ✓
+        lyricBigCover.set_spin(if playing then 10.0 else 0.0)   // 比底栏更慢，歌词页安静一点 ✓
+        left.add(lyricBigCover, {grow: 0, shrink: 0, basis: _float(cs), align: 3})
+        // 歌名（粗体）/ 歌手（小灰）—— 居中的做法：外层 HBox `justify: 1` + 子项宽度 = 量出来的文本宽
+        //   ⚠ 不能直接给 Label 传 align:1：Label 的 align 把 x 当**中心点**，在 VBox 里 x 是左边界 ⇒ 会偏左 ✗
+        lyric.ensure_fonts()
+        string tname = nowTitle.get_text()
+        if tname == "" { tname = "—" }
+        // 歌名（图片正下方，粗体、居中）
+        var[float, float](nw, nh) = lyric.fTitle.measureString(tname)
+        HBox trow = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 26,
+                                     pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
+        trow.add(ui.lbl(tname, 15, pl.C_TXT, true),
+                 {grow: 0, shrink: 0, basis: if nw < _float(cs) then nw + 2.0 else _float(cs), align: 3})
+        left.add(trow, {grow: 0, shrink: 0, basis: 26, align: 3})
+        if nowArtist.get_text() != "" {
+            var[float, float](aw, ah) = lyric.fArtist.measureString(nowArtist.get_text())
+
+            HBox arow = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 20,
+                                         pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
+            // 歌手用 MID 而不是 DIM：浅色背景插画上 DIM 几乎看不见（实测截图发虚 ✗）
+            arow.add(ui.lbl(nowArtist.get_text(), 12.5, pl.C_TXT_MID, false),
+                     {grow: 0, shrink: 0, basis: if aw < _float(cs) then aw + 2.0 else _float(cs), align: 3})
+            left.add(arow, {grow: 0, shrink: 0, basis: 20, align: 3})
+        }
+
+        // 频谱：封面/歌名/歌手下方的跳动柱 —— 数据由 lyr_ui_tick 从 LenoMusic 的 Spectrum 取（真 FFT）
+        //   每根柱 = 一条淡色轨道 + 实心柱体（静音时也有 3px 底座，看得出"这里有一条频谱"✓）
+        //   为什么不用正弦波假装：模块已经有真频谱了，跟着真实低频/人声跳才不假 ✓
+        Canvas specCv = SDL3.createCanvas({x: 0, y: 0, w: _float(cs), h: pl.SPEC_H, pad: 0,
+                                           bg_color: #00000000, border: false})
+        specCv.on_draw(func(Renderer sr, float sox, float soy, float scw, float sch) {
+            float gap = 2.0
+            float bw = (scw - gap * _float(pl.SPEC_BARS - 1)) / _float(pl.SPEC_BARS)
+            if bw < 2.0 { bw = 2.0 }
+            // 居中：总宽 = 柱宽*柱数 + 间隙*(柱数-1)，窗口变宽时整排跟着居中（不会偏到左边 ✓）
+            float total = bw * _float(pl.SPEC_BARS) + gap * _float(pl.SPEC_BARS - 1)
+            float x0 = sox + (scw - total) / 2.0
+            float top = soy + 4.0                        // 轨道顶端（上方留 4px 呼吸）
+            float inner = sch - 8.0                      // 可动范围
+            float baseY = top + inner                    // 柱底：所有柱对齐同一条线 ✓
+            float rad = bw * 0.5                         // 圆头（胶囊）
+            for pl.SPEC_BARS to i {
+                float x2 = x0 + _float(i) * (bw + gap)
+                // ① 轨道：极淡粉底条 —— 给出"最高能到哪"的参照，静音时像一排整齐的小刻度 ✓
+                sr.setColor(#E4709B33)
+                sr.fillRoundedRect(x2, top, bw, inner, rad)
+                float v = if specOk then specBars[i] else 0.0
+                if v < 0.0 { v = 0.0 }
+                if v > 1.0 { v = 1.0 }
+                float h2 = inner * (0.04 + 0.96 * v)
+                if h2 < 3.0 { h2 = 3.0 }
+                float ty = baseY - h2
+                // ② 柱体：竖向渐变（柱顶浅粉 → 柱底主色）
+                //   用 fillGradientRect（一次 RenderGeometry 提交）而不是逐行圆角渐变 —— 24 根柱 × 30fps 下便宜得多 ✓
+                sr.fillGradientRect(x2, ty, bw, h2, #F79CBEFF, #DE5D8BFF, 0)
+                // ③ 柱顶圆头帽：盖掉渐变矩形的方角，柱子顶部看着是圆的 ✓
+                if h2 > 6.0 {
+                    sr.setColor(#F79CBEFF)
+                    sr.fillRoundedRect(x2, ty, bw, 4.0, rad)
+                }
+                // ④ 峰值小条（保持后缓缓滑落）：节奏感靠它 —— 柱顶冲上去、白条先停住再自己掉下来 ✓
+                //   光画白条、柱体落下后会"悬在空中"像噪点 ✗ ⇒ 补一条极淡的竖线接到柱顶，读作"峰值标记"✓
+                float pk = if specOk then specPeaks[i] else 0.0
+                if pk > v + 0.05 {
+                    float py = baseY - inner * (0.04 + 0.96 * pk) - 3.0
+                    if py < top { py = top }
+                    if py > ty + 6.0 {
+                        sr.setColor(#FFFFFF30)
+                        sr.fillRect(x2 + bw * 0.5 - 0.5, ty + 3.0, 1.0, py - ty - 3.0)
+                    }
+                    sr.setColor(#FFFFFFCC)
+                    sr.fillRoundedRect(x2, py, bw, 2.0, 1.0)
+                }
+            }
+        })
+        left.add(specCv, {grow: 0, shrink: 0, basis: pl.SPEC_H, align: 3})
+
+        // 操作行：♥ 收藏 / ⬇ 下载 / ☰ 播放列表 —— 全部复用底栏那套逻辑（状态一致，不做第二份 ✓）
+        //   放频谱下面：封面那一列本来就有富余高度，视线不用在页面上下跑 ✓
+        HBox ops = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 36,
+                                    pad_x: 0, pad_y: 0, spacing: 16, justify: 1})
+        lyrLikeBtn = lyr_op_btn(if liked then "sc1.png" else "sc.png", "喜欢", 36)
+        lyrLikeBtn.on_click(func() { toggle_like() })
+        ops.add(lyrLikeBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
+        Button dlOp = lyr_op_btn("download.png", "下载到本地", 36)
+        dlOp.on_click(func() { lyric_download() })
+        ops.add(dlOp, {grow: 0, shrink: 0, basis: 36, align: 1})
+        Button qOp = lyr_op_btn("list.png", "播放列表", 36)
+        qOp.on_click(func() { toggle_queue() })
+        ops.add(qOp, {grow: 0, shrink: 0, basis: 36, align: 1})
+        left.add(ops, {grow: 0, shrink: 0, basis: 36, align: 3})
+        row.add(left, {grow: 0, shrink: 0, basis: _float(cs), align: 0})
+
+        // 右：歌词 —— **Canvas 自绘**（照洛雪音乐的观感 ✓）
+        //   居中 / 当前行 20px 粗体橙 / 其它行 15px 按距离渐隐 / 当前行按时间逐字扫光 / 滚动缓动
+        float lw0 = _float(cardSize.content_w() - cs - pl.PAD * 2)
+        if lw0 < 200.0 { lw0 = 200.0 }
+        // 画布交给 LyricView 建；**回调挂在 Player 这边**（闭包能读到 pos / nowSid 的最新值 ✓）
+        lyric.canvas = lyric.build(lw0, lvh)
+        lyric.canvas.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+            string noMsg = if has_now() then "（这首歌没有歌词，或还没加载）" else "还没有在播的歌"
+            lyric.draw(r, ox, oy, cw, ch, noMsg, pos)
+        })
+        // 歌词区 + 空态时浮在提示下方的「搜索歌词」钮
+        //   Canvas 只能画、放不了控件 ⇒ 用 AnchorBox 叠一层（按钮显隐在 lyr_ui_tick 里按状态切 ✓）
+        AnchorBox lyrWrap = SDL3.createAnchorBox({x: 0, y: 0, w: lw0, h: lvh})
+        lyrWrap.add(lyric.canvas, {left: 0.0, top: 0.0, w: lw0, h: lvh})
+        lyrFindBtn = SDL3.createButton({text: "搜索歌词", font_size: 12.5, w: 108, h: 32, radius: 16,
+                                        bg_color: #FFFFFFD6, hover_color: #FFFFFFFF,
+                                        text_color: pl.C_TXT, border_color: pl.C_LINE, padding: 8.0,
+                                        tip: "按歌名 / 歌手再找一次（小酷 → 网易云）"})
+        lyrFindBtn.on_click(func() { find_lyric() })
+        lyrFindBtn.set_visible(false)
+        lyrWrap.add(lyrFindBtn, {left: (lw0 - 108.0) / 2.0, top: lvh / 2.0 + 40.0, w: 108.0, h: 32.0})
+        row.add(lyrWrap, {grow: 1, shrink: 1, align: 0})
+        content.add(row, {grow: 0, shrink: 0, basis: lvh, align: 3})
+
+        lyric.reset_idx()               // 重排后重新定位/上色 ✓
+        SDL3.markFrameRedraw()
+    }
+
+    // 打开/关闭歌词页 —— **开关式**：已经在歌词页时，再点就关掉并退回"进歌词前那一页" ✓
+    //   ⚠ 旧实现每次点都 `nav_push(-6)`，关闭又 `nav_push(0)` ⇒ 连点 10 次要退 10 次才回到原页 ✗
+    //   ⚠ 关闭必须走 `nav_back()`（出栈），不能再 push 一页首页（否则栈越来越深 ✗）
+    func open_lyrics(bool enter) {
+        if curNav == -6 {
+            // 已经在歌词页 ⇒ 不论 enter 传什么，都当"关闭"
+            if histPos > 0 {
+                nav_back()                  // 回到进歌词前那一页
+            } else {
+                set_nav(0)                  // 极端情况（栈里没有上一页）⇒ 直回首页
+            }
+            SDL3.markFrameRedraw()
+            return
+        }
+        if enter {
+            // ① 先把**来源页**压进栈（栈顶不是当前页时）：
+            //    切页走的是 set_nav（只改 curNav、不入栈），所以从「本地音乐」进歌词后，
+            //    栈里没有它 ⇒ nav_back 会一路退到首页（不是用户期望的"歌词前那一页" ✗）
+            if histPos < 0 or histPos >= histNav.len() or histNav[histPos] != curNav {
+                nav_push(curNav, curArg)
+            }
+            // ② 再进歌词页（没在播也允许：页面里会写"还没有在播的歌"，比点了没反应好 ✓）
+            nav_push(-6, "")
+            nav_apply(-6, "")
+        }
+    }
+
+    // 无头验证专用：把底栏"假装"指向一首歌（**不打开音频**，只改文字/封面/进度）
+    //   只在 ARIA_LYRIC 探针、且当前没在播时调用 ✓
+    func fake_now_song() {
+        Song s = new Song()
+        s.sid = "228908"
+        s.title = "晴天"
+        s.artist = "周杰伦"
+        s.cover = "cover05.png"
+        nowSong = s
+        nowSid = s.sid
+        nowTitle.set_text(s.title)
+        nowArtist.set_text(s.artist)
+        coverView.set_image(ui.coverPath(s.cover))
+        dur = 269.0
+        durKnown = true
+        pos = 0.0
+        totTime.set_text(ui.fmtTime(dur))
+        sync_like_icon()
+        SDL3.markFrameRedraw()
+    }
+
+    // 本地音频 → 同目录同名 .lrc 的路径（不存在则返回 ""）
+    //   下载时勾了「同时存 .lrc」才有；扩展名就这几种，直接替换 ✓
+    // 取路径里的"文件名"（含扩展名）：\ 和 / 两种分隔符都认（dirs.join 在 Windows 上用 \ ✓）
+    func base_name(string p): string {
+        string last = p
+        var a = strings.split(p, "\\")
+        if a.len() > 0 { last = a[a.len() - 1] }
+        var b = strings.split(last, "/")
+        if b.len() > 0 { last = b[b.len() - 1] }
+        return last
+    }
+
+    // 本地播放这首歌时，歌词文件在哪
+    //   ① `ff_<id>.<ext>` = 本应用解析/下载的音源：**歌词不在音频旁边**，
+    //     而是在 covers/ff_<id>.lrc（搜索时随解析结果落盘，见 apply_ff_row ✓）
+    //      ⚠ 原来只找"同目录同名 .lrc" ⇒ preview/ff_123.lrc 根本不存在
+    //        ⇒ 从「本地音乐」点播时歌词永远空白（2026-10-30 实测 ✗）
+    //   ② 普通本地文件：同目录同名 .lrc
+    func lyric_file_for(string filePath): string {
+        if filePath == "" { return "" }
+        string nm = base_name(filePath)
+        if strings.starts_with(nm, "ff_") {
+            int dot = strings.find(nm, ".")
+            string stem = if dot > 0 then strings.slice(nm, 0, dot - 1) else nm
+            string ff = dirs.join(ui.coverCacheDir(), stem + ".lrc")
+            if files.exists(ff) { return ff }
+        }
+        return lrc_path_of(filePath)
+    }
+
+}

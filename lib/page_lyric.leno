@@ -1,0 +1,1425 @@
+// lib/page_lyric.leno — Player 的方法（extend，2026-11-02 从 player_impl.leno 拆出）
+
+import "./player.leno" as pl
+use pl.Player
+import "./player_core.leno" as ext_pl0
+import "./page_search.leno" as ext_pa2
+import "./page_rank.leno" as ext_pa3
+import "./player_playback.leno" as ext_pl4
+import "./player_tick.leno" as ext_pl5
+use pl.LibraryData
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
+          HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
+          VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
+import "../music_data.leno" as data
+use data.(Song, Shelf, NavItem)
+import "web_net" as net
+import "./kuwo_core.leno" as kuwo
+import "./kuwo_cover.leno" as cover
+import "./kuwo_artist.leno" as kart
+import "./net_workers.leno" as workers
+import "./downloads.leno" as dl
+import "./store.leno" as store
+import "./settings.leno" as cfgset
+import "./session.leno" as session
+use session.PlaySession
+import "./settings_win.leno" as cfgwin
+import "./probes.leno" as probe
+import "./library.leno" as lib
+import "./row_view.leno" as rv
+use rv.RowHooks
+import "./cards.leno" as cards
+use cards.(CardSize, CardHooks)
+import files
+import "./page_widgets.leno" as pw
+import "./pages/home.leno" as page_home
+use page_home.HomeCtx
+import "./pages/discover.leno" as page_disc
+use page_disc.(DiscoverCtx, PlaylistCtx)
+import "./pages/rank.leno" as page_rank
+use page_rank.RankCtx
+import "./pages/overlays.leno" as page_ov
+import "./lyric_view.leno" as lv
+use lv.LyricView
+import "./ui_kit.leno" as ui
+import "./lyric.leno" as lyr
+use lyr.Lrc
+import strings
+import dirs
+import times
+import threads
+import Sys
+import "Music" as audio
+use audio.(Sound, Spectrum)
+import "./ffapi_core.leno" as ffpg
+
+extend pl.Player {
+    func lrc_path_of(string filePath): string {
+        // ⚠ 形参别叫 `audio`：会和 `import "Music" as audio` 撞名（报"模块 audio 中没有方法 replace"）
+        if filePath == "" { return "" }
+        string p = filePath.replace(".mp3", ".lrc").replace(".MP3", ".lrc")
+                            .replace(".flac", ".lrc").replace(".FLAC", ".lrc")
+                            .replace(".m4a", ".lrc").replace(".M4A", ".lrc")
+        if p == filePath { return "" }               // 没替换成功 = 不认识的扩展名
+        if files.exists(p) { return p }
+        return ""
+    }
+
+    // 取歌词（后台线程；同一首不重复取 ✓）
+    func request_lyric() {
+        // ★ 高音质音源：歌词在**搜索时**就随解析结果落盘了（`ff_<id>.lrc`）
+        //   ffapi 的 music 响应自带 lrc，不用再请求 ✓
+        //   ⚠⚠ 这个分支**必须无条件 return**，绝不能落到下面的酷我歌词接口：
+        //      `nowSid` 是**网易云 id**，喂给酷我接口它会返回一首**完全不相干**的歌的歌词
+        //      ⇒ 实测症状：「青衣」播出来全是周杰伦的歌词 ✗
+        //      文件不存在就显示"暂无歌词"，这才是正确行为。
+        if nowSong.url != "" {
+            if nowSid == "" { return }
+            string keyFf = "ff:" + nowSid
+            if lyric.sid == keyFf { return }
+            lyric.sid = keyFf
+            lyric.clear()
+            string lpFf = dirs.join(ui.coverCacheDir(), "ff_" + nowSid + ".lrc")
+            if files.exists(lpFf) {
+                try {
+                    lyric.set_text(files.read(lpFf))
+                } catch e {
+                    print("[lyric] 读高音质歌词失败：" + _str(e))
+                }
+            } else {
+                print("[lyric] 没有本地歌词：ff_" + nowSid + ".lrc（不回落到酷我接口 ✓）")
+            }
+            lyric.loading = false
+            return
+        }
+        // ---- 普通酷我源（nowSid = 酷我 rid，nowSong.url 为空）：走接口取歌词 ----
+        //   ⚠ 必须排在下面"本地文件"分支**之前**：酷我会先把试听音频落到
+        //     preview/<rid>.mp3，并把 Song.path 指过去 ⇒ 若先进 path 分支，就会去找
+        //     preview/<rid>.lrc（根本不存在，歌词只存在 covers/ff_*.lrc 或下载目录）
+        //     ⇒ 歌词永远空白，而且**再也回不到这个接口** ✗
+        //     （2026-10-30 实测：播「落了白」时歌词页整页空，就是被 path 分支截走的）
+        if nowSid != "" {
+            if nowSid == lyric.sid { return }
+            lyric.sid = nowSid
+            lyric.clear()                       // 换歌先清空，避免上一首的歌词留在屏幕上 ✗
+            lyric.loading = true
+            threads.start(workers.lyric, nowSid, lyrCh)
+            return
+        }
+        // ---- 本地文件（没有 sid，也不是本应用音源）：读同目录同名 .lrc ----
+        if nowSong.path != "" {
+            string key = nowSong.path
+            if lyric.sid == key { return }           // 已经加载过这一首
+            lyric.sid = key                           // 拿路径当"哪一首"的标识
+            lyric.clear()
+            string lp = lyric_file_for(key)
+            if lp != "" {
+                try {
+                    lyric.set_text(files.read(lp))
+                } catch e {
+                    print("[lyric] 读本地 .lrc 失败：" + _str(e))
+                }
+            }
+            lyric.loading = false
+            return
+        }
+        // ---- 都没在播（空状态）⇒ **必须清掉旧歌词** ----
+        //   原来这里直接 return ⇒ 屏幕上一直留着上一首（甚至更早一首）的词 ✗
+        lyric.sid = ""
+        lyric.clear()
+        lyric.loading = false
+    }
+
+    // 歌词推进（33ms 定时器）：读位置 → 交给 LyricView 走一步（换行 / 缓动滚动 / 淡入）✓
+    func lyr_ui_tick() {
+        if curNav != -6 { return }
+        if playing and sndOk {
+            float p2 = snd.getPosition()
+            if p2 >= 0.0 { pos = p2 }
+        }
+        // 频谱：跟着播放位置推进（暂停时不动 ⇒ 柱子停住，观感正确 ✓）
+        //   柱高先落到 specBars（数组元素），Canvas 闭包才读得到最新值 ✓
+        if specOk and playing {
+            spec.update(pos)
+            for pl.SPEC_BARS to i {
+                specBars[i] = spec.getBand(i)
+                specPeaks[i] = spec.getPeak(i)
+            }
+            SDL3.markFrameRedraw()      // 没歌词时 lyric.tick 不重绘 ⇒ 这里保底推进一帧 ✓
+        }
+        // 「搜索歌词」钮：只在"没歌词 + 不在加载 + 不在搜"时露出来（压在提示语下方 ✓）
+        if lyrFindBtn.get_w() > 0.0 {
+            lyrFindBtn.set_visible(not lyric.has_lines() and not lyric.loading and not lyrFinding)
+        }
+        lyric.tick(pos, playing)
+    }
+
+    // 手动找歌词：后台线程按"歌名 + 歌手"再搜一次（小酷 → 网易云），结果在 on_tick 里收 ✓
+    //   为什么不让 request_lyric 自己重试：那条路只会拿**当前 sid** 再问一次酷我，
+    //   本地文件（没 sid）或那首歌酷我确实没有时永远救不回来 ✗
+    func find_lyric() {
+        if lyrFinding or lyrFindCh == null { return }
+        string t = if nowSong.title != "" then nowSong.title else nowTitle.get_text()
+        string a = if nowSong.artist != "" then nowSong.artist else nowArtist.get_text()
+        if t == "" or t == "未在播放" { return }
+        lyrFinding = true
+        if lyrFindBtn.get_w() > 0.0 { lyrFindBtn.set_visible(false) }
+        threads.start(workers.lyric_find, t, a, nowSid, lyrFindCh)
+        SDL3.markFrameRedraw()
+    }
+
+    func drop_last_page() {
+        if hasLastPage {
+            lastPage.dispose()
+            hasLastPage = false
+        }
+        if hasLastGrid {
+            lastGrid.dispose()
+            hasLastGrid = false
+        }
+        SDL3.closeContextMenus(null)   // 兜底：任何控件正在弹出的菜单都收起
+    }
+
+    // 内容区：页面标题 + 三个分区（搜索时按关键词过滤 ✓）
+    func build_content() {
+        // 表格页副标题右侧的可选钮：每页重建先清空 ⇒ 只有显式设置的那页才有 ✓
+        pageRefresh = null
+        pageActionText = ""
+        pageAction = null
+        pageAction2Text = ""
+        pageAction2 = null
+        gridDelKind = 0
+        // 旧页面的控件马上要被移出布局/销毁 ⇒ 登记表先清空（否则留着已销毁控件的引用 ✗）
+        cardLikeBtns = []
+        cardLikeKeys = []
+        cardCovers = []
+        cardCoverKeys = []
+        rowLikeBtns = []
+        rowLikeKeys = []
+        rankCovers = []
+        rankCoverSids = []
+        artAvatars = []          // 发现页「热门歌手」的圆形头像（旧控件已销毁 ⇒ 断引用 ✓）
+        artKeys = []
+        // ★ 大列表（我喜欢 / 最近播放）走**虚拟网格页**：卡片是真控件（每张 7 个），
+        //   上百张之后每帧布局/绘制就会拖垮界面（1000 张实测一帧几百毫秒 ✗）
+        //   vg 只构建可见的十几张，滚动时回收复用 ⇒ 几千条也稳 ✓
+        if curNav == 1 or curNav == 2 {
+            var bigSongs = page_songs(curNav)
+            if bigSongs.len() > 0 {
+                // 两页都给卡片删除钮：我喜欢 = 取消收藏；最近播放 = 只去掉播放记录
+                //   （★ 2026-10-31 用户要求：最近播放卡片上也能删，且要能「全部删除」✓）
+                if curNav == 2 {
+                    pageAction2Text = "全部删除"
+                    pageAction2 = func() { clear_recent() }
+                }
+                show_grid_page(page_name(curNav), "共 " + _str(bigSongs.len()) + " 首",
+                               bigSongs, if curNav == 2 then 2 else 1)
+                return
+            }
+        }
+        // 歌词页（curNav = -6）：**自己带标题**，所以在"默认标题"之前就分流 ✓
+        //   （放在后面的话会多出一行 page_name() 的标题 + "共 N 首" 副标题 ✗）
+        if curNav == -6 {
+            show_lyric_page()
+            return
+        }
+        // 默认回到"卡片页"形态（顶栏 + ScrollView）；表格分支稍后会换成 show_table ✓
+        show_scroll()
+        // 标题跟着**当前导航**走（原来写死"首页" ⇒ 点左侧「我喜欢」等
+        //   只有高亮在动、页面内容一动不动，看起来就是"点了没切换" ✗）
+        content.add(ui.lbl(page_name(curNav), 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+        // **不再有演示数据** —— 副标题只说真实情况，
+        //   没有内容就留空（页面正文会给"这里还没有歌曲"）✓
+        string sub = ""
+        if curNav == 0 {
+            int tot = recentSongs.len() + recSongs.len() + newSongs.len()
+            if homeLoading { sub = "正在加载推荐…" }
+            else { sub = if tot > 0 then "继续收听 / 为你推荐 / 最近添加 · 共 " + _str(tot) + " 首" else "还没有内容 · 搜一首歌开始听" }
+        } else if curNav == 2 {
+            sub = if recentSongs.len() > 0 then "最近播放 · " + _str(recentSongs.len()) + " 首" else "还没有播放记录"
+        } else if curNav == 3 {
+            int dn = dl.scan(ui.cacheRoot()).len()
+            sub = if dn > 0 then "已下载 · " + _str(dn) + " 首（cache\\downloads）" else "还没有下载 · 搜索后右击歌曲「下载」"
+        } else if curNav == -2 {
+            // ★ 2026-10-30 补：下载列表**空态**时原来落到最后的 else 分支，
+            //   副标题会写成"还没有喜欢的歌 · 点卡片上的爱心图标"（串到「我喜欢」的文案了 ✗）
+            int jn = dlJobs.len()
+            sub = if jn > 0 then "共 " + _str(jn) + " 个任务" else "还没有下载任务 · 搜索结果里右击「下载」"
+        } else if curNav == -3 {
+            sub = "歌手：" + artistArg
+        } else if curNav == -4 {
+            Song one = find_song(songArg)
+            sub = if one.artist != "" then one.artist else "歌曲详情"
+        } else if curNav == 4 {
+            sub = "听见此刻的热门 · 点卡片看完整榜单"
+        } else if curNav > 4 {
+            sub = "歌单还是空的"
+        } else {
+            // 「我喜欢」：按实际收藏数说话（原来固定写"还没有喜欢的歌"，有内容也对不上 ✗）
+            int ln = liked_songs().len()
+            // ⚠ 别用 `♡`（U+2661）：本界面用的中文字体没有这个字形 ⇒ 渲染成豆腐块 ▯
+            //   （同类坑之前踩过：♥/☆ 都不全，图标请用 images/icons 里的 PNG ✓）
+            sub = if ln > 0 then "共 " + _str(ln) + " 首" else "还没有喜欢的歌 · 点卡片上的爱心图标"
+        }
+        if query != "" { sub = "搜索「" + query + "」" }
+        // 歌曲页的副标题固定是歌手名，别被"酷我「周杰伦」· 12 首"顶掉 ✓
+        if netMsg != "" and curNav != -4 { sub = netMsg }
+        content.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+        content.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: 8, align: 3})
+
+        // 搜索中且没有旧结果 ⇒ 整页显示"正在搜索…"
+        //   ⚠ 首页的 `homeLoading` **不能**在这里拦截：那样整页都被占位替换，
+        //     「继续收听」会跟着消失（"点换一批，继续收听也不见了"）
+        //     ⇒ 它只在首页的"为你推荐"那一段里显示占位（见下面首页分支 ✓）
+        if netSongs.len() == 0 and searching {
+            loading_row("正在搜索…")
+            return
+        }
+
+        // 有酷我搜索结果 ⇒ **表格**列出
+        //   为什么不铺卡片：搜索要的是信息密度（歌名/歌手/时长/音质），封面要额外
+        //   每首一次详情页 + 一次图片下载 ⇒ 一次搜索多花十秒，得不偿失 ✗
+        //   ⚠ 但**歌曲页 / 下载页**不能用这张表：它们自己的分支在后面，
+        //     而这里只看 `netSongs.len()` —— 歌曲页为了补"相关歌曲"会把 netSongs 填满，
+        //     于是先命中这张表、把歌曲页顶掉（点歌名后跳到"搜索结果"）
+        if netSongs.len() > 0 and curNav != -4 and curNav != -2 and curNav != -6 {
+            int rowH = 58
+            // 每行一个行控件（封面 + 歌名/歌手 + ♥/⬇）—— 第 0 列交给它渲染 ✓
+            // ⚠ 这些数组是**字段**（不是局部变量）：歌手页滚到底续页时要往同一张表里
+            //   追加行，闭包里得能读到"后来加进去的那些" ✓
+            tblRowV = []
+            tblHooks = new RowHooks()
+            tblHooks.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+            tblHooks.onLike = func(Song sg2) { toggle_song_like(sg2) }
+            tblHooks.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }   // ♥ 登记：取消喜欢时就地换图标 ✓
+            tblHooks.revealIcon = "download.png"
+            tblHooks.revealTip = "下载到本地"
+            tblHooks.onReveal = func(Song sg2) { queue_song(sg2) }
+            tblHooks.showCover = false     // 不要行首那枚占位音符图（列表更干净 ✓）
+            for netSongs to it {
+                tblRowV.add(rv.song_row(it, _float(rowH), tblHooks))
+            }
+            // 序号列：数字 ↔ 播放图（点了播这一行）
+            tblNumL = []
+            tblNumI = []
+            for 0 : netSongs.len() - 1 to i {
+                int ri0 = i
+                // 序号列：数字 ↔ 播放钮（工厂在 `page_widgets`，五张表共用一套 ✓）
+                Array[Widget] nc = pw.number_cell(i, rowH, func() { play_net_row(ri0) })
+                tblNumL.add(nc[0] as HBox)
+                tblNumI.add(nc[1] as Canvas)
+            }
+            // 列与 LenoMusic 的搜索页同一套口径（歌名/歌手/专辑/时长/格式/大小/来源），
+            //   列宽合计 826 ≤ 内容宽 840 ⇒ 最右列不会被裁掉 ✓（LenoMusic 记过这个账）
+            hasTable = true
+            // 列宽**按内容区宽度按比例分**，
+            //   不再写死 826 —— 写死的话窗口一宽，右侧就多出一条空列，整张表看着偏左 ✗
+            //   比例：歌名 33% / 歌手 16% / 专辑 16% / 时长 9% / 格式 7% / 大小 12% / 来源 7%
+            // 用**比例列宽**（`col_ratios`）：控件按当前宽度实时折算 ⇒ 窗口缩放自动跟随，
+            //   不用再监听 resize 重建；图标列（16+6）由控件自己从总宽里扣掉 ✓
+            float tw2 = _float(cardSize.content_w())
+            // ★ 2026-11-01：**歌手页不要「大小」列** —— 酷我 artistMusic 只给时长/专辑，
+            //   不给歌曲体积 ⇒ 那一列永远是空的，看着像漏数据 ✗（搜索结果有体积，照旧 5 列 ✓）
+            //   哪天真拿到体积，把下面 artistTbl 的三行还原成 5 列即可
+            bool artistTbl = curNav == -3
+            Array[string] tblHdrs = if artistTbl
+                                    then ["", "歌曲", "专辑", "时长"]
+                                    else ["", "歌曲", "专辑", "时长", "大小"]
+            Array[float] tblRatios = if artistTbl
+                                     then [0.06, 0.60, 0.23, 0.10]
+                                     else [0.06, 0.52, 0.22, 0.10, 0.09]
+            Array[int] tblAligns = if artistTbl
+                                   then [1, 0, 0, 1]
+                                   else [1, 0, 0, 1, 1]
+            tbSearch = SDL3.createTable({x: 0, y: 0, w: tw2, h: 420.0,   // 高度由布局撑满 ✓
+                                         item_h: rowH, header_h: 32, font_size: 13,
+                                         headers: tblHdrs,
+                                         row_numbers: false,             // 序号改成普通列（数字 / 播放图切换 ✓）
+                                        // 右击菜单样式透传（Table 内部自建 MenuBar）：图标 24 = 48 源图的一半 ✓
+                                        // 字号 12.5：菜单默认 15 在浅色小面板里又大又粗，看着别扭 ✗
+                                        ctx_image_size: 16.0, ctx_item_h: 28.0, ctx_font_size: 12.5,
+                                         // 合计 0.99（留 1% 余量，避免浮点累加恰好顶满 ✓）
+                                         col_ratios: tblRatios,
+                                         aligns: tblAligns,
+                                         // **表头文字居中**（表体仍按列语义对齐 ✓）
+                                         // 表头与数据列**同对齐** ——
+                                         //   原来表头一律居中、下面内容左对齐，看着是两套排版 ✗
+                                         header_aligns: tblAligns,
+                                         // 行图标：`image_col` 把该列画成 [图标 + 文字]，
+                                         //   配 `image_path` 给**默认图标**⇒ 不用逐行 set_row_image ✓
+                                         // 封面由**行控件**自己画（见下面的 set_cell_builder）✓
+                                         // 配色：透明底 + 关斑马纹 ⇒ 让窗口粉渐变透上来（不再是一块白板 ✓）
+                                         //   其余（正文/悬停/滚动条）走 pl.appTheme() 的粉主题 ✓
+                                         sortable: false, zebra: false, resizable: false,   // 排序会打乱"显示行 vs 数据行"，行控件按数据行建，先关 ✓
+                                         bg_color: pl.C_TRANS, header_color: pl.C_TRANS,   // 表头不铺底色（半透明背景上那块浅灰太突兀 ✓）
+                                         // 行块：圆角 + 左右内缩（列表卡片观感）；悬停用浅色实底 ✓
+                                         row_radius: 12, row_pad_x: 10,
+                                         sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                         sep_color: pl.C_TRANS, border: false,          // 去外框/分隔线 ✓
+                                         empty_text: "没有结果"})
+                                         // ⚠⚠ 必须传**副本**：`Table.set_rows` 存的是同一个数组引用
+                                         //   （`_rows = rs`），而 `add_row` 是往它尾部追加 ⇒
+                                         //   续页时 `add_row(netRows[ri])` 会把行又塞回 netRows 自己，
+                                         //   结果"数据行翻倍、只有前一半有行控件"（200 行之后光秃秃 ✗）
+                                         Array[Array[string]] rowsCopy = []
+                                         for netRows to rr { rowsCopy.add(rr) }
+                                         tbSearch.set_rows(rowsCopy)
+                                         // 第 0 列交给行控件；`cell_interactive` 让 ♥/⬇ 能点 ✓
+                                         tbSearch.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+                                             if row < 0 or row >= tblRowV.len() { return null }
+                                             if col == 0 {
+                                                 Widget? nw = null
+                                                 // 正在播的这一行 ⇒ 跳动音柱（优先于 hover 的播放钮 ✓）
+                                                 if row < netSongs.len() and is_now_playing(netSongs[row]) { nw = beatCv }
+                                                 else if hovered { nw = tblNumI[row] }
+                                                 else { nw = tblNumL[row] }
+                                                 return nw
+                                             }
+                                             if col == 1 { return tblRowV[row] }
+                                             return null
+                                             })
+                                         tbSearch.set_cell_interactive(true)
+                                         // ★ 2026-11-01：滚到底自动续页（歌手页；别的表 artistTotal=0 ⇒ 不会触发）
+                                         //   ⚠ 必须在这里设（**add 进布局之前**）：Widget 是 struct，
+                                         //     布局里那份副本是 add 时拷过去的 —— 之后再设只设到我们这份副本上 ✗
+                                         tbSearch.on_reach_bottom(func() {
+                                             if curNav == -3 and not searching and not artistMore {
+                                                 if artistTotal > 0 and netSongs.len() < artistTotal {
+                                                     load_more_artist()
+                                                 }
+                                             }
+                                         }, 240.0)
+                                          // ★ 只有**双击**才播放：单击 = 选中、右键 = 菜单（之前挂 on_select 会让右击也开播 ✗）
+                                         //   行号一律过 `source_row`（表头排序后显示行 ≠ 数据行 ✓）
+                                         tbSearch.on_dbl_click(func(int row, int col) { play_net_row(row) })
+                                         // 右击菜单（与歌曲页相关歌曲表同一套口径 ✓）
+                                         //   用**声明式** builder：框架先清空再填 ⇒ 不用手写 clearContextItems，
+                                         //   也就不会出现"上一行/上一页的项串进来"✗
+                                         tbSearch.set_context_builder(func(int row): Array[Dict] {
+                                             // row < 0 = 右击**空白处**（表格下半截没行的地方）⇒ 只给整页级动作 ✓
+                                             //   照 文件管理器 的口径：空白处不给"针对某一行"的项，否则点了也不知道作用于哪行 ✗
+                                             if row < 0 {
+                                                 return [ui.mi("下载全部结果", "dlall", "download.png")]
+                                             }
+                                             return [ui.mi("播放", "play", "menu_play.png"),
+                                                     ui.mi("下载", "dl", "download.png"),
+                                                     ui.mi("下载全部", "dlall", "add.png"),
+                                                     ui.mi("搜索这首歌", "sw", "search.png"),
+                                                     ui.mi("搜索这位歌手", "sa", "sousuo.png"),
+                                                     ui.mi("复制歌名", "copy", "list.png")]
+                                         })
+                                         tbSearch.on_context_select(func(int row, string id) {
+                                             if id == "dlall" {
+                                                 int n = 0
+                                                 string qf = if pl.g_preferFmt == "lossless" then "FLAC" else "MP3"
+                                                 for netSongs to s {
+                                                     if s.sid != "" { n = n + dl.enqueue(dlJobs, s.sid, s.title, s.artist, qf) }
+                                                 }
+                                                 refresh_dl_btn()
+                                                 toast(if n > 0 then "已加入下载队列 " + _str(n) + " 首" else "这些歌都已经在下载列表里了")
+                                                 SDL3.markFrameRedraw()
+                                                 return
+                                             }
+                                             int i = tbSearch.source_row(row)
+                                             if i < 0 or i >= netSongs.len() { return }
+                                             if id == "play" { play_net_song(i) }
+                                             else if id == "dl" { enqueue_download(i) }
+                                             else if id == "sw" {
+                                                 search.set_text(netSongs[i].title)
+                                                 on_kuwo_search()
+                                             } else if id == "sa" {
+                                                 search.set_text(netSongs[i].artist)
+                                                 on_kuwo_search()
+                                             } else if id == "copy" {
+                                                 SDL3.setClipboardText(netSongs[i].title + " - " + netSongs[i].artist)
+                                             }
+                                         })
+            // 搜索进行中 ⇒ 用统一的 Spinner 加载页；回来后再换成表格 ✓
+            //   （表格占满剩余高度、内部滚动，标题用 netMsg 里的搜索状态）
+            // ★ 高音质源要**全部解析完再一次性出结果**：
+            //   期间只显示加载页（Spinner + 进度文字），不要一条条往外蹦 ✓
+            //   进度看 `netMsg`（"正在解析… 已找到 N 首"）
+            if searching {
+                show_loading_page(searchTitle, netMsg, "正在解析音质…")
+            } else {
+                show_table_page(searchTitle, netMsg, tbSearch)
+            }
+            return
+        }
+
+        // ==================== 歌曲页（curNav = -4，点卡片歌名进来）====================
+        if curNav == -4 {
+            // 这一页只有大封面 + 播放/下载按钮 + 下面那张相关歌曲表，**没有 ♥**
+            //   ⇒ 底栏 ♥ 变化时别重建它（否则相关歌曲表会被整个再造一遍 ✗）
+            trackCards = false
+            Song sg = find_song(songArg)
+            if sg.title == "" {
+                content.add(ui.lbl("这首歌找不到了（换个页面再试）", 11.5, pl.C_TXT_DIM, false),
+                            {grow: 0, shrink: 0, basis: 30, align: 3})
+                return
+            }
+            HBox head = SDL3.createHBox({x: 0, y: 0, w: _float(cardSize.content_w()), h: 200,
+                                         pad_x: 0, pad_y: 0, spacing: 20})
+            // 大封面上的钮也用固定像素（48 = 源图原尺寸，1:1 最清晰 ✓）
+            bool bigCur = is_now_playing(sg)
+            ImageView big = SDL3.createImageView({w: 180, h: 180, radius: 16,
+                                                  image_path: ui.coverPath(sg.cover),
+                                                  overlay_path: ui.ico(if bigCur then "pause.png" else "play.png"),
+                                                  overlay_size: 48.0,
+                                                  tip: if bigCur then "暂停" else "播放"})
+            big.on_click(func() {
+                if is_now_playing(sg) { toggle_play(); rebuild_content() }
+                else { play_song(sg); rebuild_content() }
+            })
+            head.add(big, {grow: 0, shrink: 0, basis: 180, align: 1})
+
+            VBox info = SDL3.createVBox({x: 0, y: 0, w: 400, h: 180, pad_x: 0, pad_y: 6, spacing: 6})
+            Label st = SDL3.createLabel({text: sg.title, font_size: 22, text_color: pl.C_TXT})
+            st.set_font_style(SDL3.STYLE_BOLD)
+            info.add(st, {grow: 0, shrink: 0, basis: 34, align: 3})
+            // 歌手：点它 = 搜这个歌手（表格在下面出结果，等于"更多该歌手的歌"✓）
+            Label sa = SDL3.createLabel({text: sg.artist, font_size: 13, text_color: pl.C_TXT_MID,
+                                         hover_color: pl.C_ACCENT, cursor: SDL3.SystemCursor.POINTER,
+                                         tip: "查看这个歌手的更多歌"})
+            sa.on_click(func() { open_artist(sg.artist) })
+            info.add(sa, {grow: 0, shrink: 0, basis: 24, align: 0})
+            info.add(ui.lbl("时长 " + sg.dur, 11.5, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 20, align: 0})
+
+            // 相关歌曲要**先算出来**：下面「下载全部」的回调要用它（闭包按引用捕获数组 ✓）
+            Array[Song] rel = related_songs(sg)
+
+            // ⚠ align 必须是 0/1（左/中），写 3 会被 VBox **横向拉满** ⇒ 截图中那条整行的蓝条 ✗
+            HBox btnRow = SDL3.createHBox({x: 0, y: 0, w: 300, h: 36, pad_x: 0, pad_y: 0, spacing: 10})
+            Button pb = SDL3.createButton({text: "播放", w: 104, h: 34, radius: 17,
+                                           type: "primary", font_size: 13})
+            pb.on_click(func() { play_song(sg) })
+            btnRow.add(pb, {grow: 0, shrink: 0, basis: 104, align: 1})
+            // 播放旁边加「下载全部」——当前这首 + 相关歌曲整批入队
+            Button dall = SDL3.createButton({text: "下载全部", w: 112, h: 34, radius: 17,
+                                             type: "dark", font_size: 13})
+            dall.set_tip("把当前这首和相关歌曲全部加入下载队列")
+            dall.on_click(func() {
+                int n = 0
+                string qfmt = if pl.g_preferFmt == "lossless" then "FLAC" else "MP3"
+                if sg.sid != "" { n = n + dl.enqueue(dlJobs, sg.sid, sg.title, sg.artist, qfmt) }
+                for rel to s {
+                    if s.sid != "" { n = n + dl.enqueue(dlJobs, s.sid, s.title, s.artist, qfmt) }
+                }
+                refresh_dl_btn()
+                toast(if n > 0 then "已加入下载队列 " + _str(n) + " 首" else "这些歌都已经在下载列表里了")
+                SDL3.markFrameRedraw()
+            })
+            btnRow.add(dall, {grow: 0, shrink: 0, basis: 112, align: 1})
+            btnRow.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+            info.add(btnRow, {grow: 0, shrink: 0, basis: 42, align: 0})
+            head.add(info, {grow: 1, shrink: 1, align: 1})
+            content.add(head, {grow: 0, shrink: 0, basis: 200, align: 3})
+
+            // ---- 相关歌曲（按歌名搜到的结果；搜索在 nav_apply 里发起 ✓）----
+            content.add(ui.lbl("相关歌曲", 13.5, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 26, align: 3})
+            if rel.len() == 0 {
+                content.add(ui.lbl("列表里还没有同歌手的其它歌 —— 用上面的搜索框搜「" + sg.artist + "」", 11, pl.C_TXT_DIM, false),
+                            {grow: 0, shrink: 0, basis: 30, align: 3})
+                return
+            }
+            // ⚠ 歌曲页在 ScrollView 里 ⇒ 宽度要减掉竖滚动条，否则比视口宽 12px，
+            //   会触发**横向滚动条**（截图里表格底部那条粗白线 ✗）
+            float rw = _float(cardSize.content_w() - 12)
+            Array[Array[string]] rrows = []
+            Array[HBox] rrowV = []
+            RowHooks rhk = new RowHooks()
+            rhk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+            rhk.onLike = func(Song sg2) { toggle_song_like(sg2) }
+            rhk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
+            rhk.revealIcon = "download.png"
+            rhk.revealTip = "下载到本地"
+            rhk.onReveal = func(Song sg2) { queue_song(sg2) }
+            rhk.showCover = false          // 相关歌曲没有封面 ⇒ 不要那枚占位音符图 ✓
+            // 序号列：数字 ↔ 播放钮（同一套 ✓）
+            Array[HBox] numL = []
+            Array[Canvas] numI = []
+            for 0 : rel.len() - 1 to i {
+                int ri0 = i
+                Array[Widget] nc = pw.number_cell(i, 58, func() { play_song(rel[ri0]) })
+                numL.add(nc[0] as HBox)
+                numI.add(nc[1] as Canvas)
+            }
+            for rel to s {
+                rrows.add(["", "", s.dur, if s.sid != "" then "在线" else "本地"])
+                rrowV.add(rv.song_row(s, 58.0, rhk))
+            }
+            // 高度留 8px 余量：正好卡满时 Table 会判定"需要竖向滚动条"，
+            //   竖条一占位又会连锁触发横向滚动条（截图里周围那圈白线 ✗）
+            float rh = _float(32 + rel.len() * 58 + 8)
+            Table rt = SDL3.createTable({x: 0, y: 0, w: rw, h: rh,
+                                         item_h: 58, header_h: 32, font_size: 13,
+                                         headers: ["", "歌曲", "时长", "来源"],
+                                         row_numbers: false,                     // 序号改成普通列（数字/播放钮切换 ✓）
+                                         ctx_image_size: 16.0, ctx_item_h: 28.0, ctx_font_size: 12.5,   // 菜单字号与正文一致（默认 15 又大又粗 ✗）
+                                         col_ratios: [0.06, 0.60, 0.17, 0.16],   // 合计 0.99（比例，随宽度自适应 ✓）
+                                         aligns: [1, 0, 1, 1], header_aligns: [1, 0, 1, 1],   // 表头跟数据列同对齐 ✓
+                                         sortable: false, zebra: false, resizable: false,
+                                         text_color: pl.C_TXT,
+                                         bg_color: pl.C_TRANS, header_color: pl.C_TRANS,   // 表头不铺底色（半透明背景上那块浅灰太突兀 ✓）
+                                         // 选中 / 悬停都**半透明**：压在背景插画上淡淡的才不刺眼
+                                         //   （白色那行是 hover，不是选中 ⇒ hover_color 一起给 ✓）
+                                         row_radius: 12, row_pad_x: 8,
+                                         sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                         sep_color: pl.C_TRANS, border: false,
+                                         empty_text: "暂无相关歌曲"})
+            rt.set_rows(rrows)
+            rt.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+                if row < 0 or row >= rrowV.len() { return null }
+                if col == 0 {
+                    Widget? nw = null
+                    // 正在播的这一行 ⇒ 跳动音柱（同搜索结果 / 本地音乐 ✓）
+                    if row < rel.len() and is_now_playing(rel[row]) { nw = beatCv }
+                    else if hovered { nw = numI[row] }
+                    else { nw = numL[row] }
+                    return nw
+                }
+                if col == 1 { return rrowV[row] }
+                return null
+            })
+            rt.set_cell_interactive(true)
+             rt.on_dbl_click(func(int row, int col) {
+                if row >= 0 and row < rel.len() { play_song(rel[row]) }
+            })
+            // ---- 右击菜单----
+            rt.set_context_builder(func(int row): Array[Dict] {
+                // row < 0 = 右击在**空白处** ⇒ 只给整页级动作（照 文件管理器 的口径 ✓）
+                //   行级动作（播放/下载/搜索这首…）是"针对某一行"的，空白处弹出来就是假动作 ✗
+                if row < 0 {
+                    return [ui.mi("下载全部相关歌曲", "dlall", "download.png")]
+                }
+                return [ui.mi("播放", "play", "menu_play.png"),
+                        ui.mi("下载", "dl", "download.png"),
+                        ui.mi("下载全部", "dlall", "add.png"),
+                        ui.mi("搜索这首歌", "sw", "search.png"),
+                        ui.mi("搜索这位歌手", "sa", "sousuo.png"),
+                        ui.mi("复制歌名", "copy", "list.png")]
+            })
+            rt.on_context_select(func(int row, string id) {
+                string qfmt = if pl.g_preferFmt == "lossless" then "FLAC" else "MP3"
+                if id == "dlall" {
+                    int n = 0
+                    for rel to s {
+                        if s.sid != "" { n = n + dl.enqueue(dlJobs, s.sid, s.title, s.artist, qfmt) }
+                    }
+                    refresh_dl_btn()
+                    toast(if n > 0 then "已加入下载队列 " + _str(n) + " 首" else "这些歌都已经在下载列表里了")
+                    SDL3.markFrameRedraw()
+                    return
+                }
+                if row < 0 or row >= rel.len() { return }
+                Song one = rel[row]
+                if id == "play" {
+                    play_song(one)
+                } else if id == "dl" {
+                    int n = dl.enqueue(dlJobs, one.sid, one.title, one.artist, qfmt)
+                    refresh_dl_btn()
+                    toast(if n > 0 then "已加入下载队列：" + one.title else "已在下载列表里：" + one.title)
+                    SDL3.markFrameRedraw()
+                } else if id == "sw" {
+                    // 用这首歌的名字重新搜（进搜索结果表 ✓）
+                    search.set_text(one.title)
+                    on_kuwo_search()
+                } else if id == "sa" {
+                    search.set_text(one.artist)
+                    on_kuwo_search()
+                } else if id == "copy" {
+                    SDL3.setClipboardText(one.title)
+                    toast("已复制歌名：" + one.title)
+                    SDL3.markFrameRedraw()
+                }
+            })
+            // 相关歌曲还在路上 ⇒ 同一套 Spinner 加载行（不再是一行灰字 ✓）
+            if relatedSearch {
+                content.add(pw.loading_row("正在加载相关歌曲…", _float(cardSize.content_w())),
+                            {grow: 0, shrink: 0, basis: 40, align: 3})
+            } else {
+                content.add(rt, {grow: 0, shrink: 0, basis: rh, align: 3})
+            }
+            return
+        }
+
+        // ==================== 下载列表（curNav = -2）====================
+        //   整页构建已抽到 `show_dl_page()`（Tab 分「进行中 / 已完成 / 全部」，2026-10-30 ✓）
+        if curNav == -2 {
+            show_dl_page()
+            return
+        }
+
+        // ==================== 本地音乐：**列表**====================
+        //   为什么不再用卡片：本地曲库是"我的文件"，用户要看名字/歌手/来源，
+        //   卡片一屏只放得下几首；列表 + 每行封面缩略图更合适 ✓
+        if curNav == 3 {
+            var lsongs = dl.scan(ui.cacheRoot())
+            localCache = lsongs          // ★ 记住这次顺序：点击/右击都按它取行 ✓
+            if lsongs.len() == 0 {
+                content.add(ui.lbl("还没有下载 · 搜索结果里右击「下载」", 11.5, pl.C_TXT_DIM, false),
+                            {grow: 0, shrink: 0, basis: 30, align: 3})
+                return
+            }
+            int lh = 58                    // 行高：40 的封面 + 上下留白（对齐主流列表的密度 ✓）
+            // 宽度给内容区宽即可：`show_table_page` 里的 page 有 pad_x = pl.PAD，
+            //   布局会把它撑成"page 内宽"（实测 = content_w ✓，不必自己再扣一遍）
+            float lw = _float(cardSize.content_w())
+            // 每行一个**行控件**：封面 + 歌名/歌手两行 + ♥/⬇
+            //   Table 只负责摆位置、滚动、右键菜单、行 hover 底色；行内长什么样由这里决定 ✓
+            Array[HBox] rowV = []
+            Array[Array[string]] lrows = []
+            // 行的动作注入（模块不认识 Player，全部从这里接上 ✓）
+            RowHooks hk = new RowHooks()
+            hk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+            hk.onLike = func(Song sg2) { toggle_song_like(sg2) }
+            hk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
+            hk.onReveal = func(Song sg2) {
+                if not dl.reveal(sg2.path) {
+                    toast("定位失败：" + sg2.path)
+                    SDL3.markFrameRedraw()
+                }
+            }
+            // 行尾再加一颗「删除」：删本地文件（进回收站），与右键菜单「删除本地文件」同一条逻辑 ✓
+            hk.extraIcon = "del_1.png"
+            hk.extraTip = "删除本地文件"
+            hk.onExtra = func(Song sg2) { delete_local_one(sg2) }
+            // 序号列（第 0 列）用**两个控件切换**：平时是数字，鼠标停在这行就换成播放图
+            //   （Table 不内建"序号变按钮"，它就是普通一列 + cell_builder ✓）
+            Array[HBox] numL = []
+            Array[Canvas] numI = []
+            for 0 : lsongs.len() - 1 to i {
+                Song si = lsongs[i]
+                // 序号列：数字 ↔ 播放钮（工厂在 `page_widgets` ✓）
+                //   ⚠ 数字必须包一层居中容器：`cell_builder` 返回的控件直接用列 `aligns` 不生效 ✗
+                Array[Widget] nc = pw.number_cell(i, lh, func() { play_song(si) })
+                numL.add(nc[0] as HBox)
+                numI.add(nc[1] as Canvas)
+            }
+            for lsongs to it {
+                rowV.add(rv.song_row(it, _float(lh), hk))
+                // 第 0 列（序号）交给控件，第 1 列交给行控件，后面是格式 / 时长 / 来源
+                //   ★ 2026-10-30：加「格式」列 —— MP3/FLAC 原来只在悬停 tip 里，
+                //     列表上完全看不出音质（用户反馈"本地列表没有音质显示"✓）
+                lrows.add(["", "", fmt_text(it), it.dur, "本地"])
+            }
+            Table lt = SDL3.createTable({x: 0, y: 0, w: lw, h: 420.0,   // 高度由布局撑满 ✓
+                                         item_h: lh, header_h: 32, font_size: 13,
+                                         headers: ["", "歌曲", "格式", "时长", "来源"],
+                                         row_numbers: false,                             // 序号改成普通列（见上面的 numL/numI）
+                                         ctx_image_size: 16.0, ctx_item_h: 28.0, ctx_font_size: 12.5,          // 菜单字号与正文一致
+                                         // ⚠ 比例合计**必须留余量**（这里 0.98）：Table 的横向滚动条口径是
+                                         //   `列宽总和 > w − 8`，写成 1.00 就会有 8px 溢出 ⇒ 底部常驻一条
+                                         //   横向滚动条，而且窗口放大也不消失（差值固定 ✗，实测确认 ✓）
+                                         col_ratios: [0.07, 0.53, 0.12, 0.12, 0.14],
+                                         aligns: [1, 0, 1, 1, 1], header_aligns: [1, 0, 1, 1, 1],
+                                         sortable: false, zebra: false, resizable: false,
+                                         text_color: pl.C_TXT,
+                                         bg_color: pl.C_TRANS, header_color: pl.C_TRANS,   // 表头不铺底色（半透明背景上那块浅灰太突兀 ✓）
+                                         // 行块：圆角 + 左右内缩（列表卡片观感）；悬停用浅色实底 ✓
+                                         row_radius: 12, row_pad_x: 10,
+                                         // 悬停底色用**淡紫**（压在插画上比纯白自然 ✓）
+                                         sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                         sep_color: pl.C_TRANS, border: false,          // 去外框/分隔线 ✓
+                                         empty_text: "还没有下载"})
+            lt.set_rows(lrows)
+            // 单元格交给控件；`cell_interactive` 让序号图/♥/⬇ 能点（双击播放、右键菜单照旧 ✓）
+            lt.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+                if row < 0 or row >= rowV.len() { return null }
+                if col == 0 {
+                    // hovered 由框架传进来（闭包里读 lt.hoverRow 拿到的是副本 ✗）
+                    // 两个分支是不同 struct ⇒ 必须落到共同接口 Widget? ✓
+                    Widget? nw = null
+                    // 正在播的这一行 ⇒ 跳动音柱（优先于 hover 的播放钮 ✓）
+                    if row < localCache.len() and is_now_playing(localCache[row]) { nw = beatCv }
+                    else if hovered { nw = numI[row] }
+                    else { nw = numL[row] }
+                    return nw
+                }
+                if col == 1 { return rowV[row] }
+                return null
+            })
+            lt.set_cell_interactive(true)
+            // ---- 悬停整行提示：格式 / 大小 / 修改时间 / 完整路径 ----
+            //   列表只有「歌名/歌手/来源」三列，文件本身的信息（多大、什么格式、放哪）看不到 ⇒
+            //   用 Table 的**行级 tip**（set_row_tip，多行用 \n，气泡按行渲染 ✓）
+            for 0 : lsongs.len() - 1 to i {
+                Song s = lsongs[i]
+                string ext = dirs.extname(s.path).to_lower()       // ".mp3"
+                string fmt = if ext.len() > 1 then strings.to_upper(ext.slice(1, ext.len())) else "未知"
+                var inf = dirs.stat(s.path)                        // DirInfo{exists,size,is_file,is_dir,mtime}
+                string tip = s.title + "\n"
+                          + "歌手：" + s.artist + "\n"
+                          + "格式：" + fmt + " · 大小：" + dl.fmt_size(inf.size)
+                          + "（" + _str(inf.size) + " 字节）\n"
+                if inf.mtime > 0 {
+                    tip = tip + "修改：" + times.format(inf.mtime, "%Y-%m-%d %H:%M") + "\n"
+                }
+                tip = tip + "路径：" + s.path
+                lt.set_row_tip(i, tip)
+            }
+            lt.on_dbl_click(func(int row, int col) { play_local_row(row) })
+            // ---- 右击菜单----
+            lt.set_context_builder(func(int row): Array[Dict] {
+                // row < 0 = 右击**空白处**（行下面那片区域）⇒ 只给整页级动作，别弹"播放/删除这一行"的假动作
+                //   口径照 文件管理器 onContextWillOpen：空白处给新建/刷新那种页面动作 ✓
+                if row < 0 {
+                    return [ui.mi("打开音乐目录", "dir", "menu_open_dir.png"),
+                            ui.mi("全部删除…", "delall", "menu_delete_all.png")]
+                }
+                return [ui.mi("播放", "play", "menu_play.png"),
+                        ui.mi("打开所在目录", "dir", "menu_open_dir.png"),
+                        ui.mi("在资源管理器中选中", "reveal", "menu_reveal.png"),
+                        ui.mi("删除本地文件", "del", "menu_delete.png"),
+                        ui.mi("全部删除…", "delall", "menu_delete_all.png")]
+            })
+            lt.on_context_select(func(int row, string id) {
+                string dirNow = dl.dir_of(ui.cacheRoot())
+                if id == "dir" {
+                    if not dl.open_dir(dirNow) { toast("打开目录失败：" + dirNow) }
+                    return
+                }
+                if id == "delall" {
+                    SDL3.msgBox("全部删除",
+                        ["会删掉「cache\\downloads」里的音频与封面（当前 " + _str(localCache.len()) + " 首）",
+                         "文件会进回收站，可以从那里恢复。"],
+                        "全部删除", "取消", true, func() {
+                            int n = dl.delete_all(ui.cacheRoot())
+                            toast("已删除 " + _str(n) + " 个文件")
+                            rebuild_content()
+                        })
+                    return
+                }
+                // ⚠ 用本地缓存（与表格同一份顺序），不要重新 scan ✓
+                if row < 0 or row >= localCache.len() { return }
+                Song one = localCache[row]
+                if id == "play" {
+                    play_song(one)
+                } else if id == "reveal" {
+                    if not dl.reveal(one.path) { toast("定位失败：" + one.path) }
+                } else if id == "del" {
+                    delete_local_one(one)          // 与行尾那颗「删除」钮同一条逻辑 ✓
+                }
+            })
+            // 副标题右侧「刷新」：清掉 scan 缓存重建整页 —— 新拷进来的歌没显示、或删了文件后
+            //   列表没跟上，点一下就好（不用重启 ✓）
+            pageRefresh = func() { refresh_local() }
+            show_table_page("本地音乐", "已下载 · " + _str(lsongs.len()) + " 首（cache\\downloads）", lt)
+            return
+        }
+
+        // ==================== 排行榜（curNav = 4）====================
+        //   两种形态：
+        //     ① 卡片墙：6 个常用榜，各显示前 3 首（一次线程拉完）
+        //     ② 点卡片进某榜 → 完整列表（复用"序号列 + 行控件"的表格）
+        if curNav == 4 {
+            // ★ 本页**不走 sv**：sv 的内容高是"自然高"，放里面的表格 grow 也撑不满 ⇒
+            //   改用独立 page 容器（同 show_table_page）✓
+            // 整页构建在 `lib/pages/rank.leno`（拆分第四步 ✓）
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            mainCol.clear()
+            sv.set_visible(false)
+            mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+            VBox page = page_rank.build_page(rank_ctx())
+            mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+            lastPage = page
+            hasLastPage = true
+            SDL3.markFrameRedraw()
+            return
+        }
+        // ==================== 发现（curNav = 5）====================
+        //   参考「发现好音乐」：Tab（精选 / 热门歌手）
+        //   精选 = 推荐歌单卡片墙（kuwo_playlist.recommend → workers.playlists）
+        //   热门歌手 = 圆形头像网格（kuwo_artist.hot → 头像缓存在 cache/covers/ar_<名字>.jpg）
+        if curNav == 5 {
+            // 整页构建在 `lib/pages/discover.leno`（拆分第三步 ✓）
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            mainCol.clear()
+            sv.set_visible(false)
+            mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+            VBox page = page_disc.build_page(disc_ctx())
+            mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+            lastPage = page
+            hasLastPage = true
+            SDL3.markFrameRedraw()
+            return
+        }
+
+        // ==================== 歌单详情（curNav = 6）====================
+        //   头部（封面 + 名称 + 曲目数）+ 歌曲表格（复用"序号列 + 行控件"）
+        if curNav == 6 {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            mainCol.clear()
+            sv.set_visible(false)
+            mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+            // 整页构建在 `lib/pages/discover.leno` 的 `build_playlist_page()`（拆分第三步 ✓）
+            VBox page = page_disc.build_playlist_page(pl_ctx())
+            mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+            lastPage = page
+            hasLastPage = true
+            SDL3.markFrameRedraw()
+            return
+        }
+        // 首页：**只有真实数据**（继续收听 / 为你推荐 / 最近添加），没有就留空 ✓
+        //   演示数据全部撤掉
+        if curNav == 0 and query == "" {
+            // 整页构建搬到 `lib/pages/home.leno`（拆分第二步 ✓）：这里只打包状态、交给它铺
+            page_home.build(content, home_ctx())
+            return
+        }
+        var songs = page_songs(curNav)
+        if songs.len() == 0 {
+            content.add(ui.lbl("这里还没有歌曲", 11.5, pl.C_TXT_DIM, false),
+                        {grow: 0, shrink: 0, basis: 30, align: 3})
+            return
+        }
+        var one = new Shelf()
+        one.title = if query != "" then "搜索结果" else page_name(curNav)
+        one.sub = "共 " + _str(songs.len()) + " 首"
+        one.items = songs
+        page_home.shelf(content, one, false, 0, home_ctx())   // 分区布局在 page_home（同一套 ✓）
+    }
+
+    // 当前导航页的名字（前 4 个是主导航，之后是歌单 ✓）
+    func page_name(int idx): string {
+        if idx == -1 { return "搜索结果" }
+        if idx == -2 { return "下载列表" }      // 见 open_downloads ✓
+        if idx == -3 { return "歌手" }          // 点卡片上的歌手名进来（见 open_artist ✓）
+        if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
+        var m = data.navMain()
+        if idx >= 0 and idx < m.len() { return m[idx].name }
+        var p = data.navPlaylists()
+        int k = idx - m.len()
+        if k >= 0 and k < p.len() { return p[k].name }
+        return "首页"
+    }
+
+    // 全部歌曲：**只用真实数据**（搜索结果优先，其次最近播放 / 推荐 / 新歌）✓
+    func all_songs(): Array[Song] {
+        if netSongs.len() > 0 { return netSongs }
+        Array[Song] out = []
+        for recentSongs to s { out.add(s) }
+        for recSongs to s { out.add(s) }
+        for newSongs to s { out.add(s) }
+        return out
+    }
+
+    // ==================== 酷我音乐搜索（工作线程 + 通道回信）====================
+    //   照 LenoMusic：网络在**工作线程**里跑，UI 只在这一拍 `try_receive()` 排空 ⇒ 搜索时界面不冻 ✓
+    //   （原来在 UI 线程同步 `client.get()`：一次几秒，表现的就是"卡死" ✗）
+    func on_kuwo_search() {
+        // 任何入口发起搜索都先收起候选下拉（回车 / 点「搜索」/ 右键菜单「搜索这首歌」/
+        //   搜索建议点击…）—— 放在这个函数开头 = 一处覆盖所有路径 ✓
+        search.close()
+        string kw = strings.trim(search.get_text())
+        if kw == "" { return }
+        if searching { return }                 // 一次只跑一个，重复回车不排队 ✓
+        searching = true
+        lastKw = kw
+        searchTitle = "搜索结果"                 // 手动搜索 ⇒ 结果表标题（歌手页那条是歌手名 ✓）
+        // ★ 两个音源**各搜各的**，结果不混在一个列表里（原来那套"兜底混合"已删 ✓）
+        if g_source == "ff" {
+            // 高清音源：清空现有结果，逐条渐进追加
+            netSongs = []
+            netRows = []
+            netIds = []
+            hasTable = false
+            ffGot = 0
+            // ★ 先排空上一轮的回信：否则上次搜索的残余行会混进新列表
+            //   ⇒ 歌名是这次、歌手/歌词是上次（看着像"接口错乱" ✗）
+            if ffCh != null {
+                var junk = ffCh.try_receive()
+                while junk != null { junk = ffCh.try_receive() }
+            }
+            netMsg = "小易搜索「" + kw + "」· 正在搜索…"
+            rebuild_content()
+            SDL3.markFrameRedraw()
+            // 搜**网易云**（一次请求回整页，秒出 ✓）；直链留到点播/下载时再解析
+            // ffapi 搜索 + 逐条解析，默认 10 首
+            //   ★ 列表里问的是**最高档**（jymaster → lossless）：
+            //     用户想看到"这首歌最好能到多大"，而不是试听档 ✗
+            //     试听时再按设置重新解析一次（见 play_url_song）✓
+            threads.start(workers.ffsearch, kw, 10,
+                          [ffpg.LEVEL_JYMASTER, ffpg.LEVEL_LOSSLESS],
+                          ui.coverCacheDir(), ffCh)
+            return
+        }
+        netMsg = "正在搜索「" + kw + "」…"
+        rebuild_content()                       // 立刻出现「正在搜索…」（无旧结果时 ✓）
+        SDL3.markFrameRedraw()
+        threads.start(workers.search, kw, 40, searchCh)
+    }
+
+    // 试听音质 → ffapi 的档位顺序（跟着设置里的音质走 ✓）
+    //   ⚠ 末尾都补一档"能出声就行"的兜底：某些歌的 exhigh/standard 没版权，
+    //     但无损/母带反而有 ⇒ 不兜底就直接"该曲目没有可用的音质版本" ✗
+    func ff_levels(): Array[string] {
+        if pl.g_audioQ == "lossless" {
+            return [ffpg.LEVEL_LOSSLESS, ffpg.LEVEL_HIRES, ffpg.LEVEL_JYMASTER]
+        }
+        if pl.g_audioQ == "high" {
+            return [ffpg.LEVEL_EXHIGH, ffpg.LEVEL_LOSSLESS, ffpg.LEVEL_JYMASTER]
+        }
+        return [ffpg.LEVEL_STANDARD, ffpg.LEVEL_EXHIGH, ffpg.LEVEL_LOSSLESS]
+    }
+
+    // 下载固定取**最高规格**（jymaster → hires → lossless）—— 与"试听档"是两回事：
+    //   `ff_levels()` 跟设置里的音质走（默认 high ⇒ 先试 exhigh = **320k mp3**），
+    //   拿它下载等于用试听质量存档 ✗
+    //   ★ 2026-10-30：抽成一个函数，`queue_song` 与「继续下载」共用同一份 ——
+    //     之前 `restart_ff_job` 里手写成了 `ff_levels()`，结果"暂停后继续"下的是 mp3、
+    //     而且比无损快得多（用户实测："下载 mp3，很奇怪更快" ✓ 就是这个）
+    func ff_download_levels(): Array[string] {
+        return [ffpg.LEVEL_JYMASTER, ffpg.LEVEL_HIRES, ffpg.LEVEL_LOSSLESS]
+    }
+
+    // 收工作线程的结果（tick 里调；非阻塞 ✓）
+    // 高音质音源：收到**一条**就追加一行
+    //   ⚠ 这个列表整个都是它自己的 ⇒ **不去重、不跟酷我比体积**（原来那套"兜底混合"已删 ✓）
+    //   重建放到 tick 末尾统一做（`ffDirty`），否则 24 条会触发 24 次整页重建 ✗
+    func apply_ff_row(Array[string] r) {
+        // 行格式：[歌名, 歌手, 专辑, 秒, ext, 体积文本, id, 档位, 直链, 歌词, 本地封面]
+        if r.len() < 9 { return }
+        // 体积串 → 字节
+        //   ⚠ 不能只按 MB 算：小于 1MB 的是 **"593KB"**，`_float("593KB")` 会直接抛错 ✗
+        int fsz = 0
+        try {
+            string st2 = r[5].replace(" ", "")
+            if strings.has(st2, "GB") {
+                fsz = _int(_float(st2.replace("GB", "")) * 1073741824.0)
+            } else if strings.has(st2, "MB") {
+                fsz = _int(_float(st2.replace("MB", "")) * 1048576.0)
+            } else if strings.has(st2, "KB") {
+                fsz = _int(_float(st2.replace("KB", "")) * 1024.0)
+            }
+        } catch e {
+            fsz = 0
+        }
+        Song sg = new Song()
+        sg.title = r[0]
+        sg.artist = r[1]
+        sg.dur = kuwo.formatduration(_int(r[3]))
+        sg.ext = r[4]                       // flac / mp3（音质标签靠它 ✓）
+        sg.sizeBytes = fsz
+        sg.sid = r[6]
+        sg.url = r[8]                       // ★ 直链：试听直接下它 ✓
+        sg.src = "ff"                       // ★ 标记来源（url 不持久化，靠它分流 ✓）
+        // 封面（worker 已下到本地缓存）
+        if r.len() > 10 and r[10] != "" { sg.cover = r[10] }
+        // 歌词：ffapi 的 music 响应**自带** lrc ⇒ 落一份到缓存，
+        //   播放时 `request_lyric()` 按同一路径规则读它 ✓
+        if r.len() > 9 and r[9] != "" {
+            try {
+                dirs.mkdir_p(ui.coverCacheDir())     // 目录不在时 write 会抛错（先建 ✓）
+                string lp = dirs.join(ui.coverCacheDir(), "ff_" + sg.sid + ".lrc")
+                files.write(lp, r[9])
+            } catch e {
+                print("[lyric] 写本地歌词失败：" + _str(e))
+            }
+        }
+        netSongs.add(sg)
+        netRows.add(["", "", "", sg.dur, r[5]])
+        ffGot = ffGot + 1
+        ffDirty = true
+        // 副标题当进度条用：能看到它一条条往上走（不然"等一会儿才出现"分不清
+        //   是在加载还是卡住了 ✓）
+        netMsg = "小易「" + lastKw + "」· 正在解析… 已找到 "
+               + _str(ffGot) + " 首（最多 10 首）"
+    }
+
+    func apply_search_result(Array[Array[string]] msg) {
+        searching = false
+        // 这次回信是不是"歌曲页补相关歌曲"发起的（先在开头取走并复位，任何分支都不会残留 ✓）
+        bool wasRelated = relatedSearch
+        relatedSearch = false
+        if msg.len() == 0 { netMsg = "搜索失败（工作线程没有回信）"; SDL3.markFrameRedraw(); return }
+        string kind = if msg[0].len() > 0 then msg[0][0] else "ERR"
+        string err = if msg[0].len() > 1 then msg[0][1] else ""
+        Array[Song] got = []
+        Array[string] ids = []
+        Array[Array[string]] trows = []
+        for 1 : msg.len() - 1 to k {
+            Array[string] r = msg[k]
+            if r.len() < 7 { continue }
+            Song sg = new Song()
+            sg.title = r[0]
+            sg.artist = r[1]
+            // ★ 2026-10-26 修：`sg.sid` 原来**没赋值**（只进了 netIds 数组）⇒ 搜索结果里的歌
+            //   sid 全是 ""，相关歌曲按 sid 去重时会当成同一首、只剩 1 条（看着像"只有 14 首"✗）
+            sg.sid = r[6]
+            sg.dur = kuwo.formatduration(_int(r[3]))
+            // 内置封面（酷我搜索不带图）—— ⚠ 必须带 .png，`ui.img()` 只拼目录不补扩展名 ✗
+            int n = 1 + (got.len() % 16)
+            if n < 10 { sg.cover = "cover0" + _str(n) + ".png" } else { sg.cover = "cover" + _str(n) + ".png" }
+            // 封面缓存里已经有这张 ⇒ 直接挂真图（搜索页/歌曲页都不必再等线程 ✓）
+            if r[6] != "" {
+                string cf = dirs.join(ui.coverCacheDir(), r[6] + ".jpg")
+                if files.exists(cf) { sg.cover = cf }
+            }
+            sg.tag = if r[4].to_lower() == "flac" then "无损" else ""
+            // 音质标签的数据源：`ext` 优先（flac/ape/wav 直接判无损）；
+            //   体积用来兜底算码率（接口只给 "52.83 MB" 这种文本 ⇒ 自己换字节 ✓）
+            sg.ext = r[4].to_lower()
+            // 体积串 → 字节（**三种后缀都要认**：小文件是 "365.84 KB"、大的是 "52.83 MB"）
+            //   ⚠ 原来只按 " MB" 换 ⇒ 遇到 KB 那条 `_float("365.84 KB")` 直接抛错、整页崩 ✗
+            if r[5] != "" {
+                try {
+                    string s5 = r[5].replace(" ", "")
+                    if strings.has(s5, "GB") {
+                        sg.sizeBytes = _int(_float(s5.replace("GB", "")) * 1073741824.0)
+                    } else if strings.has(s5, "MB") {
+                        sg.sizeBytes = _int(_float(s5.replace("MB", "")) * 1048576.0)
+                    } else if strings.has(s5, "KB") {
+                        sg.sizeBytes = _int(_float(s5.replace("KB", "")) * 1024.0)
+                    }
+                } catch e {
+                    sg.sizeBytes = 0
+                }
+            }
+            got.add(sg)
+            ids.add(r[6])
+            // 第 0 列 = 序号（控件切换）／第 1 列 = 行控件（封面+歌名/歌手+♥/⬇）⇒ 都留空串占位 ✓
+            trows.add(["", "", r[2], kuwo.formatduration(_int(r[3])),
+                       (if r[5] == "" then "-" else r[5])])
+        }
+        if kind == "OK" and got.len() > 0 {
+            netSongs = got
+            netRows = trows
+            netIds = ids
+            // ★ 歌曲页的"补相关歌曲"搜索：只更新数据，**保持当前页**（不改标题/不高亮搜索入口）
+            if wasRelated {
+                rebuild_content()
+                SDL3.markFrameRedraw()
+                return
+            }
+            // （旧的两音源混合兜底已彻底删除：现在音源由搜索框旁的按钮决定，
+            //   各搜各的、结果不混 —— 见 on_kuwo_search 的 g_source 分支 ✓）
+            netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
+            // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
+            //   （歌手页走的是 kart.page，不经过这里 ⇒ 不会污染这份快照 ✓）
+            lastSongs = got
+            lastRows = trows
+            lastIds = ids
+            lastKwSaved = lastKw
+            hasLastSearch = true
+            searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
+            searchBtn.set_text_color(pl.C_ACCENT)
+            query = ""
+            curNav = 0
+            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == 0) }
+            for 0 : plBtns.len() - 1 to i {
+                plBtns[i].set_text_color(pl.C_TXT_MID)
+                plBtns[i].set_bg_color(pl.C_TRANS)
+            }
+            rebuild_content()                    // 内容区按 netSongs 重建 ⇒ 变成结果表 ✓
+        } else if kind == "ERR" and err != "" {
+            netMsg = "小酷搜索失败（" + err + "），下面仍是演示数据"
+            rebuild_content()
+        } else {
+            netMsg = "小酷里没有「" + lastKw + "」的结果，下面仍是演示数据"
+            rebuild_content()
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 歌手页（酷我专用接口，★ 2026-11-01）====================
+    //   协议见 lib/kuwo_artist.leno 的 page()：首行 META(总数, artistid, 名字, 第几页)，之后每首一行
+    //   首屏 100 首；滚到接近底部由 on_tick 调 load_more_artist() 续页 ✓
+    func apply_artist_page(Array[Array[string]] msg) {
+        if msg.len() == 0 { return }
+        Array[string] meta = msg[0]
+        if meta.len() < 4 or meta[0] != "META" { return }
+        // 过期回信（连着点两个歌手 / 换了歌手的回信才到）⇒ 丢掉 ✗
+        if meta[3] != "" and meta[3] != artistArg {
+            print("[artist] 丢弃过期回信：" + meta[3] + "（当前 " + artistArg + "）")
+            return
+        }
+        if curNav != -3 {
+            // 已经离开歌手页 ⇒ 别让"正在加载"标记把后续搜索全挡住（见 set_nav 的注释 ✓）
+            searching = false
+            artistMore = false
+            return
+        }
+        int pn = if meta.len() > 4 then _int(meta[4]) else 1
+        bool append = pn > 1
+        artistMore = false
+        artistTotal = _int(meta[1])
+        if meta[2] != "" { artistId = meta[2] }
+        searching = false
+        if not append {
+            netSongs = []
+            netRows = []
+            netIds = []
+        }
+        int before = netSongs.len()
+        for 1 : msg.len() - 1 to k {
+            Array[string] r = msg[k]
+            if r.len() < 5 or r[0] == "" { continue }
+            Song sg = new Song()
+            sg.sid = r[0]
+            sg.title = r[1]
+            sg.artist = r[2]
+            if r.len() > 6 and r[6] != "" {
+                sg.ext = r[6]
+                if r[6] == "flac" { sg.tag = "无损" }
+            }
+            sg.dur = ui.fmtTime(_float(_int(r[4])))
+
+            netSongs.add(sg)
+            netIds.add(r[0])
+            // 列：歌曲（行控件）/ 专辑 / 时长 —— 歌手页**没有「大小」列**（接口不给体积 ✓）
+            netRows.add(["", "", r[3], sg.dur])
+        }
+        int added = netSongs.len() - before
+        if not append {
+            netMsg = if netSongs.len() == 0
+                     then "没有查到「" + artistArg + "」的歌"
+                     else "歌手：" + artistArg + " · 共 " + _str(artistTotal) + " 首（双击行播放）"
+            rebuild_content()
+        } else {
+            // 续页：**不重建**（整页重建会把滚动位置打回顶部 ✗）⇒ 只往现有表里追加行
+            append_artist_rows(added)
+            netMsg = "歌手：" + artistArg + " · 已加载 " + _str(netSongs.len()) + " / " +
+                     _str(artistTotal) + " 首（双击行播放）"
+            print("[artist] 续页 " + _str(pn) + "：追加 " + _str(added) + " 首，共 " +
+                  _str(netSongs.len()) + " / " + _str(artistTotal))
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // 把最近新增的 `added` 首建成行控件 + 追加进表格（索引 = tblRowV.len() 起）
+    func append_artist_rows(int added) {
+        if not hasTable or added <= 0 { return }
+        int rowH = 58
+        for 0 : added - 1 to k {
+            int ri = tblRowV.len()
+            if ri >= netSongs.len() { break }
+            tblRowV.add(rv.song_row(netSongs[ri], _float(rowH), tblHooks))
+            // ⚠ 序号列的回调要绑**这一行**的下标 ⇒ 每轮建一个局部 int（闭包捕获按次 ✓）
+            Array[Widget] nc = pw.number_cell(ri, rowH, func() { play_net_row(ri) })
+            tblNumL.add(nc[0] as HBox)
+            tblNumI.add(nc[1] as Canvas)
+            tbSearch.add_row(netRows[ri], "")
+        }
+    }
+
+    // 续一页（滚到底自动调；也供"重试"用）
+    func load_more_artist() {
+        if artistMore or artistId == "" { return }
+        if artistTotal > 0 and netSongs.len() >= artistTotal { return }
+        artistMore = true
+        artistPageNo = artistPageNo + 1
+        print("[artist] 请求第 " + _str(artistPageNo) + " 页（已有 " + _str(netSongs.len()) + " 首）")
+        threads.start(kart.page, artistArg, artistId, artistPageNo, pl.ARTIST_PAGE_N, apageCh)
+    }
+
+    // 表格里点一行 ⇒ 播放那首
+    //   ⚠ 表格**排序后**显示行 ≠ 数据行（点表头就重排）⇒ 必须过 `source_row` 映射，
+    //     直接把显示行当 netSongs 下标会"点 A 放 B"（LenoMusic 2026-10-20 踩过同一坑 ✓）
+    func play_net_row(int row) {
+        if row < 0 { return }
+        int i = if hasTable then tbSearch.source_row(row) else row
+        if i < 0 or i >= netSongs.len() { return }
+        play_net_song(i)
+    }
+
+    // 下载列表里双击一行 ⇒ 已完成的话播本地文件（不联网 ✓）
+    //   `jobIdx` 是**队列下标**（Tab 分页后显示行 ≠ 队列行 ⇒ 由 dl_tab_page 的映射传进来 ✓）
+    //   ★ 2026-10-30 修：原来只拼 ".mp3" ⇒ 无损下载（.flac）双击没反应 ✗
+    //     现在先按队列里记的格式找，再兜底 flac / mp3
+    func play_job(int jobIdx) {
+        if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
+        Array[string] j = dlJobs[jobIdx]
+        if j.len() < 4 or j[3] != "1" { return }
+        string base = dirs.join(dl.dir_of(ui.cacheRoot()), dl.safe_name(j[2] + " - " + j[1]))
+        string want = if j.len() > 5 then j[5].to_lower() else ""
+        string f = ""
+        if want != "" and files.exists(base + "." + want) { f = base + "." + want }
+        else if files.exists(base + ".flac") { f = base + ".flac" }
+        else if files.exists(base + ".mp3") { f = base + ".mp3" }
+        if f == "" { return }
+        Song sg = new Song()
+        sg.title = j[1]
+        sg.artist = j[2]
+        sg.path = f
+        play_song(sg)
+    }
+
+    // 本地音乐列表里双击一行 ⇒ 播那个文件（顺序与 dl.scan 一致 ✓）
+    // 本地音乐列表里双击一行 ⇒ 播那个文件
+    //   ⚠ 必须用**建表时那次**的扫描结果（`localCache`），不能重新 `dl.scan`：
+    //     `dirs.listdir` 的顺序不保证稳定，第二次扫出来顺序一变，
+    //     行号就指到别的歌上（点「夜曲」放出来是「后来」）
+    func play_local_row(int row) {
+        if row < 0 or row >= localCache.len() { return }
+        play_song(localCache[row])
+    }
+
+    // ==================== 下载队列：落盘 / 暂停 / 继续（★ 2026-10-30）====================
+    // 队列落盘（进队 / 暂停 / 完成 / 失败后都存一次 ⇒ 重启能恢复**历史** ✓）
+    func save_dl() {
+        // ★ 2026-10-30 加固：**队列还没从磁盘读回时，禁止写盘**
+        //   原来的写法是「谁调 refresh_dl_btn 就落一次盘」，而 refresh_dl_btn 内部就调它 ⇒
+        //   只要有人在 `dlJobs = dl.load_jobs(...)` 之前碰一下（未来改代码很容易踩），
+        //   就会拿**空数组**把磁盘上几十条任务整份覆盖掉（不可恢复 ✗）
+        //   现在用加载标志兜住：没 load 过 ⇒ 静默不写 ✓
+        if not dlLoaded { return }
+        dl.save_jobs(ui.cacheRoot(), dlJobs)
+    }
+
+    // 点标题栏 ✕ ⇒ 还有下载没完成就先问一句；进度已存在 `.part`，关掉不丢 ✓
+    func on_close_app() {
+        int n = dl.pending(dlJobs)
+        if n <= 0 {
+            save_dl()
+            win.requestClose()
+            return
+        }
+        SDL3.msgBox("还有下载没完成",
+            ["当前有 " + _str(n) + " 个任务在下 / 排队",
+             "直接关闭会停下（已下部分已保存，下次打开点「全部开始」可续传）"],
+            "仍然关闭", "继续下载", true,
+            func() {
+                save_dl()          // "下载中"落盘；下次 load_jobs 会把它降级成"已暂停" ✓
+                win.requestClose()
+            })
+    }
+
+    // ==================== 下载的系统通知（2026-10-30 改造）====================
+    //   用户要求：**全部下载完毕才弹一条**，不要下一首弹一条
+    //   （一次加 20 首会被通知刷屏，而且"下载完成 +1"这种单条信息价值很低 ✗）
+    //   判定"结束"：队列里已经**没有** 排队(0) / 下载中(5) / 已暂停(3)，只剩 已完成(1) 与 失败(2)
+    //   ⚠ 已暂停也算"没结束" —— 那是用户主动停的，报"全部完成"会骗人 ✗
+    func dl_all_settled(): bool {
+        for dlJobs to j {
+            if j.len() > 3 and (j[3] == "0" or j[3] == "5" or j[3] == "3") { return false }
+        }
+        return true
+    }
+
+    // 每完成 / 失败一首调一次；只有**队列彻底结束**时才真的发系统通知（并清零本次会话计数 ✓）
+    func notify_dl_settled() {
+        if not dl_all_settled() { return }
+        if dlDoneSession == 0 and dlFailSession == 0 { return }
+        string ttl = "下载完成"
+        string body = "全部 " + _str(dlDoneSession) + " 首已下载完毕"
+        if dlFailSession > 0 {
+            ttl = if dlDoneSession > 0 then "下载结束（有失败）" else "下载失败"
+            body = if dlDoneSession > 0
+                   then "成功 " + _str(dlDoneSession) + " 首，失败 " + _str(dlFailSession) + " 首"
+                   else _str(dlFailSession) + " 首下载失败"
+        }
+        Sys.notify(ttl, body)
+        dlDoneSession = 0
+        dlFailSession = 0
+    }
+
+    // ==================== 小易（ff）任务的「继续下载」（2026-10-30）====================
+    //   为什么不能像酷我那样把状态改回 "0" 了事：
+    //     队列里的 "0" 是给**酷我下载器**（`dl.save_shard`）看的；小易的 id 是网易云 id，
+    //     酷我拿它求直链只会拿到错误页 ⇒ 瞬间"完成"、文件还是个 .mp3 ✗（用户实测）
+    //   ⇒ 小易任务必须重新走自己的链路：`ffplay` 解析直链 → `fetch_url` 下载 ✓
+    //   一次只起一条：`urlTarget` 是单槽，并发会互相覆盖（见 fetch_url 的路径登记 ✓）
+    func restart_ff_job(int jobIdx) {
+        if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
+        // ⚠ 已经有一条小易在跑 ⇒ 不并发（两个线程写同一个文件必坏 ✗）
+        if dlFfId != "" { return }
+        Array[string] j = dlJobs[jobIdx]
+        if dl.src_of(j) != "ff" { return }
+        // 旧数据（加 `src` 字段之前入队的）没有音源标记 ⇒ 认不出来，只能提示重下
+        Song sg = new Song()
+        sg.sid = j[0]
+        sg.title = j[1]
+        sg.artist = j[2]
+        sg.src = "ff"
+        j[3] = "5"                       // 下载中：绝不留下 "0"（那会被酷我下载器抢走 ✗）
+        dlJobs[jobIdx] = j
+        dlFfId = sg.sid                  // ★ 记下"这条在跑"⇒ 暂停命令才发得出去 ✓
+        urlTarget = [sg]
+        dlPgShown = -5                   // 进度节流复位（否则第二次从 100 起算、不再刷新 ✓）
+        ffHighIsPlay = false             // 这次解析是为了下载（取最高规格）✓
+        save_dl()
+        Sys.notify("继续下载", sg.title)
+        threads.start(workers.ffplay, sg.sid, sg.title, sg.artist, "",
+                      pw.dur_secs(""), ff_download_levels(), ffHighCh)
+        if curNav == -2 { rebuild_content() } else { SDL3.markFrameRedraw() }
+    }
+
+    // 起一条"排队中"的小易任务（串行：结束一条再起下一条 ✓）
+    func resume_ff_jobs() {
+        for 0 : dlJobs.len() - 1 to i {
+            Array[string] j = dlJobs[i]
+            if j.len() < 4 { continue }
+            if dl.src_of(j) != "ff" { continue }
+            if j[3] != "0" { continue }
+            restart_ff_job(i)
+            return
+        }
+    }
+
+    // 全部暂停 / 全部开始（下载页副标题右侧那颗钮，文案随状态变 ✓）
+    func toggle_all_dl() {
+        if dl.has_active(dlJobs) {
+            // 正在下的那条先让 worker 停手（它会把手上已下的部分留在 .part ✓）
+            if dlBusy { dlCtl.send("pause") }
+            if dlFfId != "" { dlCtl.send("pause") }   // ★ 小易那条同样要停（无 dlBusy ✓）
+            int n = dl.pause_all(dlJobs)
+            toast("已全部暂停（" + _str(n) + " 个任务，下次打开可继续）")
+        } else {
+            int n = dl.resume_all(dlJobs)
+            toast("已全部开始（" + _str(n) + " 个任务）")
+            // ★ 小易任务不能交给酷我下载器 ⇒ 自己起线程（见 restart_ff_job ✓）
+            resume_ff_jobs()
+        }
+        save_dl()
+        rebuild_content()
+    }
+
+    // 下载列表「全部删除」（2026-10-30 用户要求）：清空任务 + **把正在下的那条也停掉**
+    //   为什么不能只清数组：worker 线程在自己的循环里按片下载（每片 1MB），
+    //   不通知它就会继续写盘。`dlCtl.send("pause")` 让它在**下一片开始前**收手
+    //   （它自己 close 客户端、回 "Z"，见 downloads.save_shard 里那段"① 暂停检查"✓）。
+    //   ⚠ 只删**任务记录**，不删已经下好的文件 —— 删文件归「本地音乐」页的「全部删除…」，
+    //     两件事混在一起会让人误删下好的歌 ✗
+    func download_all_delete() {
+        if dlJobs.len() == 0 {
+            toast("下载列表是空的")
+            SDL3.markFrameRedraw()
+            return
+        }
+        int total = dlJobs.len()
+        int done = 0
+        for dlJobs to jj {
+            if jj.len() > 3 and jj[3] == "1" { done = done + 1 }
+        }
+        bool active = dl.has_active(dlJobs)
+        Array[string] tips = []
+        tips.add("会清空下载列表（共 " + _str(total) + " 个任务，其中 " + _str(done) + " 个已完成）")
+        if active { tips.add("正在下载的那条会立刻停止，已下的部分作废") }
+        tips.add("已下载的文件不会被删除，仍留在「本地音乐」里")
+        SDL3.msgBox("全部删除", tips, "全部删除", "取消", true, func() { do_clear_dl() })
+    }
+
+    // 「全部删除」的执行体（与弹窗分开：自检脚本可以直接调它，不必去点对话框 ✓）
+    func do_clear_dl() {
+        // 顺序：先让 worker 停手，再清队列（反过来的话它回的 "Z" 会打到已失效的行号上）
+        //   状态在这里**重新判**（弹窗开着的时候任务可能已经跑完了 ✓）
+        if dl.has_active(dlJobs) and dlCtl != null { dlCtl.send("pause") }
+        dlJobs = []
+        dlBusy = false
+        dlCur = -1
+        save_dl()
+        refresh_dl_btn()
+        toast("已清空下载列表")
+        rebuild_content()
+    }
+
+    // 单条暂停 / 继续（下载页行尾那颗钮）
+}
