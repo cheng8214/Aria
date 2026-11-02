@@ -1,0 +1,219 @@
+// lib/page_download.leno — 下载页与下载动作（2026-11-02 从 page_lyric 拆出）
+
+import "./player.leno" as pl
+use pl.Player
+import "./player_core.leno" as ext_a0
+import "./page_search.leno" as ext_a2
+import "./page_rank.leno" as ext_a3
+import "./player_playback.leno" as ext_a4
+import "./player_tick.leno" as ext_a5
+import "./page_download.leno" as ext_a6
+use pl.LibraryData
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
+          HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
+          VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
+import "../music_data.leno" as data
+use data.(Song, Shelf, NavItem)
+import "web_net" as net
+import "./kuwo_core.leno" as kuwo
+import "./kuwo_cover.leno" as cover
+import "./kuwo_artist.leno" as kart
+import "./net_workers.leno" as workers
+import "./downloads.leno" as dl
+import "./store.leno" as store
+import "./settings.leno" as cfgset
+import "./session.leno" as session
+use session.PlaySession
+import "./settings_win.leno" as cfgwin
+import "./probes.leno" as probe
+import "./library.leno" as lib
+import "./row_view.leno" as rv
+use rv.RowHooks
+import "./cards.leno" as cards
+use cards.(CardSize, CardHooks)
+import files
+import "./page_widgets.leno" as pw
+import "./pages/home.leno" as page_home
+use page_home.HomeCtx
+import "./pages/discover.leno" as page_disc
+use page_disc.(DiscoverCtx, PlaylistCtx)
+import "./pages/rank.leno" as page_rank
+use page_rank.RankCtx
+import "./pages/overlays.leno" as page_ov
+import "./lyric_view.leno" as lv
+use lv.LyricView
+import "./ui_kit.leno" as ui
+import "./lyric.leno" as lyr
+use lyr.Lrc
+import strings
+import dirs
+import times
+import threads
+import Sys
+import "Music" as audio
+use audio.(Sound, Spectrum)
+import "./ffapi_core.leno" as ffpg
+
+extend pl.Player {
+    // ==================== 下载队列：落盘 / 暂停 / 继续（★ 2026-10-30）====================
+    // 队列落盘（进队 / 暂停 / 完成 / 失败后都存一次 ⇒ 重启能恢复**历史** ✓）
+    func save_dl() {
+        // ★ 2026-10-30 加固：**队列还没从磁盘读回时，禁止写盘**
+        //   原来的写法是「谁调 refresh_dl_btn 就落一次盘」，而 refresh_dl_btn 内部就调它 ⇒
+        //   只要有人在 `dlJobs = dl.load_jobs(...)` 之前碰一下（未来改代码很容易踩），
+        //   就会拿**空数组**把磁盘上几十条任务整份覆盖掉（不可恢复 ✗）
+        //   现在用加载标志兜住：没 load 过 ⇒ 静默不写 ✓
+        if not dlLoaded { return }
+        dl.save_jobs(ui.cacheRoot(), dlJobs)
+    }
+
+    // 点标题栏 ✕ ⇒ 还有下载没完成就先问一句；进度已存在 `.part`，关掉不丢 ✓
+    func on_close_app() {
+        int n = dl.pending(dlJobs)
+        if n <= 0 {
+            save_dl()
+            win.requestClose()
+            return
+        }
+        SDL3.msgBox("还有下载没完成",
+            ["当前有 " + _str(n) + " 个任务在下 / 排队",
+             "直接关闭会停下（已下部分已保存，下次打开点「全部开始」可续传）"],
+            "仍然关闭", "继续下载", true,
+            func() {
+                save_dl()          // "下载中"落盘；下次 load_jobs 会把它降级成"已暂停" ✓
+                win.requestClose()
+            })
+    }
+
+    // ==================== 下载的系统通知（2026-10-30 改造）====================
+    //   用户要求：**全部下载完毕才弹一条**，不要下一首弹一条
+    //   （一次加 20 首会被通知刷屏，而且"下载完成 +1"这种单条信息价值很低 ✗）
+    //   判定"结束"：队列里已经**没有** 排队(0) / 下载中(5) / 已暂停(3)，只剩 已完成(1) 与 失败(2)
+    //   ⚠ 已暂停也算"没结束" —— 那是用户主动停的，报"全部完成"会骗人 ✗
+    func dl_all_settled(): bool {
+        for dlJobs to j {
+            if j.len() > 3 and (j[3] == "0" or j[3] == "5" or j[3] == "3") { return false }
+        }
+        return true
+    }
+
+    // 每完成 / 失败一首调一次；只有**队列彻底结束**时才真的发系统通知（并清零本次会话计数 ✓）
+    func notify_dl_settled() {
+        if not dl_all_settled() { return }
+        if dlDoneSession == 0 and dlFailSession == 0 { return }
+        string ttl = "下载完成"
+        string body = "全部 " + _str(dlDoneSession) + " 首已下载完毕"
+        if dlFailSession > 0 {
+            ttl = if dlDoneSession > 0 then "下载结束（有失败）" else "下载失败"
+            body = if dlDoneSession > 0
+                   then "成功 " + _str(dlDoneSession) + " 首，失败 " + _str(dlFailSession) + " 首"
+                   else _str(dlFailSession) + " 首下载失败"
+        }
+        Sys.notify(ttl, body)
+        dlDoneSession = 0
+        dlFailSession = 0
+    }
+
+    // ==================== 小易（ff）任务的「继续下载」（2026-10-30）====================
+    //   为什么不能像酷我那样把状态改回 "0" 了事：
+    //     队列里的 "0" 是给**酷我下载器**（`dl.save_shard`）看的；小易的 id 是网易云 id，
+    //     酷我拿它求直链只会拿到错误页 ⇒ 瞬间"完成"、文件还是个 .mp3 ✗（用户实测）
+    //   ⇒ 小易任务必须重新走自己的链路：`ffplay` 解析直链 → `fetch_url` 下载 ✓
+    //   一次只起一条：`urlTarget` 是单槽，并发会互相覆盖（见 fetch_url 的路径登记 ✓）
+    func restart_ff_job(int jobIdx) {
+        if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
+        // ⚠ 已经有一条小易在跑 ⇒ 不并发（两个线程写同一个文件必坏 ✗）
+        if dlFfId != "" { return }
+        Array[string] j = dlJobs[jobIdx]
+        if dl.src_of(j) != "ff" { return }
+        // 旧数据（加 `src` 字段之前入队的）没有音源标记 ⇒ 认不出来，只能提示重下
+        Song sg = new Song()
+        sg.sid = j[0]
+        sg.title = j[1]
+        sg.artist = j[2]
+        sg.src = "ff"
+        j[3] = "5"                       // 下载中：绝不留下 "0"（那会被酷我下载器抢走 ✗）
+        dlJobs[jobIdx] = j
+        dlFfId = sg.sid                  // ★ 记下"这条在跑"⇒ 暂停命令才发得出去 ✓
+        urlTarget = [sg]
+        dlPgShown = -5                   // 进度节流复位（否则第二次从 100 起算、不再刷新 ✓）
+        ffHighIsPlay = false             // 这次解析是为了下载（取最高规格）✓
+        save_dl()
+        Sys.notify("继续下载", sg.title)
+        threads.start(workers.ffplay, sg.sid, sg.title, sg.artist, "",
+                      pw.dur_secs(""), ff_download_levels(), ffHighCh)
+        if curNav == -2 { rebuild_content() } else { SDL3.markFrameRedraw() }
+    }
+
+    // 起一条"排队中"的小易任务（串行：结束一条再起下一条 ✓）
+    func resume_ff_jobs() {
+        for 0 : dlJobs.len() - 1 to i {
+            Array[string] j = dlJobs[i]
+            if j.len() < 4 { continue }
+            if dl.src_of(j) != "ff" { continue }
+            if j[3] != "0" { continue }
+            restart_ff_job(i)
+            return
+        }
+    }
+
+    // 全部暂停 / 全部开始（下载页副标题右侧那颗钮，文案随状态变 ✓）
+    func toggle_all_dl() {
+        if dl.has_active(dlJobs) {
+            // 正在下的那条先让 worker 停手（它会把手上已下的部分留在 .part ✓）
+            if dlBusy { dlCtl.send("pause") }
+            if dlFfId != "" { dlCtl.send("pause") }   // ★ 小易那条同样要停（无 dlBusy ✓）
+            int n = dl.pause_all(dlJobs)
+            toast("已全部暂停（" + _str(n) + " 个任务，下次打开可继续）")
+        } else {
+            int n = dl.resume_all(dlJobs)
+            toast("已全部开始（" + _str(n) + " 个任务）")
+            // ★ 小易任务不能交给酷我下载器 ⇒ 自己起线程（见 restart_ff_job ✓）
+            resume_ff_jobs()
+        }
+        save_dl()
+        rebuild_content()
+    }
+
+    // 下载列表「全部删除」（2026-10-30 用户要求）：清空任务 + **把正在下的那条也停掉**
+    //   为什么不能只清数组：worker 线程在自己的循环里按片下载（每片 1MB），
+    //   不通知它就会继续写盘。`dlCtl.send("pause")` 让它在**下一片开始前**收手
+    //   （它自己 close 客户端、回 "Z"，见 downloads.save_shard 里那段"① 暂停检查"✓）。
+    //   ⚠ 只删**任务记录**，不删已经下好的文件 —— 删文件归「本地音乐」页的「全部删除…」，
+    //     两件事混在一起会让人误删下好的歌 ✗
+    func download_all_delete() {
+        if dlJobs.len() == 0 {
+            toast("下载列表是空的")
+            SDL3.markFrameRedraw()
+            return
+        }
+        int total = dlJobs.len()
+        int done = 0
+        for dlJobs to jj {
+            if jj.len() > 3 and jj[3] == "1" { done = done + 1 }
+        }
+        bool active = dl.has_active(dlJobs)
+        Array[string] tips = []
+        tips.add("会清空下载列表（共 " + _str(total) + " 个任务，其中 " + _str(done) + " 个已完成）")
+        if active { tips.add("正在下载的那条会立刻停止，已下的部分作废") }
+        tips.add("已下载的文件不会被删除，仍留在「本地音乐」里")
+        SDL3.msgBox("全部删除", tips, "全部删除", "取消", true, func() { do_clear_dl() })
+    }
+
+    // 「全部删除」的执行体（与弹窗分开：自检脚本可以直接调它，不必去点对话框 ✓）
+    func do_clear_dl() {
+        // 顺序：先让 worker 停手，再清队列（反过来的话它回的 "Z" 会打到已失效的行号上）
+        //   状态在这里**重新判**（弹窗开着的时候任务可能已经跑完了 ✓）
+        if dl.has_active(dlJobs) and dlCtl != null { dlCtl.send("pause") }
+        dlJobs = []
+        dlBusy = false
+        dlCur = -1
+        save_dl()
+        refresh_dl_btn()
+        toast("已清空下载列表")
+        rebuild_content()
+    }
+
+    // 单条暂停 / 继续（下载页行尾那颗钮）
+}

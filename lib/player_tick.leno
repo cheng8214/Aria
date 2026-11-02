@@ -2,11 +2,12 @@
 
 import "./player.leno" as pl
 use pl.Player
-import "./player_core.leno" as ext_pl0
-import "./page_lyric.leno" as ext_pa1
-import "./page_search.leno" as ext_pa2
-import "./page_rank.leno" as ext_pa3
-import "./player_playback.leno" as ext_pl4
+import "./player_core.leno" as ext_a0
+import "./page_lyric.leno" as ext_a1
+import "./page_search.leno" as ext_a2
+import "./page_rank.leno" as ext_a3
+import "./player_playback.leno" as ext_a4
+import "./page_download.leno" as ext_a6
 use pl.LibraryData
 import "SDL3" as SDL3
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,

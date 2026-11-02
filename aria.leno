@@ -38,6 +38,7 @@ import "./lib/page_search.leno" as psearch
 import "./lib/page_rank.leno" as prank
 import "./lib/player_playback.leno" as pplay
 import "./lib/player_tick.leno" as ptick
+import "./lib/page_download.leno" as pdl
 
 main() {
     Player p = new Player()

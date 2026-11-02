@@ -2,11 +2,12 @@
 
 import "./player.leno" as pl
 use pl.Player
-import "./player_core.leno" as ext_pl0
-import "./page_lyric.leno" as ext_pa1
-import "./page_rank.leno" as ext_pa3
-import "./player_playback.leno" as ext_pl4
-import "./player_tick.leno" as ext_pl5
+import "./player_core.leno" as ext_a0
+import "./page_lyric.leno" as ext_a1
+import "./page_rank.leno" as ext_a3
+import "./player_playback.leno" as ext_a4
+import "./player_tick.leno" as ext_a5
+import "./page_download.leno" as ext_a6
 use pl.LibraryData
 import "SDL3" as SDL3
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
@@ -727,4 +728,312 @@ extend pl.Player {
         histPos = nv.len() - 1
     }
 
+    //   （原来在 UI 线程同步 `client.get()`：一次几秒，表现的就是"卡死" ✗）
+    func on_kuwo_search() {
+        // 任何入口发起搜索都先收起候选下拉（回车 / 点「搜索」/ 右键菜单「搜索这首歌」/
+        //   搜索建议点击…）—— 放在这个函数开头 = 一处覆盖所有路径 ✓
+        search.close()
+        string kw = strings.trim(search.get_text())
+        if kw == "" { return }
+        if searching { return }                 // 一次只跑一个，重复回车不排队 ✓
+        searching = true
+        lastKw = kw
+        searchTitle = "搜索结果"                 // 手动搜索 ⇒ 结果表标题（歌手页那条是歌手名 ✓）
+        // ★ 两个音源**各搜各的**，结果不混在一个列表里（原来那套"兜底混合"已删 ✓）
+        if g_source == "ff" {
+            // 高清音源：清空现有结果，逐条渐进追加
+            netSongs = []
+            netRows = []
+            netIds = []
+            hasTable = false
+            ffGot = 0
+            // ★ 先排空上一轮的回信：否则上次搜索的残余行会混进新列表
+            //   ⇒ 歌名是这次、歌手/歌词是上次（看着像"接口错乱" ✗）
+            if ffCh != null {
+                var junk = ffCh.try_receive()
+                while junk != null { junk = ffCh.try_receive() }
+            }
+            netMsg = "小易搜索「" + kw + "」· 正在搜索…"
+            rebuild_content()
+            SDL3.markFrameRedraw()
+            // 搜**网易云**（一次请求回整页，秒出 ✓）；直链留到点播/下载时再解析
+            // ffapi 搜索 + 逐条解析，默认 10 首
+            //   ★ 列表里问的是**最高档**（jymaster → lossless）：
+            //     用户想看到"这首歌最好能到多大"，而不是试听档 ✗
+            //     试听时再按设置重新解析一次（见 play_url_song）✓
+            threads.start(workers.ffsearch, kw, 10,
+                          [ffpg.LEVEL_JYMASTER, ffpg.LEVEL_LOSSLESS],
+                          ui.coverCacheDir(), ffCh)
+            return
+        }
+        netMsg = "正在搜索「" + kw + "」…"
+        rebuild_content()                       // 立刻出现「正在搜索…」（无旧结果时 ✓）
+        SDL3.markFrameRedraw()
+        threads.start(workers.search, kw, 40, searchCh)
+    }
+
+    // 试听音质 → ffapi 的档位顺序（跟着设置里的音质走 ✓）
+    //   ⚠ 末尾都补一档"能出声就行"的兜底：某些歌的 exhigh/standard 没版权，
+    //     但无损/母带反而有 ⇒ 不兜底就直接"该曲目没有可用的音质版本" ✗
+    func ff_levels(): Array[string] {
+        if pl.g_audioQ == "lossless" {
+            return [ffpg.LEVEL_LOSSLESS, ffpg.LEVEL_HIRES, ffpg.LEVEL_JYMASTER]
+        }
+        if pl.g_audioQ == "high" {
+            return [ffpg.LEVEL_EXHIGH, ffpg.LEVEL_LOSSLESS, ffpg.LEVEL_JYMASTER]
+        }
+        return [ffpg.LEVEL_STANDARD, ffpg.LEVEL_EXHIGH, ffpg.LEVEL_LOSSLESS]
+    }
+
+    // 下载固定取**最高规格**（jymaster → hires → lossless）—— 与"试听档"是两回事：
+    //   `ff_levels()` 跟设置里的音质走（默认 high ⇒ 先试 exhigh = **320k mp3**），
+    //   拿它下载等于用试听质量存档 ✗
+    //   ★ 2026-10-30：抽成一个函数，`queue_song` 与「继续下载」共用同一份 ——
+    //     之前 `restart_ff_job` 里手写成了 `ff_levels()`，结果"暂停后继续"下的是 mp3、
+    //     而且比无损快得多（用户实测："下载 mp3，很奇怪更快" ✓ 就是这个）
+    func ff_download_levels(): Array[string] {
+        return [ffpg.LEVEL_JYMASTER, ffpg.LEVEL_HIRES, ffpg.LEVEL_LOSSLESS]
+    }
+
+    // 收工作线程的结果（tick 里调；非阻塞 ✓）
+    // 高音质音源：收到**一条**就追加一行
+    //   ⚠ 这个列表整个都是它自己的 ⇒ **不去重、不跟酷我比体积**（原来那套"兜底混合"已删 ✓）
+    //   重建放到 tick 末尾统一做（`ffDirty`），否则 24 条会触发 24 次整页重建 ✗
+    func apply_ff_row(Array[string] r) {
+        // 行格式：[歌名, 歌手, 专辑, 秒, ext, 体积文本, id, 档位, 直链, 歌词, 本地封面]
+        if r.len() < 9 { return }
+        // 体积串 → 字节
+        //   ⚠ 不能只按 MB 算：小于 1MB 的是 **"593KB"**，`_float("593KB")` 会直接抛错 ✗
+        int fsz = 0
+        try {
+            string st2 = r[5].replace(" ", "")
+            if strings.has(st2, "GB") {
+                fsz = _int(_float(st2.replace("GB", "")) * 1073741824.0)
+            } else if strings.has(st2, "MB") {
+                fsz = _int(_float(st2.replace("MB", "")) * 1048576.0)
+            } else if strings.has(st2, "KB") {
+                fsz = _int(_float(st2.replace("KB", "")) * 1024.0)
+            }
+        } catch e {
+            fsz = 0
+        }
+        Song sg = new Song()
+        sg.title = r[0]
+        sg.artist = r[1]
+        sg.dur = kuwo.formatduration(_int(r[3]))
+        sg.ext = r[4]                       // flac / mp3（音质标签靠它 ✓）
+        sg.sizeBytes = fsz
+        sg.sid = r[6]
+        sg.url = r[8]                       // ★ 直链：试听直接下它 ✓
+        sg.src = "ff"                       // ★ 标记来源（url 不持久化，靠它分流 ✓）
+        // 封面（worker 已下到本地缓存）
+        if r.len() > 10 and r[10] != "" { sg.cover = r[10] }
+        // 歌词：ffapi 的 music 响应**自带** lrc ⇒ 落一份到缓存，
+        //   播放时 `request_lyric()` 按同一路径规则读它 ✓
+        if r.len() > 9 and r[9] != "" {
+            try {
+                dirs.mkdir_p(ui.coverCacheDir())     // 目录不在时 write 会抛错（先建 ✓）
+                string lp = dirs.join(ui.coverCacheDir(), "ff_" + sg.sid + ".lrc")
+                files.write(lp, r[9])
+            } catch e {
+                print("[lyric] 写本地歌词失败：" + _str(e))
+            }
+        }
+        netSongs.add(sg)
+        netRows.add(["", "", "", sg.dur, r[5]])
+        ffGot = ffGot + 1
+        ffDirty = true
+        // 副标题当进度条用：能看到它一条条往上走（不然"等一会儿才出现"分不清
+        //   是在加载还是卡住了 ✓）
+        netMsg = "小易「" + lastKw + "」· 正在解析… 已找到 "
+               + _str(ffGot) + " 首（最多 10 首）"
+    }
+
+    func apply_search_result(Array[Array[string]] msg) {
+        searching = false
+        // 这次回信是不是"歌曲页补相关歌曲"发起的（先在开头取走并复位，任何分支都不会残留 ✓）
+        bool wasRelated = relatedSearch
+        relatedSearch = false
+        if msg.len() == 0 { netMsg = "搜索失败（工作线程没有回信）"; SDL3.markFrameRedraw(); return }
+        string kind = if msg[0].len() > 0 then msg[0][0] else "ERR"
+        string err = if msg[0].len() > 1 then msg[0][1] else ""
+        Array[Song] got = []
+        Array[string] ids = []
+        Array[Array[string]] trows = []
+        for 1 : msg.len() - 1 to k {
+            Array[string] r = msg[k]
+            if r.len() < 7 { continue }
+            Song sg = new Song()
+            sg.title = r[0]
+            sg.artist = r[1]
+            // ★ 2026-10-26 修：`sg.sid` 原来**没赋值**（只进了 netIds 数组）⇒ 搜索结果里的歌
+            //   sid 全是 ""，相关歌曲按 sid 去重时会当成同一首、只剩 1 条（看着像"只有 14 首"✗）
+            sg.sid = r[6]
+            sg.dur = kuwo.formatduration(_int(r[3]))
+            // 内置封面（酷我搜索不带图）—— ⚠ 必须带 .png，`ui.img()` 只拼目录不补扩展名 ✗
+            int n = 1 + (got.len() % 16)
+            if n < 10 { sg.cover = "cover0" + _str(n) + ".png" } else { sg.cover = "cover" + _str(n) + ".png" }
+            // 封面缓存里已经有这张 ⇒ 直接挂真图（搜索页/歌曲页都不必再等线程 ✓）
+            if r[6] != "" {
+                string cf = dirs.join(ui.coverCacheDir(), r[6] + ".jpg")
+                if files.exists(cf) { sg.cover = cf }
+            }
+            sg.tag = if r[4].to_lower() == "flac" then "无损" else ""
+            // 音质标签的数据源：`ext` 优先（flac/ape/wav 直接判无损）；
+            //   体积用来兜底算码率（接口只给 "52.83 MB" 这种文本 ⇒ 自己换字节 ✓）
+            sg.ext = r[4].to_lower()
+            // 体积串 → 字节（**三种后缀都要认**：小文件是 "365.84 KB"、大的是 "52.83 MB"）
+            //   ⚠ 原来只按 " MB" 换 ⇒ 遇到 KB 那条 `_float("365.84 KB")` 直接抛错、整页崩 ✗
+            if r[5] != "" {
+                try {
+                    string s5 = r[5].replace(" ", "")
+                    if strings.has(s5, "GB") {
+                        sg.sizeBytes = _int(_float(s5.replace("GB", "")) * 1073741824.0)
+                    } else if strings.has(s5, "MB") {
+                        sg.sizeBytes = _int(_float(s5.replace("MB", "")) * 1048576.0)
+                    } else if strings.has(s5, "KB") {
+                        sg.sizeBytes = _int(_float(s5.replace("KB", "")) * 1024.0)
+                    }
+                } catch e {
+                    sg.sizeBytes = 0
+                }
+            }
+            got.add(sg)
+            ids.add(r[6])
+            // 第 0 列 = 序号（控件切换）／第 1 列 = 行控件（封面+歌名/歌手+♥/⬇）⇒ 都留空串占位 ✓
+            trows.add(["", "", r[2], kuwo.formatduration(_int(r[3])),
+                       (if r[5] == "" then "-" else r[5])])
+        }
+        if kind == "OK" and got.len() > 0 {
+            netSongs = got
+            netRows = trows
+            netIds = ids
+            // ★ 歌曲页的"补相关歌曲"搜索：只更新数据，**保持当前页**（不改标题/不高亮搜索入口）
+            if wasRelated {
+                rebuild_content()
+                SDL3.markFrameRedraw()
+                return
+            }
+            // （旧的两音源混合兜底已彻底删除：现在音源由搜索框旁的按钮决定，
+            //   各搜各的、结果不混 —— 见 on_kuwo_search 的 g_source 分支 ✓）
+            netMsg = "小酷「" + lastKw + "」· " + _str(got.len()) + " 首（双击行播放）"
+            // 留快照：切页后点左侧「搜索结果」能回到这张表 ✓
+            //   （歌手页走的是 kart.page，不经过这里 ⇒ 不会污染这份快照 ✓）
+            lastSongs = got
+            lastRows = trows
+            lastIds = ids
+            lastKwSaved = lastKw
+            hasLastSearch = true
+            searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
+            searchBtn.set_text_color(pl.C_ACCENT)
+            query = ""
+            curNav = 0
+            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == 0) }
+            for 0 : plBtns.len() - 1 to i {
+                plBtns[i].set_text_color(pl.C_TXT_MID)
+                plBtns[i].set_bg_color(pl.C_TRANS)
+            }
+            rebuild_content()                    // 内容区按 netSongs 重建 ⇒ 变成结果表 ✓
+        } else if kind == "ERR" and err != "" {
+            netMsg = "小酷搜索失败（" + err + "），下面仍是演示数据"
+            rebuild_content()
+        } else {
+            netMsg = "小酷里没有「" + lastKw + "」的结果，下面仍是演示数据"
+            rebuild_content()
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 歌手页（酷我专用接口，★ 2026-11-01）====================
+    //   协议见 lib/kuwo_artist.leno 的 page()：首行 META(总数, artistid, 名字, 第几页)，之后每首一行
+    //   首屏 100 首；滚到接近底部由 on_tick 调 load_more_artist() 续页 ✓
+    func apply_artist_page(Array[Array[string]] msg) {
+        if msg.len() == 0 { return }
+        Array[string] meta = msg[0]
+        if meta.len() < 4 or meta[0] != "META" { return }
+        // 过期回信（连着点两个歌手 / 换了歌手的回信才到）⇒ 丢掉 ✗
+        if meta[3] != "" and meta[3] != artistArg {
+            print("[artist] 丢弃过期回信：" + meta[3] + "（当前 " + artistArg + "）")
+            return
+        }
+        if curNav != -3 {
+            // 已经离开歌手页 ⇒ 别让"正在加载"标记把后续搜索全挡住（见 set_nav 的注释 ✓）
+            searching = false
+            artistMore = false
+            return
+        }
+        int pn = if meta.len() > 4 then _int(meta[4]) else 1
+        bool append = pn > 1
+        artistMore = false
+        artistTotal = _int(meta[1])
+        if meta[2] != "" { artistId = meta[2] }
+        searching = false
+        if not append {
+            netSongs = []
+            netRows = []
+            netIds = []
+        }
+        int before = netSongs.len()
+        for 1 : msg.len() - 1 to k {
+            Array[string] r = msg[k]
+            if r.len() < 5 or r[0] == "" { continue }
+            Song sg = new Song()
+            sg.sid = r[0]
+            sg.title = r[1]
+            sg.artist = r[2]
+            if r.len() > 6 and r[6] != "" {
+                sg.ext = r[6]
+                if r[6] == "flac" { sg.tag = "无损" }
+            }
+            sg.dur = ui.fmtTime(_float(_int(r[4])))
+
+            netSongs.add(sg)
+            netIds.add(r[0])
+            // 列：歌曲（行控件）/ 专辑 / 时长 —— 歌手页**没有「大小」列**（接口不给体积 ✓）
+            netRows.add(["", "", r[3], sg.dur])
+        }
+        int added = netSongs.len() - before
+        if not append {
+            netMsg = if netSongs.len() == 0
+                     then "没有查到「" + artistArg + "」的歌"
+                     else "歌手：" + artistArg + " · 共 " + _str(artistTotal) + " 首（双击行播放）"
+            rebuild_content()
+        } else {
+            // 续页：**不重建**（整页重建会把滚动位置打回顶部 ✗）⇒ 只往现有表里追加行
+            append_artist_rows(added)
+            netMsg = "歌手：" + artistArg + " · 已加载 " + _str(netSongs.len()) + " / " +
+                     _str(artistTotal) + " 首（双击行播放）"
+            print("[artist] 续页 " + _str(pn) + "：追加 " + _str(added) + " 首，共 " +
+                  _str(netSongs.len()) + " / " + _str(artistTotal))
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    // 把最近新增的 `added` 首建成行控件 + 追加进表格（索引 = tblRowV.len() 起）
+    func append_artist_rows(int added) {
+        if not hasTable or added <= 0 { return }
+        int rowH = 58
+        for 0 : added - 1 to k {
+            int ri = tblRowV.len()
+            if ri >= netSongs.len() { break }
+            tblRowV.add(rv.song_row(netSongs[ri], _float(rowH), tblHooks))
+            // ⚠ 序号列的回调要绑**这一行**的下标 ⇒ 每轮建一个局部 int（闭包捕获按次 ✓）
+            Array[Widget] nc = pw.number_cell(ri, rowH, func() { play_net_row(ri) })
+            tblNumL.add(nc[0] as HBox)
+            tblNumI.add(nc[1] as Canvas)
+            tbSearch.add_row(netRows[ri], "")
+        }
+    }
+
+    // 续一页（滚到底自动调；也供"重试"用）
+    func load_more_artist() {
+        if artistMore or artistId == "" { return }
+        if artistTotal > 0 and netSongs.len() >= artistTotal { return }
+        artistMore = true
+        artistPageNo = artistPageNo + 1
+        print("[artist] 请求第 " + _str(artistPageNo) + " 页（已有 " + _str(netSongs.len()) + " 首）")
+        threads.start(kart.page, artistArg, artistId, artistPageNo, pl.ARTIST_PAGE_N, apageCh)
+    }
+
+    // 表格里点一行 ⇒ 播放那首
 }
