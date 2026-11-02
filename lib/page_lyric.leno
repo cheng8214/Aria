@@ -476,7 +476,7 @@ extend pl.Player {
             head.add(big, {grow: 0, shrink: 0, basis: 180, align: 1})
 
             VBox info = SDL3.createVBox({x: 0, y: 0, w: 400, h: 180, pad_x: 0, pad_y: 6, spacing: 6})
-            var st = SDL3.createLabel({text: sg.title, font_size: 22, text_color: pl.C_TXT})
+            Label st = SDL3.createLabel({text: sg.title, font_size: 22, text_color: pl.C_TXT})
             st.set_font_style(SDL3.STYLE_BOLD)
             info.add(st, {grow: 0, shrink: 0, basis: 34, align: 3})
             // 歌手：点它 = 搜这个歌手（表格在下面出结果，等于"更多该歌手的歌"✓）
