@@ -41,6 +41,7 @@ import "./lib/player_tick.leno" as ptick
 import "./lib/page_download.leno" as pdl
 
 main() {
+    _console(false)
     Player p = new Player()
     p.run()
 }
