@@ -32,6 +32,7 @@
 
 import "./lib/player.leno" as pl
 use pl.Player
+import "./lib/player_impl.leno" as pi   // Player 的方法（extend）
 
 main() {
     Player p = new Player()
