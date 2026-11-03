@@ -1,0 +1,38 @@
+// test_edit_wheel.leno — 多行 Edit 滚轮边界自检（wordWrap + 滚到底 / 滚回顶）
+//   d:\CLeno\Leno\build\leno.exe tools\test_edit_wheel.leno
+// 断言：滚轮狂滚之后 scrollY 必须**等于** maxScrollY；向上滚回来必须**等于** 0
+//
+// ⚠ 注入是**异步**的（SDL_PushEvent），必须下一拍再读，并且用 addTimerOnce
+//   （addTimer 是周期定时器，回调会反复进、读数全乱 ✗）
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Edit)
+
+main() {
+    var win = SDL3.createWindow({title: "edit wheel test", w: 700, h: 400})
+    if not win.ok { print("[t] 窗口失败"); return }
+
+    string t = ""
+    for 1 : 40 to i { t = t + "第 " + _str(i) + " 行内容，用来验证自动换行下的滚动范围\n" }
+    Edit e = win.addEdit({text: t, x: 20, y: 20, w: 640, h: 200, multiline: true, wordWrap: true})
+
+    // ① 300ms：向下狂滚 30 次
+    win.addTimerOnce(300, func() {
+        for 1 : 30 to k { SDL3.testWheelAt(win.getID(), 200.0, 100.0, -3.0) }
+    })
+    // ② 700ms：读（此时上一批已处理完）→ 再向上狂滚 40 次
+    win.addTimerOnce(700, func() {
+        float sy = e.get_scroll_y()
+        float mx = e.get_max_scroll_y()
+        print("[t] 向下后 scrollY=" + _str(_int(sy)) + " max=" + _str(_int(mx))
+              + " atBottom=" + _str(sy >= mx - 0.5))
+        for 1 : 40 to k { SDL3.testWheelAt(win.getID(), 200.0, 100.0, 3.0) }
+    })
+    // ③ 1100ms：读（应当回到 0）
+    win.addTimerOnce(1100, func() {
+        float sy = e.get_scroll_y()
+        print("[t] 向上后 scrollY=" + _str(_int(sy)) + " atTop=" + _str(sy <= 0.5))
+    })
+
+    win.run(func(Event ev): bool { return not (ev.isQuit() or ev.isWindowClose()) },
+        func(Renderer r) { r.clearColor(#20202EFF) })
+}

@@ -35,6 +35,15 @@ const Color OK_BG = #E8F7ECFF
 const Color OK_TX = #2E7D32FF
 const Color BUSY_BG = #F3E6ECFF
 
+// 取首行：卡片里只有一行位置放签名，而签名是多行文本 ⇒ 必须截断，
+//   否则多行 Label 会把卡片撑高、盖住下面的 "ID · 不可修改"（用户截图实测 ✗）
+func first_line(string s): string {
+    if s == null or s == "" { return "" }
+    var parts = strings.split(s, "\n")
+    if parts.len() > 0 { return parts[0] }
+    return s
+}
+
 func trim_text(string s): string {
     if s == null { return "" }
     return strings.trim(s)
@@ -65,8 +74,9 @@ export func show(func():void onChanged = null) {
     string curAvatar = if logged then acc.avatar_path(cur.base, cur.uid, cur.aver, cacheDir) else ""
 
     int dw = 420
-    // 已登录：卡片 + 表单行；签名改多行（64px）后再加高 ✓
-    int dh = if logged then 396 else 424
+    // 已登录：卡片 + 「标签/输入框」纵向排列（不要 HBox，见表单段注释）；
+    //   28 状态 + 110 卡片 + (16+34) 昵称 + (16+120) 签名 + 36 动作 + 32 底部 + 间距 ≈ 462
+    int dh = if logged then 470 else 424
     int tbH = SDL3.DIALOG_TB_H
     var dlg = SDL3.createDialogWindow({title: if logged then "个人资料" else "登录", w: dw, h: tbH + dh})
     TitleBar tb = SDL3.dialogTitleBar(dlg, if logged then "个人资料" else "登录 Aria")
@@ -128,7 +138,7 @@ export func show(func():void onChanged = null) {
         info.add(nmLbl, {grow: 0, shrink: 0, basis: 26, align: 0})
         Label atLbl = SDL3.createLabel({text: "@" + cur.username, font_size: 11, text_color: TXT_MID})
         info.add(atLbl, {grow: 0, shrink: 0, basis: 16, align: 0})
-        Label bioLbl = SDL3.createLabel({text: if cur.bio != "" then cur.bio else "还没有签名",
+        Label bioLbl = SDL3.createLabel({text: if cur.bio != "" then first_line(cur.bio) else "还没有签名",
                                          font_size: 11, text_color: TXT_MID})
         info.add(bioLbl, {grow: 0, shrink: 0, basis: 16, align: 0})
         // ID 只读：并进同一列做最后一行小字（"服务端分配、不可修改"写在这里说明白 ✓）
@@ -141,25 +151,25 @@ export func show(func():void onChanged = null) {
 
         root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
 
-        // ---- ② 表单行：「标签在左、输入框在右」----
-        //   原来只有 placeholder 当标签 ⇒ 一填上内容就不知道这栏是什么（用户反馈 ✓）
-        HBox nRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 34, pad_x: 0, pad_y: 0, spacing: 8})
-        nRow.add(SDL3.createLabel({text: "昵称", font_size: 12, text_color: TXT_MID}),
-                 {grow: 0, shrink: 0, basis: 62, align: 1})
-        Edit nickEdit = SDL3.createEdit({text: cur.nickname, w: _float(cardW - 70), h: 34, font_size: 12,
-                                         pad_x: 12.0, radius: 8, placeholder: "最多 24 字节"})
-        nRow.add(nickEdit, {grow: 1, shrink: 1, align: 1})
-        root.add(nRow, {grow: 0, shrink: 0, basis: 34, align: 3})
+        // ---- ② 表单：标签一行 + 输入框一行（**不要塞进 HBox**，见下面签名的注释）----
+        root.add(SDL3.createLabel({text: "昵称", font_size: 11, text_color: TXT_MID}),
+                 {grow: 0, shrink: 0, basis: 16, align: 0})
+        Edit nickEdit = SDL3.createEdit({text: cur.nickname, w: _float(cardW), h: 34,
+                                         placeholder: "最多 24 字节"})
+        root.add(nickEdit, {grow: 0, shrink: 0, basis: 34, align: 3})
 
         // 签名改**多行**（用户要求）：一句话常常写不完，单行只能左右滚动，看不到全貌 ✗
-        HBox bRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 64, pad_x: 0, pad_y: 0, spacing: 8})
-        bRow.add(SDL3.createLabel({text: "签名", font_size: 12, text_color: TXT_MID}),
-                 {grow: 0, shrink: 0, basis: 62, align: 1})
-        Edit bioEdit = SDL3.createEdit({text: cur.bio, w: _float(cardW - 70), h: 64, font_size: 12,
-                                        pad_x: 12.0, radius: 8, multiline: true,
-                                        placeholder: "一句话介绍自己（≤120 字节，可换行）"})
-        bRow.add(bioEdit, {grow: 1, shrink: 1, align: 1})
-        root.add(bRow, {grow: 0, shrink: 0, basis: 64, align: 3})
+        // ★★ 2026-11-03 关键修复（用户实测：资料页的编辑框"显示不对、滚轮滚不动、滚动条拖不了"）：
+        //   根因是 **Edit 被塞进了 HBox** —— HBox 的交叉轴（高度）取子控件的**自然高** `_natH`，
+        //   而 Edit 没有自然高 ⇒ 被排成 0 高：肉眼看不到框、鼠标点不到、滚轮自然也不响应 ✗
+        //   （前几轮我一直在改 sdl_edit 的滚动算法，方向没错，但压根没解决这个布局问题）
+        //   ⇒ 改成**纵向布局**：标签一行、Edit 一行且直接挂在 VBox(root) 上（与登录页输入框同款 ✓，
+        //     那条路径是验证过能用的）
+        root.add(SDL3.createLabel({text: "签名", font_size: 11, text_color: TXT_MID}),
+                 {grow: 0, shrink: 0, basis: 16, align: 0})
+        Edit bioEdit = SDL3.createEdit({text: cur.bio, w: _float(cardW), h: 120,
+                                        multiline: true})
+        root.add(bioEdit, {grow: 0, shrink: 0, basis: 120, align: 3})
 
         // ---- ③ 动作行：只留主操作（"更换头像"已经挪到头像本身 ✓）----
         HBox actions = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 36, pad_x: 0, pad_y: 0, spacing: 10})
@@ -199,7 +209,7 @@ export func show(func():void onChanged = null) {
                 meBox[0] = a
                 acc.remember(a, true)               // 改资料 ⇒ 一定是"已记住"状态（token 在手上 ✓）
                 nmLbl.set_text(a.nickname)
-                bioLbl.set_text(if a.bio != "" then a.bio else "还没有签名")
+                bioLbl.set_text(if a.bio != "" then first_line(a.bio) else "还没有签名")
                 statusBar.set_bg_color(OK_BG)
                 statusLbl.set_text_color(OK_TX)
                 statusLbl.set_text("资料已保存")
@@ -215,7 +225,17 @@ export func show(func():void onChanged = null) {
             fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
                 if paths == null or paths.len() == 0 { return }
                 // 选完文件先进**裁剪窗**（拖 / 滚轮缩放 / 圆框所见即所得），裁好才上传 ✓
-                avcrop.pick(paths[0], func(string cropped) {
+                avcrop.pick(paths[0], func(string cropped, string err) {
+                    if err != "" {
+                        // 乱选（txt / 视频 / 损坏图）⇒ 原生弹框提示，比一行小字显眼得多 ✓
+                        //   flags 0x10 = SDL_MESSAGEBOX_ERROR（Windows 上是带感叹号的错误框 ✓）
+                        SDL3.showMessageBox("头像选择失败", err, 0x10)
+                        statusBar.set_bg_color(ERR_BG)
+                        statusLbl.set_text_color(ERR_TX)
+                        statusLbl.set_text("头像选择失败：请选择 PNG / JPG 图片")
+                        SDL3.markFrameRedraw()
+                        return
+                    }
                     if cropped == "" {
                         statusBar.set_bg_color(TRANS)
                         statusLbl.set_text_color(TXT_MID)
@@ -253,7 +273,14 @@ export func show(func():void onChanged = null) {
                     }
                     SDL3.markFrameRedraw()
                 })                                // avcrop.pick 回调闭合
-            }, {default_location: ""})            // 文件选择回调闭合
+            }, {default_location: "",
+                // ★ 2026-11-03：加扩展名过滤 —— 不设的话用户能选 .txt 进来，
+                //   一路走到"解码失败"才报错（体验差）⇒ 先挡在对话框这一层 ✓
+                //   pattern 规则见 sdl_filedialog：分号分隔扩展名，不带 `*.`；"*" = 全部文件
+                filters: [
+                    {name: "图片（PNG / JPG / WEBP / BMP）", pattern: "png;jpg;jpeg;webp;bmp"},
+                    {name: "全部文件", pattern: "*"}
+                ]})
         })
         outBtn.on_click(func() {
             acc.logout(meBox[0])

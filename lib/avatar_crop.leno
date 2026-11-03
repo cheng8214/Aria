@@ -29,12 +29,12 @@ Array[Ptr[u8]] _texBox = []
 Array[float] _twBox = [0.0]
 Array[float] _thBox = [0.0]
 
-// onDone：裁好后回调临时 JPG 路径；取消 / 失败回调 ""（异步回调，不是返回值 ✓
-//   为什么异步：`runModal` 在主循环已跑时立即返回 ⇒ 拿不到"用户的最终选择"）
-export func pick(string src, func(string):void onDone) {
+// onDone(path, err)：裁好 ⇒ path=临时 JPG、err=""；用户取消 ⇒ ("", "")；
+//   选的文件不是图片 ⇒ ("", "人话原因") —— 调用方据此弹提示（★ 2026-11-03 用户要求）
+//   ⚠ 回调是**异步**的：`runModal` 在主循环已跑时立即返回 ⇒ 拿不到"用户的最终选择"
+export func pick(string src, func(string, string):void onDone) {
     if src == "" or not files.exists(src) {
-        print("[crop] 源图不存在：" + src)
-        onDone("")
+        onDone("", "找不到这个文件（可能已经被移动或删除）")
         return
     }
     int dw = 460
@@ -52,13 +52,17 @@ export func pick(string src, func(string):void onDone) {
     Array[bool] closing = [false]
     Array[bool] capture = [false]    // 下一帧读像素
     Array[bool] done = [false]       // 是否已经回调过（防重复）
+    Array[string] resultBox = [""]   // 裁剪产物路径
+    Array[string] errBox = [""]      // 失败原因（非空 ⇒ 调用方弹提示）
 
     Canvas cv = SDL3.createCanvas({w: BOX, h: BOX, bg_color: #201A24FF, border: false})
     root.add(cv, {grow: 0, shrink: 0, basis: BOX, align: 3})
 
+    Array[bool] tried = [false]      // 只尝试解码一次（失败就别每帧重试 ✓）
     cv.on_draw(func(Renderer r, float x, float y, float w, float h) {
         // 首次绘制时加载纹理（拿得到 renderer 的唯一时机）
-        if _texBox.len() == 0 {
+        if _texBox.len() == 0 and not tried[0] {
+            tried[0] = true
             var t = SDL3.loadImageTexture(r.handle, src)
             if t != null {
                 var[float, float](tw, th) = r.getTextureSize(t)
@@ -73,7 +77,11 @@ export func pick(string src, func(string):void onDone) {
                     SDL3.destroyTexture(t)
                 }
             } else {
+                // 选了 txt / 视频 / 加密图 ⇒ 解码失败：别让用户对着空画框发呆，直接关窗 + 回错误 ✓
                 print("[crop] 解码失败：" + SDL3.getError())
+                errBox[0] = "这个文件不是图片（或已损坏），请选择 PNG / JPG / WEBP / BMP" +
+                            "\n\n路径：" + src
+                closing[0] = true
             }
         }
         // ⚠ 别写 `var tex = if ... then ptr else null`（两个分支类型不同 ⇒ 推断成 any，报警告 ✓）
@@ -107,10 +115,7 @@ export func pick(string src, func(string):void onDone) {
             } else {
                 print("[crop] 读像素失败：" + SDL3.getError())
             }
-            if not done[0] {
-                done[0] = true
-                onDone(out)
-            }
+            resultBox[0] = out
             closing[0] = true
         }
     })
@@ -139,7 +144,6 @@ export func pick(string src, func(string):void onDone) {
     root.add(row, {grow: 0, shrink: 0, basis: 34, align: 3})
 
     cancelBtn.on_click(func() {
-        if not done[0] { done[0] = true; onDone("") }
         closing[0] = true
         dlg.requestClose()
     })
@@ -148,7 +152,6 @@ export func pick(string src, func(string):void onDone) {
         SDL3.markFrameRedraw()
     })
     tb.on_close(func() {
-        if not done[0] { done[0] = true; onDone("") }
         closing[0] = true
         dlg.requestClose()
     })
@@ -157,12 +160,10 @@ export func pick(string src, func(string):void onDone) {
         func(Event ev): bool {
             if ev.isQuit() { return false }
             if ev.isWindowClose() {
-                if not done[0] { done[0] = true; onDone("") }
                 closing[0] = true
                 return false
             }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
-                if not done[0] { done[0] = true; onDone("") }
                 closing[0] = true
                 return false
             }
@@ -177,6 +178,12 @@ export func pick(string src, func(string):void onDone) {
         _texBox = []
         _twBox[0] = 0.0
         _thBox[0] = 0.0
+    }
+    // 统一出口：成功 (path, "") / 取消 ("", "") / 失败 ("", 原因)
+    //   ⚠ 只在这里回调一次（各条退出路径只设 closing，各自 onDone 会重复触发 ✗）
+    if not done[0] {
+        done[0] = true
+        onDone(resultBox[0], errBox[0])
     }
     SDL3.markFrameRedraw()
 }
