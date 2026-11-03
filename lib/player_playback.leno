@@ -426,7 +426,12 @@ extend pl.Player {
         // 歌词按钮 = 进歌词页（跟点头像同一个入口 ✓）
         lyBtn.on_click(func() { open_lyrics(true) })
         left.add(lyBtn, {grow: 0, shrink: 0, basis: 24, align: 1})
-        bar.add(left, {grow: 0, shrink: 0, basis: 330, align: 1})
+        // ★ 2026-11-04：播放条也加「添加到歌单」（用户要求）——
+        //   放在 ☰ 右边第 4 颗；left 宽 330 → 366 容纳（info 文字区仍 200，其余按 12 间距加一颗 24）
+        Button plBtn = img_btn("add_playlist.png", "添加到歌单", 24, 24.0)
+        plBtn.on_click(func() { add_to_playlist(nowSong) })
+        left.add(plBtn, {grow: 0, shrink: 0, basis: 24, align: 1})
+        bar.add(left, {grow: 0, shrink: 0, basis: 366, align: 1})
 
         // ---- 中：只有三个按钮（上一首 / 播放暂停 / 下一首）----
         HBox ctrl = SDL3.createHBox({x: 0, y: 0, w: 260, h: 54, pad_x: 0, pad_y: 0,

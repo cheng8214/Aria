@@ -360,6 +360,8 @@ extend pl.Player {
         hooks.onQueue = func(Song sg) { queue_song(sg) }
         // 「+」= 加入播放列表（不打断当前播放 ✓）
         hooks.onAddList = func(Song sg) { add_to_queue(sg) }
+        // ★ 2026-11-04：「添加到歌单」——卡片上那颗新图标（add_playlist.png）
+        hooks.onAddPl = func(Song sg) { add_to_playlist(sg) }
         // 网格页卡片删除钮：我喜欢 = 取消收藏 / 最近播放 = 只去掉播放记录
         //   （两页共用一根回调，靠 `gridDelKind` 分流 —— 页面上只有一份网格，不会串 ✓）
         hooks.onDelete = func(Song sg) {
