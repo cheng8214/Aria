@@ -22,6 +22,9 @@ use pl.Player
 import "./player_core.leno" as pcore
 import "./account.leno" as acc
 import "./playlists.leno" as plist
+import "./row_view.leno" as rv
+use rv.RowHooks
+import "./page_widgets.leno" as pw
 import "./page_lyric.leno" as plyr
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
@@ -379,72 +382,236 @@ extend pl.Player {
         }
     }
 
-    // ==================== 本地歌单页（★ P0）====================
-    //   pi = 歌单在 myLists 里的下标；点任意一行 = 从这首开始整张进队列 ✓
-    func build_playlist_page(int pi) {
-        plist.Playlist p = myLists[pi]
+    // ==================== 我的歌单（网格页，curNav = -10）====================
+    //   卡片观感照发现页「精选」：封面方图 + 歌单名 + N 首
+    //   为什么不直接用 discover.pl_card：那个左上角徽标是**播放量**，本地歌单没有播放量，
+    //   传 0 会显示成「0」反而怪 ⇒ 这里自己拼一个更简单的卡片 ✓
+    func my_pl_card(plist.Playlist p, int cw, int idx) {
+        VBox card = SDL3.createVBox({x: 0, y: 0, w: _float(cw), h: _float(cw + 46), spacing: 6})
+        string cp = p.cover
+        if cp == "" and p.songs.len() > 0 { cp = ui.coverPath(p.songs[0].cover) }
+        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+                                        image_size: _float(cw), w: _float(cw), h: _float(cw), radius: 12,
+                                        bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
+                                        padding: 0.0, border: false, shadow: false, tip: p.name})
+        cov.on_click(func() { set_nav(navBtns.len() + idx) })
+        card.add(cov, {grow: 0, shrink: 0, basis: _float(cw), align: 3})
+        card.add(ui.lblFit(p.name, 12.5, pl.C_TXT, false), {grow: 0, shrink: 0, basis: 20, align: 3})
+        card.add(ui.lbl(_str(p.songs.len()) + " 首", 10.5, pl.C_TXT_DIM, false),
+                 {grow: 0, shrink: 0, basis: 16, align: 3})
+        return card
+    }
+
+    func build_my_playlists_page() {
         sv.set_visible(true)
-        VBox box = SDL3.createVBox({x: 0, y: 0, w: 900, h: 100, pad_x: 0, pad_y: 0, spacing: 6})
+        int cols = 5
+        int gap = 12
+        int avail = cardSize.content_w()
+        int cw = (avail - gap * (cols - 1)) / cols
 
-        HBox head = SDL3.createHBox({x: 0, y: 0, w: 900, h: 36, pad_x: 0, pad_y: 0, spacing: 10})
-        Button playAll = SDL3.createButton({text: "播放全部", w: 110, h: 34, font_size: 12, radius: 8,
-                                            bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
-                                            text_color: #FFFFFFFF})
-        playAll.on_click(func() {
-            if p.songs.len() > 0 { play_from(p.songs, 0) }
-        })
-        // 次要操作：重命名 / 删除歌单（放同一行右侧，不抢「播放全部」的视线 ✓）
-        Button renameBtn = SDL3.createButton({text: "重命名", w: 76, h: 34, font_size: 12, radius: 8,
-                                              bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
-                                              border_color: #E9D8DFFF, text_color: pl.C_TXT})
-        renameBtn.on_click(func() { rename_playlist(pi) })
-        Button delBtn = SDL3.createButton({text: "删除", w: 66, h: 34, font_size: 12, radius: 8,
-                                           bg_color: #FFFFFFB4, hover_color: #FFF3F3FF,
-                                           border_color: #F0C9C9FF, text_color: #C0392BFF })
-        delBtn.on_click(func() { delete_playlist(pi) })
-
-        head.add(playAll, {grow: 0, shrink: 0, basis: 110, align: 1})
-        head.add(ui.lbl("共 " + _str(p.songs.len()) + " 首", 11, pl.C_TXT_MID, false),
-                 {grow: 1, shrink: 1, align: 1})
-        head.add(renameBtn, {grow: 0, shrink: 0, basis: 76, align: 1})
-        head.add(delBtn, {grow: 0, shrink: 0, basis: 66, align: 1})
-        box.add(head, {grow: 0, shrink: 0, basis: 36, align: 3})
-
-        if p.songs.len() == 0 {
-            box.add(ui.lbl("这个歌单还是空的 · 在搜索结果里右击歌曲「添加到歌单」", 12, pl.C_TXT_DIM, false),
+        VBox box = SDL3.createVBox({x: 0, y: 0, w: 900, h: 120, pad_x: 0, pad_y: 0, spacing: 14})
+        if myLists.len() == 0 {
+            box.add(ui.lbl("还没有歌单 · 点侧栏「创建的歌单」右边的 + 新建", 12, pl.C_TXT_DIM, false),
                     {grow: 0, shrink: 0, basis: 30, align: 0})
-            content.add(box, {grow: 0, shrink: 0, basis: 86, align: 3})
+            content.add(box, {grow: 0, shrink: 0, basis: 60, align: 3})
             return
         }
+
+        int i = 0
+        int usedRows = 0
+        while i < myLists.len() {
+            HBox row = SDL3.createHBox({x: 0, y: 0, w: 900, h: _float(cw + 46), spacing: _float(gap)})
+            int k = 0
+            while k < cols and i < myLists.len() {
+                row.add(my_pl_card(myLists[i], cw, i), {grow: 0, shrink: 0, basis: _float(cw), align: 1})
+                k = k + 1
+                i = i + 1
+            }
+            // 补齐空位：否则最后一行只有 1~2 个时，HBox 会把它们拉开/留白不均 ✓
+            while k < cols {
+                row.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: _float(cw), align: 1})
+                k = k + 1
+            }
+            box.add(row, {grow: 0, shrink: 0, basis: _float(cw + 46), align: 3})
+            usedRows = usedRows + 1
+        }
+        content.add(box, {grow: 0, shrink: 0, basis: _float(usedRows * (cw + 46) + usedRows * 14 + 20), align: 3})
+    }
+
+    // ==================== 本地歌单页（★ P0）====================
+    //   视觉照排行榜 / 搜索结果的**表格页**（★ 2026-11-04 用户反馈"太简陋"后重做）：
+    //   封面头部（封面 + 名称 + 描述 + 操作钮）+ 「序号 / 歌曲 / 歌手 / 格式 / 时长」表格
+    //   双击播放、右击菜单（播放 / 添加到歌单 / 下载 / 从歌单移除）
+    func build_playlist_page(int pi) {
+        plist.Playlist p = myLists[pi]
+        trackCards = false
+        pageRebuildOnLike = false
+        drop_last_page()
+        mainCol.clear()
+        sv.set_visible(false)                  // 表格页不用 ScrollView（同 show_table_page ✓）
+        mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
+
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: 900, h: 500,
+                                     pad_x: pl.PAD, pad_y: 6, spacing: 10})
+
+        // ---- ① 头部：大封面 + 名称/描述 + 操作按钮（★ 用户要求「歌单图片和详细信息」）----
+        //   ⚠ 封面用 **Button**（image_path + image_size），不要用 ImageView：
+        //     ImageView 在 HBox 里没有自然高 ⇒ 整行被压成 0，标题和按钮全都看不见（上一版踩过 ✗）
+        //     Button 有显式 w/h，跟发现页 pl_card 的封面同一种写法，实测可靠 ✓
+        int heroH = 168
+        HBox hero = SDL3.createHBox({x: 0, y: 0, w: 900, h: _float(heroH),
+                                     pad_x: 0, pad_y: 0, spacing: 16})
+        string cp = p.cover
+        if cp == "" and p.songs.len() > 0 { cp = ui.coverPath(p.songs[0].cover) }
+        Button covBtn = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+                                           image_size: 168.0, w: 168, h: 168, radius: 14,
+                                           bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
+                                           padding: 0.0, border: false, shadow: false, tip: p.name})
+        hero.add(covBtn, {grow: 0, shrink: 0, basis: 168, align: 1})
+
+        VBox meta = SDL3.createVBox({x: 0, y: 0, w: 420, h: _float(heroH), pad_x: 0, pad_y: 18, spacing: 6})
+        meta.add(ui.lbl(p.name, 26, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 40, align: 0})
+        meta.add(ui.lbl(if p.desc != "" then p.desc else "还没有描述 · 点「编辑」可以补上", 11.5, pl.C_TXT_MID, false),
+                 {grow: 0, shrink: 0, basis: 22, align: 0})
+        meta.add(ui.lbl("共 " + _str(p.songs.len()) + " 首 · 双击播放，右击更多", 11, pl.C_TXT_DIM, false),
+                 {grow: 0, shrink: 0, basis: 20, align: 0})
+        hero.add(meta, {grow: 1, shrink: 1, align: 1})
+
+        // 三颗按钮**竖排**，只占 96 宽 —— 横排时右边那颗（删除）会被内容区右边裁掉一半 ✗
+        VBox heroBtns = SDL3.createVBox({x: 0, y: 0, w: 96, h: _float(heroH),
+                                         pad_x: 0, pad_y: 20, spacing: 8})
+        Button playAll = SDL3.createButton({text: "播放全部", w: 90, h: 30, radius: 15, font_size: 11.5,
+                                            bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
+                                            text_color: #FFFFFFFF})
+        playAll.on_click(func() { if p.songs.len() > 0 { play_from(p.songs, 0) } })
+        Button editB = SDL3.createButton({text: "编辑", w: 62, h: 30, radius: 15, font_size: 11.5,
+                                          bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
+                                          border_color: pl.C_LINE, text_color: pl.C_TXT})
+        editB.on_click(func() { rename_playlist(pi) })
+        Button delB = SDL3.createButton({text: "删除", w: 62, h: 30, radius: 15, font_size: 11.5,
+                                         bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
+                                         border_color: pl.C_LINE, text_color: #C0392BFF})
+        delB.on_click(func() { delete_playlist(pi) })
+        heroBtns.add(playAll, {grow: 0, shrink: 0, basis: 30, align: 3})
+        heroBtns.add(editB, {grow: 0, shrink: 0, basis: 30, align: 3})
+        heroBtns.add(delB, {grow: 0, shrink: 0, basis: 30, align: 3})
+        hero.add(heroBtns, {grow: 0, shrink: 0, basis: 96, align: 1})
+        page.add(hero, {grow: 0, shrink: 0, basis: _float(heroH), align: 3})
+
+        // ---- ② 歌曲表格：**复用排行榜那套行控件**（rv.song_row）----
+        //   ★ 2026-11-04 用户强烈要求照排行榜的样子：两行文字（歌名 + 音质标签 / 歌手）
+        //     行内常驻 ♥ + ⬇ 图标。纯文本 set_rows 做不到 ⇒ 必须走 set_cell_builder ✓
+        int rowH = 58
+        Array[HBox] rowV = []
+        Array[HBox] numL = []
+        Array[Canvas] numI = []
+        RowHooks hk = new RowHooks()
+        hk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
+        hk.onLike = func(Song sg2) { toggle_song_like(sg2) }
+        hk.revealIcon = "download.png"
+        hk.revealTip = "下载到本地"
+        hk.onReveal = func(Song sg2) { queue_song(sg2) }
+        // ★ 行尾第三颗按钮 = **从歌单移除**（RowHooks 的 extraIcon/onExtra 就是给这个用的）
+        //   之前换成 rv.song_row 后把这颗弄丢了，用户截图指出"为什么没有删除按钮" ✗
+        hk.extraIcon = "del_m.png"
+        hk.extraTip = "从歌单移除"
+        hk.onExtra = func(Song sg2) {
+            // row_view 只回 Song，得自己找回下标：优先 sid，没有 sid 的本地文件用 歌名+歌手 ✓
+            plist.Playlist cur0 = myLists[pi]
+            for 0 : cur0.songs.len() - 1 to k {
+                data.Song it0 = cur0.songs[k]
+                bool same = false
+                if sg2.sid != "" { same = it0.sid == sg2.sid }
+                else { same = it0.title == sg2.title and it0.artist == sg2.artist }
+                if same {
+                    remove_from_playlist(pi, k)
+                    return
+                }
+            }
+        }
+        hk.showCover = false                 // 歌单是纯列表：不要占位封面 ✓
+        for 0 : p.songs.len() - 1 to i {
+            int ri = i
+            Array[Widget] nc = pw.number_cell(i, rowH, func() { play_from(myLists[pi].songs, ri) })
+            numL.add(nc[0] as HBox)
+            numI.add(nc[1] as Canvas)
+            // ★ 让行控件能算出音质档（歌名右边那个粉色「无损」小标签）
+            //   `pw.quality_of` 只认 ext / sizeBytes / sampleRate，**不认 tag** ⇒ 不映射就不会有标签
+            //   （用户截图指出：排行榜有「无损」，歌单页没有 ✗）
+            data.Song rowSong = p.songs[i]
+            if rowSong.ext == "" and rowSong.tag != "" {
+                if rowSong.tag == "无损" or rowSong.tag == "超清母带" {
+                    rowSong.ext = "flac"                  // 无损格式 ⇒ quality_of 直接给「无损」
+                } else {
+                    rowSong.ext = "mp3"
+                    int sec0 = pw.dur_secs(rowSong.dur)
+                    // HQ 档按 320kbps 反推体积：quality_of 用 体积*8/时长/1000 估码率 ✓
+                    if sec0 > 0 { rowSong.sizeBytes = 40000 * sec0 }
+                }
+            }
+            rowV.add(rv.song_row(rowSong, _float(rowH), hk))
+        }
+
+        float tw2 = _float(cardSize.content_w())
+        var tb = SDL3.createTable({x: 0, y: 0, w: tw2, h: 420.0,
+                                   item_h: rowH, header_h: 32, font_size: 13,
+                                   // ★ 不要「格式」列：音质档已经作为小标签贴在歌名右边，
+                                   //   再单列一列 FLAC/MP3 是同一件事说两遍（用户明确要求去掉 ✓）
+                                   headers: ["", "歌曲", "专辑", "时长"],
+                                   row_numbers: false,
+                                   ctx_image_size: 16.0, ctx_item_h: 28.0, ctx_font_size: 12.5,
+                                   col_ratios: [0.06, 0.58, 0.24, 0.12],
+                                   aligns: [1, 0, 0, 1], header_aligns: [1, 0, 0, 1],
+                                   sortable: false, zebra: false, resizable: false,
+                                   text_color: pl.C_TXT,
+                                   bg_color: pl.C_TRANS, header_color: pl.C_TRANS,
+                                   row_radius: 12, row_pad_x: 10,
+                                   sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                   sep_color: pl.C_TRANS, border: false,
+                                   empty_text: "这个歌单还是空的 · 搜索结果里右击「添加到歌单」"})
+        Array[Array[string]] rows = []
         for 0 : p.songs.len() - 1 to i {
             data.Song sg = p.songs[i]
-            HBox r = SDL3.createHBox({x: 0, y: 0, w: 900, h: 32, pad_x: 10, pad_y: 0, spacing: 8,
-                                      bg_color: if i % 2 == 0 then #FFFFFF66 else pl.C_TRANS,
-                                      bg_radius: 6})
-            r.add(ui.lbl(_str(i + 1), 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 24, align: 1})
-            r.add(ui.lbl(sg.title, 13, pl.C_TXT, false), {grow: 1, shrink: 1, align: 1})
-            r.add(ui.lbl(sg.artist, 12, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 220, align: 1})
-            r.add(ui.lbl(sg.tag, 10, pl.C_ACCENT, false), {grow: 0, shrink: 0, basis: 60, align: 1})
-            // 整行可点：从这一首开始播（进队列，之后能顺下去 ✓）
-            var wrap = SDL3.createAnchorBox({x: 0, y: 0, w: 900, h: 32})
-            wrap.add(r, {left: 0, top: 0, w: 900, h: 32})
-            int idx0 = i
-            Button hit = SDL3.createButton({w: 900, h: 32, padding: 0.0, radius: 6,
-                                            bg_color: pl.C_TRANS, hover_color: #FFFFFF50,
-                                            border: false, shadow: false, tip: "播放这首歌"})
-            hit.on_click(func() { play_from(myLists[pi].songs, idx0) })
-            wrap.add(hit, {left: 0, top: 0, w: 900, h: 32})
-            // 行尾「×」移除：**叠在点击层之后** ⇒ 层级更高，点它不会触发整行播放 ✓
-            Button rm = SDL3.createButton({text: "×", w: 24, h: 24, radius: 12, font_size: 14,
-                                           padding: 0.0, border: false, shadow: false,
-                                           bg_color: pl.C_TRANS, hover_color: #FFD9D9FF,
-                                           text_color: pl.C_TXT_MID, tip: "从这个歌单移除"})
-            rm.on_click(func() { remove_from_playlist(pi, idx0) })
-            wrap.add(rm, {left: 900 - 30, top: 4, w: 24, h: 24})
-            box.add(wrap, {grow: 0, shrink: 0, basis: 32, align: 3})
+            rows.add([_str(i + 1), sg.title, sg.artist, sg.dur])
         }
-        int total = 36 + 6 + p.songs.len() * 32 + 16
-        content.add(box, {grow: 0, shrink: 0, basis: _float(total), align: 3})
+        tb.set_rows(rows)
+        tb.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+            if row < 0 or row >= rowV.len() { return null }
+            if col == 0 {
+                Widget? nw = null
+                if hovered { nw = numI[row] } else { nw = numL[row] }
+                return nw
+            }
+            if col == 1 { return rowV[row] }
+            return null
+        })
+        tb.set_cell_interactive(true)
+        tb.on_dbl_click(func(int row, int col) {
+            if row >= 0 and row < myLists[pi].songs.len() { play_from(myLists[pi].songs, row) }
+        })
+        tb.set_context_builder(func(int row): Array[Dict] {
+            if row < 0 { return [] }
+            return [ui.mi("播放", "play", "menu_play.png"),
+                    ui.mi("添加到歌单", "topl", "add_playlist.png"),
+                    ui.mi("下载", "dl", "download.png"),
+                    ui.mi("从歌单移除", "rm", "del_m.png")]
+        })
+        tb.on_context_select(func(int row, string id) {
+            if row < 0 or row >= myLists[pi].songs.len() { return }
+            if id == "play" { play_from(myLists[pi].songs, row) }
+            else if id == "topl" { add_to_playlist(myLists[pi].songs[row]) }
+            else if id == "dl" { queue_song(myLists[pi].songs[row]) }
+            else if id == "rm" { remove_from_playlist(pi, row) }
+        })
+        // ★ 表格按**内容高度**给，剩余空间交给下面的空 Label
+        //   为什么不用 grow:1 撑满：Table 的内容在控件内**垂直居中** ⇒ 只有两首歌时
+        //   控件高 500、内容 150，上下各空出一大片（用户截图用红箭头标的就是这块 ✗）
+        //   ⚠ 另外这里原来 `page.add(tb, ...)` **写了两遍**（切片替换的残留），一并修掉
+        int tbH = if p.songs.len() == 0 then 120 else 32 + rowH * p.songs.len() + 8
+        page.add(tb, {grow: 0, shrink: 0, basis: _float(tbH), align: 3})
+        page.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        mainCol.add(page, {grow: 1, shrink: 1, align: 3})
+        lastPage = page
     }
 
     // ==================== 广场页（curNav = 6）====================
@@ -1748,3 +1915,7 @@ extend pl.Player {
         shotExitAt = steps + 6        // 再走几拍（让 present 落地）才退出 ✓
     }
 }
+
+
+
+

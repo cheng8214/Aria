@@ -1,62 +1,105 @@
-// pick_win.leno — 「从一串名字里选一个」的弹窗（添加到歌单 / 选歌单用）
+// pick_win.leno — 「从一串条目里选一个」的弹窗（添加到歌单 / 选歌单用）
 // ----------------------------------------------------------------------------
-// 与 prompt_win 的区别：那个是**输入**一行字，这个是**点选**已有项 ✓
-// 用法（回调风格，取消则不回调）：
-//   pickwin.pick_list("添加到歌单", names, func(int idx) { … })
+// 样式照「播放列表」面板：每行 = 封面缩略图 + 主文字 + 副文字，浅色圆角行、悬停变浅粉
+//   ★ 2026-11-04 用户反馈：① 原来只有一行纯文字 + 粗边框，太丑 ⇒ 换成播放列表那种行
+//                     ② 歌单多了列不完、也没有滚动条 ⇒ 改成 ScrollView，能滚到底
 //
-// ⚠ 最多列 10 项：再多就得滚动，而"加歌单"这种动作列表本来就短，先不做滚动 ✓
+// 用法（回调风格，取消则不回调）：
+//   pickwin.pick_list("添加到歌单",
+//                     [["深夜循环", "3 首", "封面路径"], …],
+//                     func(int idx) { … })
+//   每项：[主文字, 副文字, 封面路径]（后两项可传 ""）
 import "SDL3" as SDL3
-use SDL3.(Event, Renderer, Label, Button, Edit, HBox, VBox, Scancode, Color)
+import "./ui_kit.leno" as ui
+use SDL3.(Event, Renderer, Label, Button, Edit, HBox, VBox, AnchorBox, ScrollView,
+          Scancode, Color)
 
 const Color K_ACC = #E76F9BFF
 const Color K_TX = #35262BFF
 const Color K_MID = #77646DFF
-const int K_MAX = 10
+const int K_ROW = 52
 
-export func pick_list(string title, Array[string] items, func(int):void onPick) {
-    int n = if items.len() < K_MAX then items.len() else K_MAX
-    int dw = 380
-    int dh = 96 + n * 38
+export func pick_list(string title, Array[Array[string]] items, func(int):void onPick) {
+    int n = items.len()
+    int dw = 400
+    // 固定窗口高：列表区内部滚动（条数再多也不把窗口撑出屏幕 ✓）
+    int dh = 420
     int tbH = SDL3.DIALOG_TB_H
     var dlg = SDL3.createDialogWindow({title: title, w: dw, h: tbH + dh})
     var tb = SDL3.dialogTitleBar(dlg, title)
-    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 14, spacing: 6})
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 12, spacing: 8})
     dlg.setRootAt(root, 0, tb.get_h())
 
     Array[bool] closing = [false]
+    int innerW = dw - 40
+    // 行宽要**扣掉滚动条**（14px）：不然行会把竖条盖住，用户看不到也拖不到 ✗
+    int rowW = innerW - 14
 
-    root.add(SDL3.createLabel({text: title, font_size: 14, text_color: K_TX}),
-             {grow: 0, shrink: 0, basis: 24, align: 0})
-    if items.len() > K_MAX {
-        root.add(SDL3.createLabel({text: "只列出前 " + _str(K_MAX) + " 个（共 " + _str(items.len()) + " 个）",
-                                   font_size: 10.5, text_color: K_MID}),
-                 {grow: 0, shrink: 0, basis: 16, align: 0})
-    }
+    // ---- 列表区：ScrollView（内容超高就能用滚轮 / 拖滚动条 ✓）----
+    //   ⚠ fit_w: false + 内容宽 = rowW ⇒ 右侧留出滚动条的位置（fit_w: true 会撑满并压住竖条）
+    ScrollView svl = SDL3.createScrollView({x: 0, y: 0, w: _float(innerW), h: 1.0,
+                                            fit_w: false, step: 40, smooth: true,
+                                            bg_color: #00000000, border: false})
+    VBox list = SDL3.createVBox({x: 0, y: 0, w: _float(rowW), h: 40,
+                                 pad_x: 0, pad_y: 0, spacing: 6})
 
-    // 每一项一个整行按钮（左对齐、白底、悬停变粉）
     for 0 : n - 1 to i {
-        Button b = SDL3.createButton({text: items[i], w: dw - 40, h: 34, font_size: 12.5,
-                                      align: "left", padding: 12.0, radius: 8,
-                                      bg_color: #FFFFFFC8, hover_color: #FFE6EEFF,
-                                      border_color: #F0D9E0FF, text_color: K_TX})
+        string nm = if items[i].len() > 0 then items[i][0] else ""
+        string sub = if items[i].len() > 1 then items[i][1] else ""
+        string cp = if items[i].len() > 2 then items[i][2] else ""
+
+        var wrap = SDL3.createAnchorBox({x: 0, y: 0, w: _float(rowW), h: _float(K_ROW)})
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: _float(rowW), h: _float(K_ROW),
+                                    pad_x: 10, pad_y: 6, spacing: 10,
+                                    bg_color: #FFFFFFFF, bg_radius: 10})
+        // 封面用 Button（不用 ImageView：它没有自然高，在 HBox 里会把整行压成 0 ✗）
+        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+                                        image_size: 40.0, w: 40, h: 40, radius: 8,
+                                        bg_color: #F3E4EBFF, padding: 0.0,
+                                        border: false, shadow: false})
+        row.add(cov, {grow: 0, shrink: 0, basis: 40, align: 1})
+
+        VBox txt = SDL3.createVBox({x: 0, y: 0, w: _float(rowW - 20 - 40 - 10), h: 40,
+                                    pad_x: 0, pad_y: 0, spacing: 2})
+        txt.add(ui.lblFit(nm, 13, K_TX, false), {grow: 0, shrink: 0, basis: 20, align: 0})
+        txt.add(SDL3.createLabel({text: sub, font_size: 10.5, text_color: K_MID}),
+                {grow: 0, shrink: 0, basis: 16, align: 0})
+        row.add(txt, {grow: 1, shrink: 1, align: 1})
+        wrap.add(row, {left: 0, top: 0, w: _float(rowW), h: _float(K_ROW)})
+
         int idx = i
-        b.on_click(func() {
+        Button hit = SDL3.createButton({w: _float(rowW), h: _float(K_ROW), radius: 10, padding: 0.0,
+                                        bg_color: #00000000, hover_color: #FFE0EB66,
+                                        border: false, shadow: false, tip: "选择「" + nm + "」"})
+        hit.on_click(func() {
             closing[0] = true
             dlg.requestClose()
             onPick(idx)                 // 先关窗再回调：回调里可能开新窗（别嵌套 runModal ✓）
         })
-        root.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
+        wrap.add(hit, {left: 0, top: 0, w: _float(rowW), h: _float(K_ROW)})
+        list.add(wrap, {grow: 0, shrink: 0, basis: _float(K_ROW), align: 3})
     }
+    if n == 0 {
+        list.add(SDL3.createLabel({text: "还没有歌单 · 点侧栏「创建的歌单」右边的 + 新建", font_size: 11.5,
+                                   text_color: K_MID}), {grow: 0, shrink: 0, basis: 26, align: 0})
+    }
+    // 内容总高 = 行高 × 条数 + 间距（ScrollView 靠它算滚动范围 ✓）
+    int contentH = if n == 0 then 26 else n * K_ROW + (n - 1) * 6
+    list.set_size(_float(rowW), _float(contentH))
+    svl.set_content(list)
+    root.add(svl, {grow: 1, shrink: 1, align: 3})
 
-    root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
-    Button cancel = SDL3.createButton({text: "取消", w: 100, h: 32, type: "dark", font_size: 12})
+    // ---- 底部：取消（白底描边，同登录窗「关闭」；深色按钮太扎眼 ✗）----
+    Button cancel = SDL3.createButton({text: "取消", w: 96, h: 32, font_size: 12, radius: 8,
+                                       bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
+                                       border_color: #E9D3DBFF, text_color: K_MID})
     cancel.on_click(func() {
         closing[0] = true
         dlg.requestClose()
     })
-    HBox foot = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 32, pad_x: 0, pad_y: 0, spacing: 8})
+    HBox foot = SDL3.createHBox({x: 0, y: 0, w: _float(innerW), h: 32, pad_x: 0, pad_y: 0, spacing: 8})
     foot.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
-    foot.add(cancel, {grow: 0, shrink: 0, basis: 100, align: 1})
+    foot.add(cancel, {grow: 0, shrink: 0, basis: 96, align: 1})
     root.add(foot, {grow: 0, shrink: 0, basis: 32, align: 3})
 
     tb.on_close(func() {

@@ -66,7 +66,9 @@ extend pl.Player {
     func nav_update_btns() {
         // ← 除了"历史栈还能退"，**排行榜详情页也能退**（退到卡片墙，见 nav_back 开头）
         //   不加这一条的话：从侧栏直接进排行榜（set_nav 不入栈）⇒ histPos=0 ⇒ 按钮灰着点不动 ✗
-        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == 6)
+        // 歌单两层（详情 / 我的歌单网格）也必须能退 —— 它们只是 set_nav 切的页，不进历史栈 ✓
+        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == 6
+                            or curNav == -10 or curNav >= navBtns.len())
         fwdBtn.set_enabled(histPos >= 0 and histPos < histNav.len() - 1)
         SDL3.markFrameRedraw()
     }
@@ -84,6 +86,18 @@ extend pl.Player {
             bangDetail = false
             rebuild_content()
             nav_update_btns()          // 回到卡片墙后 ← 该变灰（没东西可退了 ✓）
+            return
+        }
+        // ★ 2026-11-04 歌单两层：详情页 → 「我的歌单」网格 → 首页
+        //   这两层走的是侧栏 / 卡片点击（set_nav 不入历史栈）⇒ 不特判的话 ← 是灰的、点不动 ✗
+        if curNav >= navBtns.len() {
+            set_nav(-10)
+            nav_update_btns()
+            return
+        }
+        if curNav == -10 {
+            set_nav(0)
+            nav_update_btns()
             return
         }
         if histPos <= 0 { return }

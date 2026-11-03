@@ -93,9 +93,11 @@ export func navMain(): Array[NavItem] {
             navi("最近播放", 64, "loop_all.png", ""),
             navi("本地音乐", 674, "music.png", ""),
             navi("排行榜", 0, "list.png", "发现"),
-            navi("发现", 0, "menu_open_dir.png", ""),
+            // 图标用 discover.png（用户提供的「发现」图标，已改成英文名 ✓）
+            navi("发现", 0, "discover.png", ""),
             // ★ 广场：登录后才能看（服务端 /api/square 需鉴权 ✓）
-            navi("广场", 0, "menu_reveal.png", "")]
+            //   图标用 square.png（用户提供的"分类/广场"图标，已改成英文名 ✓）
+            navi("广场", 0, "square.png", "")]
 }
 
 // 侧栏：**用户自己的歌单**（空 = 侧栏不显示这一组）

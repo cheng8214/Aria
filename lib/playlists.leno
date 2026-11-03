@@ -19,6 +19,8 @@ use data.Song
 export struct Playlist {
     string id = ""            // 本地唯一 id（创建时的毫秒时间戳）
     string name = ""
+    string desc = ""          // ★ 2026-11-04：描述（可选，广场里展示用）
+    string cover = ""         // ★ 本地封面图**绝对路径**（"" = 用第一首歌的封面 / 默认图标）
     int updated = 0           // 秒；同步时用来做"后写胜"
     Array[Song] songs = []
 }
@@ -42,6 +44,8 @@ export func load(string root): Array[Playlist] {
             Playlist p = new Playlist()
             p.id = _str(it.get("id", ""))
             p.name = _str(it.get("name", ""))
+            p.desc = _str(it.get("desc", ""))
+            p.cover = _str(it.get("cover", ""))
             p.updated = _int(_str(it.get("updated", "0")))
             var rows = it.get("songs") as Array
             if rows != null {
@@ -78,7 +82,8 @@ export func save(string root, Array[Playlist] lists): bool {
                 Song sg = p.songs[j]
                 ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag])
             }
-            rows.add({id: p.id, name: p.name, updated: p.updated, songs: ss})
+            rows.add({id: p.id, name: p.name, desc: p.desc, cover: p.cover,
+                       updated: p.updated, songs: ss})
         }
         Dict d = {version: 1, lists: rows}
         string f = path_of(root)
@@ -93,3 +98,4 @@ export func save(string root, Array[Playlist] lists): bool {
         return false
     }
 }
+

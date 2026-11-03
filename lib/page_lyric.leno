@@ -263,8 +263,10 @@ extend pl.Player {
             sub = if one.artist != "" then one.artist else "歌曲详情"
         } else if curNav == 4 {
             sub = "听见此刻的热门 · 点卡片看完整榜单"
+        } else if curNav == -10 {
+            sub = "共 " + _str(myLists.len()) + " 个歌单 · 点卡片进入"
         } else if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
-            sub = "共 " + _str(myLists[curNav - navBtns.len()].songs.len()) + " 首 · 点歌开始播放"
+            sub = ""   // 曲目数/播放提示已在歌单页头部（封面右侧）说明，这里不重复 ✓
         } else if curNav == 6 {
             sub = if acc.is_logged_in(acc.current()) then "全站正在听什么 · 大家都下了什么" else "登录后可以看到其他用户和全站热门"
         } else if curNav > 4 {
@@ -827,6 +829,15 @@ extend pl.Player {
             return
         }
 
+        // ==================== 我的歌单网格（curNav = -10，侧栏「更多歌单」进来）====================
+        if curNav == -10 {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            build_my_playlists_page()
+            return
+        }
+
         // ==================== 本地歌单页（curNav 落在歌单区）====================
         //   索引 = navBtns.len() + i —— 与 fill_side 里 `new_pl(myLists[i], i + navBtns.len())` 一致 ✓
         if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
@@ -931,6 +942,7 @@ extend pl.Player {
         if idx == -2 { return "下载列表" }      // 见 open_downloads ✓
         if idx == -3 { return "歌手" }          // 点卡片上的歌手名进来（见 open_artist ✓）
         if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
+        if idx == -10 { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
         var m = data.navMain()
         if idx >= 0 and idx < m.len() { return m[idx].name }
         // ★ P0：歌单页的标题就是歌单名（索引 = 主导航数量 + 序号，与 fill_side 一致 ✓）

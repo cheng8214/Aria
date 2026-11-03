@@ -438,59 +438,32 @@ func api_stats(Dict req): Dict {
     var p = first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'play'", [uid])
     var d = first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'download'", [uid])
 
-    // 逐条取最近 2000 条 play，在**内存里聚合**（音源比例 + 最常听 Top5）
-    //   ⚠ 原来用 `GROUP BY ... COUNT(*)`，实测经 `all()` 拿回来是空数组（列/Dict 映射对不上）⇒
-    //     个人数据量级下内存聚合反而更简单可控，也方便以后加"按天"等维度 ✓
-    var rows = all("SELECT sid, title, artist, source FROM events WHERE uid = ? AND kind = 'play' "
-                   + "ORDER BY id DESC LIMIT 2000", [uid])
-    int kuwoN = 0
-    int ffN = 0
-    Array[string] tSid = []
-    Array[string] tTitle = []
-    Array[string] tArtist = []
-    Array[string] tSource = []
-    Array[int] tN = []
-    for 0 : rows.len() - 1 to i {
-        var r0 = rows[i]
-        string sc = _str(r0.get("source", ""))
-        if sc == "kuwo" { kuwoN = kuwoN + 1 }
-        else if sc == "ff" { ffN = ffN + 1 }
-        string sid = _str(r0.get("sid", ""))
-        int hit = -1
-        for 0 : tSid.len() - 1 to k { if tSid[k] == sid { hit = k } }
-        if hit >= 0 {
-            tN[hit] = tN[hit] + 1
-        } else {
-            tSid.add(sid)
-            tTitle.add(_str(r0.get("title", "")))
-            tArtist.add(_str(r0.get("artist", "")))
-            tSource.add(sc)
-            tN.add(1)
-        }
-    }
-    // 取次数最多的前 5（选择排序，n 很小）
-    Array[bool] used = []
-    for 0 : tN.len() - 1 to i { used.add(false) }
-    int lim = if tN.len() < 5 then tN.len() else 5
-    Array[Dict] top = []
-    for 0 : lim - 1 to t {
-        int best = -1
-        for 0 : tN.len() - 1 to i {
-            if used[i] { continue }
-            if best < 0 or tN[i] > tN[best] { best = i }
-        }
-        if best < 0 { break }
-        used[best] = true
-        top.add({title: tTitle[best], artist: tArtist[best], source: tSource[best], n: tN[best]})
-    }
+    // 音源分布 + 最常听 Top5：**用 SQL 聚合**（GROUP BY）
+    //   ⚠ 之前误判"GROUP BY 经 all() 拿回来是空"，其实用 tools/diag_groupby.leno 实测
+    //     `SELECT source, COUNT(*) AS n ... GROUP BY source` 完全正常（rows=1 n=22）——
+    //     那次空结果是跑到了旧进程 / 旧缓存，不是 SQL 的问题 ✓
+    //   ⇒ 保持一处 SQL 做聚合（数据量再大也不用把明细全拉回来）
+    var srcRows = all("SELECT source, COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'play' "
+                      + "AND source != '' GROUP BY source ORDER BY n DESC", [uid])
     Array[Dict] srcs = []
-    if kuwoN > 0 { srcs.add({name: "kuwo", n: kuwoN}) }
-    if ffN > 0 { srcs.add({name: "ff", n: ffN}) }
+    for 0 : srcRows.len() - 1 to i {
+        var r = srcRows[i]
+        srcs.add({name: _str(r.get("source", "")), n: _int(_str(r.get("n", "0")))})
+    }
+
+    // 最常听：按 sid 聚合（同一首歌在不同源下 sid 不同 ⇒ 分两条，符合"音源"口径 ✓）
+    var topRows = all("SELECT sid, title, artist, source, COUNT(*) AS n FROM events "
+                      + "WHERE uid = ? AND kind = 'play' GROUP BY sid ORDER BY n DESC LIMIT 5", [uid])
+    Array[Dict] top = []
+    for 0 : topRows.len() - 1 to k {
+        var row0 = topRows[k]
+        top.add({title: _str(row0.get("title", "")), artist: _str(row0.get("artist", "")),
+                 source: _str(row0.get("source", "")), n: _int(_str(row0.get("n", "0")))})
+    }
 
     return http.json({ok: true,
                       plays: _int(_str(p.get("n", "0"))),
                       downloads: _int(_str(d.get("n", "0"))),
-                      rows: rows.len(),        // 调试：实际取回的明细行数
                       sources: srcs, top: top})
 }
 

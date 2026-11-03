@@ -1,0 +1,136 @@
+// playlist_new_win.leno — 新建歌单对话框（名称 + 描述 + 封面）
+// ----------------------------------------------------------------------------
+// 为什么不用 prompt_win：那个只能输一行名字，而歌单要能配封面和描述
+//   （用户明确要求：新建时能看到/设置图片和详细信息 ✓）
+//
+// 回调：onOk(name, desc, coverSourcePath)
+//   coverSourcePath 是用户**选的原始图片路径**（""=没选）；复制到缓存由调用方做，
+//   因为这层不该知道 cache 目录在哪 ✓
+import "SDL3" as SDL3
+import "sdl_filedialog" as fdlg
+use SDL3.(Event, Renderer, Label, Button, Edit, HBox, VBox, ImageView, AnchorBox,
+          Scancode, Color)
+
+const Color N_ACC = #E76F9BFF
+const Color N_TX = #35262BFF
+const Color N_MID = #77646DFF
+const Color N_LINE = #E9D3DBFF
+
+export func create(string title, string defName, string defDesc, string defCover,
+                   func(string, string, string):void onOk) {
+    int dw = 460
+    int dh = 392
+    int tbH = SDL3.DIALOG_TB_H
+    var dlg = SDL3.createDialogWindow({title: title, w: dw, h: tbH + dh})
+    var tb = SDL3.dialogTitleBar(dlg, title)
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 22, pad_y: 16, spacing: 8})
+    dlg.setRootAt(root, 0, tb.get_h())
+
+    Array[bool] closing = [false]
+    Array[bool] done = [false]
+    Array[string] coverSrc = [defCover]   // 选中的封面源路径（闭包里改 ⇒ 用数组 ✓）
+
+    // ---- ① 封面：左图右按钮（点图/点按钮都能选）----
+    HBox top = SDL3.createHBox({x: 0, y: 0, w: dw - 44, h: 96, pad_x: 0, pad_y: 0, spacing: 14})
+    AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: 96, h: 96})
+    ImageView iv = SDL3.createImageView({w: 96, h: 96, radius: 12, bg_color: #F6E6EDFF,
+                                         image_path: defCover, tip: "点击选择封面图"})
+    wrap.add(iv, {left: 0, top: 0, w: 96, h: 96})
+    Button pickHit = SDL3.createButton({w: 96, h: 96, radius: 12, padding: 0.0,
+                                        bg_color: #00000000, hover_color: #FFFFFF40,
+                                        border: false, shadow: false, tip: "点击选择封面图"})
+    wrap.add(pickHit, {left: 0, top: 0, w: 96, h: 96})
+    top.add(wrap, {grow: 0, shrink: 0, basis: 96, align: 1})
+
+    VBox tips = SDL3.createVBox({x: 0, y: 0, w: dw - 44 - 96 - 14, h: 96,
+                                 pad_x: 0, pad_y: 4, spacing: 4})
+    tips.add(SDL3.createLabel({text: "封面", font_size: 12, text_color: N_TX}),
+             {grow: 0, shrink: 0, basis: 20, align: 0})
+    Label cvNote = SDL3.createLabel({text: "不选就用第一首歌的封面", font_size: 10.5, text_color: N_MID})
+    tips.add(cvNote, {grow: 0, shrink: 0, basis: 18, align: 0})
+    Button pickBtn = SDL3.createButton({text: "选择图片…", w: 110, h: 30, font_size: 11.5, radius: 8,
+                                        bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                        border_color: N_LINE, text_color: N_TX})
+    tips.add(pickBtn, {grow: 0, shrink: 0, basis: 30, align: 0})
+    top.add(tips, {grow: 1, shrink: 1, align: 1})
+    root.add(top, {grow: 0, shrink: 0, basis: 96, align: 3})
+
+    // ---- ② 名称 / 描述 ----
+    root.add(SDL3.createLabel({text: "名称", font_size: 11, text_color: N_MID}),
+             {grow: 0, shrink: 0, basis: 16, align: 0})
+    Edit nameEdit = SDL3.createEdit({text: defName, w: dw - 44, h: 34, font_size: 12.5,
+                                     pad_x: 12.0, radius: 8, placeholder: "给歌单起个名字"})
+    root.add(nameEdit, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+    root.add(SDL3.createLabel({text: "描述（可选）", font_size: 11, text_color: N_MID}),
+             {grow: 0, shrink: 0, basis: 16, align: 0})
+    Edit descEdit = SDL3.createEdit({text: defDesc, w: dw - 44, h: 34, font_size: 12,
+                                     pad_x: 12.0, radius: 8, placeholder: "一句话说明这个歌单（以后广场里会显示）"})
+    root.add(descEdit, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+    root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+    HBox foot = SDL3.createHBox({x: 0, y: 0, w: dw - 44, h: 36, pad_x: 0, pad_y: 0, spacing: 10})
+    Button cancel = SDL3.createButton({text: "取消", w: 100, h: 36, type: "dark", font_size: 12})
+    Button ok = SDL3.createButton({text: "确定", w: 120, h: 36, font_size: 12.5, radius: 8,
+                                   bg_color: N_ACC, hover_color: #F08CB0FF, text_color: #FFFFFFFF})
+    foot.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+    foot.add(cancel, {grow: 0, shrink: 0, basis: 100, align: 1})
+    foot.add(ok, {grow: 0, shrink: 0, basis: 120, align: 1})
+    root.add(foot, {grow: 0, shrink: 0, basis: 36, align: 3})
+
+    // ---- 选图：只挑本地 PNG/JPG，选中后立刻预览（真复制等点确定再走 ✓）----
+    func pickCover() {
+        fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
+            if paths == null or paths.len() == 0 { return }
+            coverSrc[0] = paths[0]
+            iv.set_image(paths[0])
+            cvNote.set_text("已选：" + paths[0].split("\\")[-1])
+            SDL3.markFrameRedraw()
+        }, {default_location: "",
+            filters: [
+                {name: "图片（PNG / JPG）", pattern: "png;jpg;jpeg"},
+                {name: "全部文件", pattern: "*"}
+            ]})
+    }
+    pickBtn.on_click(func() { pickCover() })
+    pickHit.on_click(func() { pickCover() })
+
+    ok.on_click(func() {
+        if done[0] { return }
+        string nm = nameEdit.get_text().trim()
+        if nm == "" {
+            cvNote.set_text("先给歌单起个名字")
+            SDL3.markFrameRedraw()
+            return
+        }
+        done[0] = true
+        closing[0] = true
+        string ds = descEdit.get_text().trim()
+        dlg.requestClose()
+        onOk(nm, ds, coverSrc[0])
+    })
+    cancel.on_click(func() {
+        done[0] = true
+        closing[0] = true
+        dlg.requestClose()
+    })
+    tb.on_close(func() {
+        done[0] = true
+        closing[0] = true
+        dlg.requestClose()
+    })
+
+    SDL3.runModal(dlg,
+        func(Event ev): bool {
+            if ev.isQuit() { return false }
+            if ev.isWindowClose() { closing[0] = true; return false }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            if closing[0] { return false }
+            return true
+        },
+        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+    SDL3.markFrameRedraw()
+}
+
+

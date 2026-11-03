@@ -44,6 +44,7 @@ import "./account.leno" as acc
 import "./playlists.leno" as plist
 import "./prompt_win.leno" as prowin
 import "./pick_win.leno" as pickwin
+import "./playlist_new_win.leno" as plnew
 import "./login_win.leno" as loginwin
 import "./probes.leno" as probe
 import "./library.leno" as lib
@@ -442,11 +443,24 @@ extend pl.Player {
         plHead.add(addBtn, {grow: 0, shrink: 0, basis: 22, align: 1})
         side.add(plHead, {grow: 0, shrink: 0, basis: 34, align: 3})
 
-        // ---- 歌单列表：来自**本地** playlists.json（不再是编的占位 ✓）----
-        for 0 : myLists.len() - 1 to i { new_pl(myLists[i], i + navBtns.len()) }
+        // ---- 歌单列表：来自**本地** playlists.json；侧栏**只显示前 4 个** ----
+        //   ★ 2026-11-04 用户要求：侧栏不要被歌单撑满，多了放「更多」里
+        //   ⇒ 超过 4 个时追加一行「更多歌单（共 N）」，点它进「我的歌单」网格页 ✓
+        int plMax = 4
+        int plN = if myLists.len() < plMax then myLists.len() else plMax
+        for 0 : plN - 1 to i { new_pl(myLists[i], i + navBtns.len()) }
         if myLists.len() == 0 {
             side.add(ui.lbl("还没有歌单，点上面的 + 新建", 11, pl.C_TXT_DIM, false),
                      {grow: 0, shrink: 0, basis: 26, align: 3})
+        } else if myLists.len() > plMax {
+            Button morePl = SDL3.createButton({text: "更多歌单（" + _str(myLists.len()) + "）", font_size: 12,
+                                               align: "left", padding: 14.0, radius: 9, h: 32,
+                                               border: false, shadow: false, tip: "查看全部歌单"})
+            morePl.set_bg_color(pl.C_TRANS)
+            morePl.set_hover_color(#FFFFFFC8)
+            morePl.set_text_color(pl.C_TXT_DIM)
+            morePl.on_click(func() { set_nav(-10) })
+            side.add(morePl, {grow: 0, shrink: 0, basis: 32, align: 3})
         }
 
         // ---- 底部：弹性空隙（「更多」按钮已去掉，没接任何功能 ✓ 2026-10-26）----
@@ -500,11 +514,25 @@ extend pl.Player {
     // ==================== 本地歌单（★ P0）====================
     // 新建：弹一行输入 → 落盘 → 重建侧栏（新歌单立刻出现在「创建的歌单」下 ✓）
     func new_playlist() {
-        prowin.ask("新建歌单", "", func(string nm) {
+        plnew.create("新建歌单", "", "", "", func(string nm, string ds, string coverSrc) {
             plist.Playlist p = new plist.Playlist()
             p.id = _str(_int(times.ms()))     // 毫秒时间戳当本地 id（够唯一，也便于排序）
             p.name = nm
+            p.desc = ds
             p.updated = _int(times.now())
+            // 封面**复制进缓存**：用户之后删掉原图也不影响歌单（只存源路径会失效 ✗）
+            if coverSrc != "" {
+                try {
+                    string dir = dirs.join(ui.cacheRoot(), "playlist_covers")
+                    dirs.mkdir_p(dir)
+                    string fn = "pl_" + p.id + (if coverSrc.to_lower().has(".png") then ".png" else ".jpg")
+                    string dst = dirs.join(dir, fn)
+                    files.write(dst, files.read(coverSrc))
+                    p.cover = dst
+                } catch e {
+                    print("[playlist] 复制封面失败：" + _str(e))
+                }
+            }
             myLists.add(p)
             plist.save(ui.cacheRoot(), myLists)
             rebuild_side()
@@ -523,11 +551,15 @@ extend pl.Player {
             toast("这首歌没有歌名，加不了")
             return
         }
-        Array[string] names = []
+        // 每项：[歌单名, "N 首", 封面路径] —— 封面取法与侧栏 / 卡片一致（自选 → 首曲 → 默认 ✓）
+        Array[Array[string]] rows = []
         for 0 : myLists.len() - 1 to i {
-            names.add(myLists[i].name + "（" + _str(myLists[i].songs.len()) + " 首）")
+            plist.Playlist p0 = myLists[i]
+            string cv0 = p0.cover
+            if cv0 == "" and p0.songs.len() > 0 { cv0 = ui.coverPath(p0.songs[0].cover) }
+            rows.add([p0.name, _str(p0.songs.len()) + " 首", cv0])
         }
-        pickwin.pick_list("添加到歌单", names, func(int idx) {
+        pickwin.pick_list("添加到歌单", rows, func(int idx) {
             if idx < 0 or idx >= myLists.len() { return }
             // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
             plist.Playlist p = myLists[idx]
@@ -566,7 +598,10 @@ extend pl.Player {
     func delete_playlist(int pi) {
         if pi < 0 or pi >= myLists.len() { return }
         string nm = myLists[pi].name
-        pickwin.pick_list("删除歌单「" + nm + "」？", ["确认删除（不可恢复）", "取消"], func(int idx) {
+        pickwin.pick_list("删除歌单「" + nm + "」？",
+                          [["确认删除", "这张歌单的曲目记录会被清掉，不能撤销", ""],
+                           ["取消", "什么都不做", ""]],
+                          func(int idx) {
             if idx != 0 { return }
             Array[plist.Playlist] keep = []
             for 0 : myLists.len() - 1 to i {
@@ -652,10 +687,17 @@ extend pl.Player {
         side.add(b, {grow: 0, shrink: 0, basis: 40, align: 3})
     }
 
-    // 建一个歌单项（**只有名字**，不再显示右侧曲目数 —— 那些数字是编的，2026-10-26 去掉 ✓）
+    // 建一个歌单项：**名字前带封面缩略图**（用户要求：跟其他导航项一样有图）
+    //   封面取法同网格卡片：歌单自选 → 第一首歌的封面 → 默认音符图标 ✓
+    //   ⚠ 不传 image_tint：导航项用灰色染是为了统一线框观感，封面是彩色图，染色会糊成一团 ✗
     func new_pl(plist.Playlist p, int idx) {
+        string plCv = p.cover
+        if plCv == "" and p.songs.len() > 0 { plCv = ui.coverPath(p.songs[0].cover) }
+        string plIcon = if plCv != "" then plCv else ui.ico("music.png")
         Button b = SDL3.createButton({text: p.name, font_size: 13,
                                       align: "left", padding: 14.0, radius: 9, h: 34,
+                                      image_path: plIcon, image_size: 18, image_gap: 9,
+                                      image_pos: "left",
                                       border: false, shadow: false})
         b.set_bg_color(pl.C_TRANS)
         b.set_hover_color(#FFFFFFC8)
@@ -738,6 +780,9 @@ extend pl.Player {
             sv.set_scroll(0.0, 0.0)      // 换页回顶部（否则停在上一个页面的位置 ✓）
         }
         SDL3.markFrameRedraw()
+        // ★ 切页后要刷顶栏 ← → 的可用状态：歌单页 / 我的歌单 / 广场这些 set_nav 切的页
+        //   不进历史栈，只有 nav_update_btns 里的特判才让它们「能退」（否则按钮一直是灰的 ✗）
+        nav_update_btns()
     }
 
     // 回到上次搜索（左侧「搜索结果」入口；curNav = -1 特指这一页）
@@ -1475,6 +1520,9 @@ extend pl.Player {
     }
 
 }
+
+
+
 
 
 
