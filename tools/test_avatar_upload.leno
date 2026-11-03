@@ -1,0 +1,44 @@
+// test_avatar_upload.leno — 头像「压缩 → 上传 → 下载回显」全链路自检
+//   d:\CLeno\Leno\build\leno.exe tools\test_avatar_upload.leno
+// 前置：已登录（account.json）+ 服务端在跑
+import dirs
+import files
+import "../lib/account.leno" as acc
+import "../lib/avatar_util.leno" as avu
+
+main() {
+    var a = acc.load()
+    if not acc.is_logged_in(a) {
+        print("[t] 未登录，先登录一次再跑")
+        return
+    }
+    string src = dirs.join(dirs.script_dir(), "../images/bk.jpg")
+    if not files.exists(src) { src = dirs.join(dirs.script_dir(), "../images/cover01.png") }
+    if not files.exists(src) { print("[t] 找不到测试图：" + src); return }
+    print("[t] 原图 " + _str(files.read(src).byte_len()) + " 字节")
+
+    string small = avu.shrink(src, 192)
+    if small == "" {
+        print("[t] 压缩失败")
+        return
+    }
+    print("[t] 压缩后 " + _str(files.read(small).byte_len()) + " 字节 -> " + small)
+
+    int ver = acc.upload_avatar(a, small)
+    print("[t] upload ver=" + _str(ver))
+    try { files.delete(small) } catch e { print("[t] 删临时图失败：" + _str(e)) }
+    if ver <= 0 {
+        print("[t] 上传失败")
+        return
+    }
+
+    a.aver = ver
+    acc.remember(a, true)
+    string cache = dirs.join(dirs.script_dir(), "../cache")
+    string p = acc.avatar_path(a.base, a.uid, ver, cache)
+    if p == "" {
+        print("[t] 下载头像失败")
+    } else {
+        print("[t] 回显图 " + _str(files.read(p).byte_len()) + " 字节 -> " + p)
+    }
+}
