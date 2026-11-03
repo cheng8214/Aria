@@ -1,0 +1,29 @@
+// test_avatar.leno — 头像压缩自检（不需要服务端）
+//   d:\CLeno\Leno\build\leno.exe tools\test_avatar.leno
+// 验证：大图能压到 192×192 JPG、体积远小于原图、临时文件能删
+import times
+import dirs
+import files
+import "../lib/avatar_util.leno" as avu
+
+main() {
+    // 开发期 script_dir = tools/ ⇒ 图片在 ../images（打包后再用 res_dir 也成立）
+    string src = dirs.join(dirs.script_dir(), "../images/bk.jpg")
+    if not files.exists(src) { src = dirs.join(dirs.script_dir(), "../images/cover01.png") }
+    if not files.exists(src) { print("[t] 找不到测试图，跳过：" + src); return }
+
+    int before = files.read(src).byte_len()
+    int t0 = _int(times.ms())
+    string out = avu.shrink(src, 192)
+    int cost = _int(times.ms()) - t0
+    if out == "" {
+        print("[t] 压缩失败")
+        return
+    }
+    int after = files.read(out).byte_len()
+    print("[t] " + src)
+    print("[t] 压缩后：" + out + "  " + _str(before) + " → " + _str(after)
+          + " 字节（" + _str(cost) + " ms）")
+    files.delete(out)
+    print("[t] 临时文件已删除=" + _str(not files.exists(out)))
+}

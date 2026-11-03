@@ -1,0 +1,422 @@
+// account.leno — 账号：本地凭据 + 服务端 API（P0）
+// ----------------------------------------------------------------------------
+// 为什么不塞进 settings.json：
+//   settings 是"界面 / 下载偏好"，账号是**凭据**；混在一起会让"导出/分享设置"变成泄密，
+//   单独一个 account.json 也好"登出即删"。
+//
+// 存储：<配置目录>\account.json
+//   { "version": 1, "base": "http://127.0.0.1:8090", "token": "...",
+//     "username": "...", "uid": 1, "expires": 1793714599 }
+//
+// ⚠ token 明文落盘 —— 桌面端没接系统钥匙串，这是**已知取舍**。
+//   要更稳妥可以接 DPAPI（Windows）/ libsecret（Linux），留作后续 ✓
+//
+// 服务端：server/server.leno（LenoHTTP + SQLite），接口见那边的注释
+import jsons
+import files
+import dirs
+import strings
+import "web_net" as net
+import "./settings.leno" as cfg
+use net.(HttpClient, Response)
+
+export const DEFAULT_BASE = "http://127.0.0.1:8090"
+
+// ==================== 状态 ====================
+export struct Account {
+    string base = "http://127.0.0.1:8090"
+    string token = ""
+    string username = ""
+    int uid = 0
+    int expires = 0        // unix 秒；0 = 未知
+    // ---- 服务端资料（★ 2026-11-03）----
+    //   id 由服务端分配、不可改；username 也不可改（改名等于换号）
+    string nickname = ""   // 显示名，空 = 用 username
+    string bio = ""        // 个性签名
+    int aver = 0           // 头像版本号（0 = 没设置过；换头像 +1 ⇒ 缓存文件名跟着变 ✓）
+}
+
+// 登录/注册的结果（成功时带 token，失败时 msg 是给用户看的一句话）
+export struct AuthResult {
+    bool ok = false
+    string msg = ""
+    string token = ""
+    string username = ""
+    int uid = 0
+    int expires = 0
+    string nickname = ""
+    string bio = ""
+    int aver = 0
+}
+
+export func path(): string { return dirs.join(cfg.app_dir(), "account.json") }
+
+export func is_logged_in(Account a): bool { return a.token != "" }
+
+// ==================== 本次会话的登录态（"记住我"没勾时用）====================
+// 为什么需要：登录框里有「记住我」——
+//   勾选 ⇒ token 落盘，下次启动自动登录 ✓
+//   不勾 ⇒ **本次运行有效**、重启要重登（只把用户名/地址留给下次回填）
+//   如果只靠 account.json，不勾就得把 token 也写盘（等于勾了）⇒ 开关会变成假的 ✗
+var _memAcc = new Account()
+var _hasMem = false
+
+// 当前生效的账号：内存态优先（刚登录、且选择了"不记住"）
+export func current(): Account {
+    if _hasMem { return _memAcc }
+    return load()
+}
+
+// 登录 / 注册成功后调用：keep = 是否落盘
+export func remember(Account a, bool keep) {
+    _memAcc = a
+    _hasMem = true
+    if keep {
+        save(a)
+        return
+    }
+    // 不记住：只留"下次登录能回填"的字段，token 一律不落盘 ✓
+    Account b = new Account()
+    b.base = a.base
+    b.username = a.username
+    b.uid = a.uid
+    save(b)
+}
+
+// 会话内清掉内存态（登出 / 换账号时调）
+export func drop_mem() { _hasMem = false }
+
+// 地址规范化：空的回默认；没写协议就补 http://（用户多半只填 1.2.3.4:8090）
+export func normalize_base(string s): string {
+    string b = s.trim()
+    if b == "" { return DEFAULT_BASE }
+    if not b.has("://") { b = "http://" + b }
+    return b
+}
+
+// 拼 URL 时容忍 base 末尾多一个 /（不做字符串裁剪：Leno 的 string 是按字节+字符双语义，
+//   在 UTF-8 边界上少心一手就是乱码 ✗）
+func join_url(string base, string api): string {
+    if base.byte_len() > 0 and base.byte_slice(base.byte_len() - 1, base.byte_len() - 1) == "/" {
+        return base + api.byte_slice(1, api.byte_len() - 1)
+    }
+    return base + api
+}
+
+// ==================== 本地存取 ====================
+export func load(): Account {
+    Account a = new Account()
+    string p = path()
+    if not files.exists(p) { return a }
+    try {
+        var d = jsons.read_file(p) as Dict
+        if d == null { return a }
+        a.base = normalize_base(_str(d.get("base", DEFAULT_BASE)))
+        a.token = _str(d.get("token", ""))
+        a.username = _str(d.get("username", ""))
+        a.uid = _int(_str(d.get("uid", "0")))
+        a.expires = _int(_str(d.get("expires", "0")))
+        a.nickname = _str(d.get("nickname", ""))
+        a.bio = _str(d.get("bio", ""))
+        a.aver = _int(_str(d.get("aver", "0")))
+        if a.token == "" { a.base = normalize_base(_str(d.get("base", DEFAULT_BASE))) }
+    } catch e {
+        print("[account] 读取失败（按未登录处理）：" + _str(e))
+    }
+    return a
+}
+
+// 写盘：先写 .tmp 再覆盖（与 store.leno 同一套理由 —— 不能"写一半断电把登录态写坏"）
+export func save(Account a): bool {
+    try {
+        dirs.mkdir_p(cfg.app_dir())
+        string p = path()
+        string t = p + ".tmp"
+        Dict d = {version: 1, base: a.base, token: a.token, username: a.username,
+                  uid: a.uid, expires: a.expires,
+                  nickname: a.nickname, bio: a.bio, aver: a.aver}
+        files.write(t, jsons.encode(d))
+        if files.exists(p) { files.delete(p) }
+        files.write(p, files.read(t))
+        files.delete(t)
+        return true
+    } catch e {
+        print("[account] 写入失败：" + _str(e))
+        return false
+    }
+}
+
+// 登出 / 清账号：删文件 + 清内存态（不 leave 残留 token ✓）
+export func forget(): bool {
+    _hasMem = false
+    _memAcc = new Account()
+    try {
+        string p = path()
+        if files.exists(p) { files.delete(p) }
+        return true
+    } catch e {
+        print("[account] 删除失败：" + _str(e))
+        return false
+    }
+}
+
+// ==================== HTTP 小工具 ====================
+// 返回 statusCode = 0 表示"根本没连上"（DNS/拒绝连接/超时），与 4xx/5xx 区分开
+func do_post(string base, string api, string body, string token): Response {
+    HttpClient c = net.createClient()
+    if not c.isOk() {
+        Response bad = new Response()
+        bad.statusCode = 0
+        return bad
+    }
+    c.setTimeout(8000)
+    Array[string] hs = ["Content-Type: application/json", "Accept: application/json"]
+    if token != "" { hs.add("Authorization: Bearer " + token) }
+    c.addHeaders(hs)
+    Response r = c.post(join_url(base, api), body)
+    c.close()
+    return r
+}
+
+func do_get(string base, string api, string token): Response {
+    HttpClient c = net.createClient()
+    if not c.isOk() {
+        Response bad = new Response()
+        bad.statusCode = 0
+        return bad
+    }
+    c.setTimeout(8000)
+    Array[string] hs = ["Accept: application/json"]
+    if token != "" { hs.add("Authorization: Bearer " + token) }
+    c.addHeaders(hs)
+    Response r = c.get(join_url(base, api))
+    c.close()
+    return r
+}
+
+func err_text(Response r): string {
+    if r.statusCode == 0 { return "连不上服务器（检查地址 / 端口 / 服务是否在跑）" }
+    try {
+        var d = r.json()
+        if d != null {
+            string e = _str(d.get("error", ""))
+            if e != "" { return e }
+        }
+    } catch e0 {
+        // 错误体不是 JSON（反代返回的 HTML 错误页等）⇒ 退回状态码，别让用户只看到"失败"
+        return "HTTP " + _str(r.statusCode)
+    }
+    return "HTTP " + _str(r.statusCode)
+}
+
+// 解析响应里的 "user" 对象（服务端所有涉及用户的接口都回同一形状，见 server.leno 的 me_obj ✓）
+func fill_user(AuthResult out, Response r) {
+    var d = r.json()
+    if d == null { return }
+    var u = d.get("user") as Dict
+    if u == null { return }
+    out.uid = _int(_str(u.get("id", "0")))
+    out.username = _str(u.get("username", ""))
+    out.nickname = _str(u.get("nickname", ""))
+    out.bio = _str(u.get("bio", ""))
+    out.aver = _int(_str(u.get("aver", "0")))
+}
+
+// 从成功响应里填结果（login 与 register 的返回结构一致：{ok, token, expiresIn, user}）
+func fill_ok(AuthResult out, Response r): AuthResult {
+    var d = r.json()
+    if d == null {
+        out.msg = "服务器返回的不是 JSON"
+        return out
+    }
+    out.token = _str(d.get("token", ""))
+    out.expires = _int(_str(d.get("expiresIn", "0")))
+    fill_user(out, r)
+    out.ok = out.token != ""
+    if not out.ok { out.msg = "服务器没有返回 token" }
+    return out
+}
+
+// ==================== 接口 ====================
+export func login(string base, string user, string pass): AuthResult {
+    AuthResult out = new AuthResult()
+    string u = user.trim()
+    if u == "" or pass == "" {
+        out.msg = "用户名和密码都要填"
+        return out
+    }
+    string body = jsons.encode({username: u, password: pass})
+    Response r = do_post(normalize_base(base), "/api/login", body, "")
+    if not r.ok() {
+        out.msg = err_text(r)
+        return out
+    }
+    return fill_ok(out, r)
+}
+
+// 注册：★ 2026-11-03 加**密保**（question / answer）—— 丢密码时唯一的自助找回途径
+//   ⚠ 答案是**必填**的：老账号（没有密保）只能由管理员在服务端重置，别让新用户再踩一次
+export func register(string base, string user, string pass, string q, string ans): AuthResult {
+    AuthResult out = new AuthResult()
+    string u = user.trim()
+    if u == "" or pass == "" {
+        out.msg = "用户名和密码都要填"
+        return out
+    }
+    if q.trim() == "" or ans.trim() == "" {
+        out.msg = "密保问题和答案都要填（忘记密码时靠它找回）"
+        return out
+    }
+    string body = jsons.encode({username: u, password: pass, question: q.trim(), answer: ans.trim()})
+    Response r = do_post(normalize_base(base), "/api/register", body, "")
+    if not r.ok() {
+        out.msg = err_text(r)
+        return out
+    }
+    return fill_ok(out, r)
+}
+
+// 登出：先让服务端吊销 token，再删本地（服务端不可达也照样删本地 —— 用户点了登出就得登出 ✓）
+export func logout(Account a): bool {
+    if a.token != "" {
+        try {
+            Response r = do_post(a.base, "/api/logout", "{}", a.token)
+            if r.statusCode == 0 { print("[account] 服务端不可达，仅清本地登录态") }
+        } catch e {
+            print("[account] 登出请求失败（只清本地）：" + _str(e))
+        }
+    }
+    return forget()
+}
+
+// 由登录结果组装 Account（base 用规范化后的值，下次启动才不会又变回默认）
+export func to_account(string base, AuthResult r): Account {
+    Account a = new Account()
+    a.base = normalize_base(base)
+    a.token = r.token
+    a.username = r.username
+    a.uid = r.uid
+    a.expires = r.expires
+    a.nickname = r.nickname
+    a.bio = r.bio
+    a.aver = r.aver
+    return a
+}
+
+// ==================== 资料 / 头像 / 找回密码（★ 2026-11-03）====================
+
+// 拉一次最新资料：成功后把 nickname/bio/aver 更新进账号；
+//   401（token 失效）⇒ 清本地登录态，调用方按"未登录"重画（不要静默当成功 ✓）
+export func refresh(Account a): Account {
+    if a.token == "" { return a }
+    Response r = do_get(a.base, "/api/me", a.token)
+    if r.ok() {
+        try {
+            var d = r.json()
+            if d != null {
+                var u = d.get("user") as Dict
+                if u != null {
+                    a.uid = _int(_str(u.get("id", _str(a.uid))))
+                    a.nickname = _str(u.get("nickname", a.nickname))
+                    a.bio = _str(u.get("bio", a.bio))
+                    a.aver = _int(_str(u.get("aver", _str(a.aver))))
+                }
+            }
+        } catch e {
+            print("[account] 解析资料失败：" + _str(e))
+        }
+    } else if r.statusCode == 401 {
+        print("[account] token 已失效，清本地登录态")
+        a.token = ""
+        forget()
+    }
+    return a
+}
+
+// 改昵称 / 签名（id 与 username 不可改 —— 服务端也拒绝）
+export func update_profile(Account a, string nick, string bio): AuthResult {
+    AuthResult out = new AuthResult()
+    if a.token == "" { out.msg = "请先登录"; return out }
+    string body = jsons.encode({nickname: nick, bio: bio})
+    Response r = do_post(a.base, "/api/profile", body, a.token)
+    if not r.ok() { out.msg = err_text(r); return out }
+    fill_user(out, r)
+    out.ok = true
+    return out
+}
+
+// 上传头像（本地图片路径）：返回新版本号 >0 = 成功；-1 = 图太大；0 = 其它失败
+export func upload_avatar(Account a, string path): int {
+    if a.token == "" { return 0 }
+    string bytes = ""
+    try {
+        bytes = files.read(path)
+    } catch e {
+        print("[account] 读头像文件失败：" + _str(e))
+        return 0
+    }
+    if bytes.byte_len() < 64 { return 0 }
+    if bytes.byte_len() > 450000 {
+        print("[account] 头像太大（" + _str(bytes.byte_len()) + " 字节 > 450KB）")
+        return -1
+    }
+    // ⚠ to_base64 / from_base64 都是**字节串**口径（不是 Array[int]）⇒ 直接传，别再 to_bytes
+    string b64 = strings.to_base64(bytes)
+    Response r = do_post(a.base, "/api/avatar", jsons.encode({data: b64}), a.token)
+    if not r.ok() {
+        print("[account] 上传头像失败：" + err_text(r))
+        return 0
+    }
+    try {
+        var d = r.json()
+        if d != null { return _int(_str(d.get("aver", "0"))) }
+    } catch e {
+        print("[account] 解析头像回信失败：" + _str(e))
+    }
+    return 0
+}
+
+// 头像本地缓存路径：<cacheDir>/avatars/<uid>_<aver>.png
+//   没缓存就下载一次；文件名带版本号 ⇒ 换头像自然换文件（不会拿到旧图 ✓）
+//   返回 "" = 没有头像 / 下载失败（调用方退回"首字圆"）
+export func avatar_path(string base, int uid, int aver, string cacheDir): string {
+    if uid <= 0 or aver <= 0 or cacheDir == "" { return "" }
+    string dir = dirs.join(cacheDir, "avatars")
+    // 扩展名交给 SDL_image 按内容判断（服务端可能是 png 也可能 jpg）⇒ 固定用 .img 会认不出，
+    //   这里统一存成 .png 文件名（内容是 jpg 也能解码，扩展名只影响我们的命名 ✓）
+    string f = dirs.join(dir, _str(uid) + "_" + _str(aver) + ".png")
+    if files.exists(f) {
+        if files.read(f).byte_len() > 64 { return f }
+    }
+    try {
+        dirs.mkdir_p(dir)
+        string url = join_url(normalize_base(base), "/api/avatar/" + _str(uid))
+        int n = net.download(url, f)
+        if n > 64 { return f }
+    } catch e {
+        print("[account] 下载头像失败：" + _str(e))
+    }
+    return ""
+}
+
+// 用密保找回密码：{username, answer, password} ⇒ 服务端校验答案后改密码，并吊销全部 token
+export func reset(string base, string user, string ans, string pass): AuthResult {
+    AuthResult out = new AuthResult()
+    string u = user.trim()
+    if u == "" or ans.trim() == "" {
+        out.msg = "用户名和密保答案都要填"
+        return out
+    }
+    if pass.byte_len() < 6 {
+        out.msg = "新密码至少 6 位"
+        return out
+    }
+    string body = jsons.encode({username: u, answer: ans.trim(), password: pass})
+    Response r = do_post(normalize_base(base), "/api/reset", body, "")
+    if not r.ok() {
+        out.msg = err_text(r)
+        return out
+    }
+    out.ok = true
+    return out
+}

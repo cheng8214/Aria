@@ -1,0 +1,47 @@
+// test_account.leno — 账号链路的端到端自检（会**真的**打服务端，需先起 server）
+//
+// 跑法：
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090      // 另开一个窗口
+//   d:\CLeno\Leno\build\leno.exe tools\test_account.leno
+//
+// 断言的思路：每一步都打印 ok/msg，人工一眼能看出是哪一环断了；
+//   末尾「连不上服务器」那条用来确认错误提示是**人话**而不是空话 ✓
+import times
+import "../lib/account.leno" as acc
+
+main() {
+    string base = "http://127.0.0.1:8090"
+    string user = "tester_" + _str(_int(times.ms()) % 100000)
+
+    // ① 注册（重名 / 弱密码在服务端有校验，这里只走成功路径）
+    var r = acc.register(base, user, "secret123")
+    print("① register ok=" + _str(r.ok) + " uid=" + _str(r.uid) + " user=" + r.username + " msg=" + r.msg)
+
+    // ② 登录
+    var l = acc.login(base, user, "secret123")
+    print("② login    ok=" + _str(l.ok) + " tokenLen=" + _str(l.token.byte_len()) + " msg=" + l.msg)
+
+    // ③ 落盘 + 读回
+    acc.Account a = acc.to_account(base, l)
+    print("③ save     =" + _str(acc.save(a)))
+    acc.Account a2 = acc.load()
+    print("    reload   user=" + a2.username + " uid=" + _str(a2.uid)
+          + " tokenSame=" + _str(a2.token == l.token) + " base=" + a2.base)
+
+    // ④ 登出（服务端吊销 + 删本地）
+    print("④ logout   =" + _str(acc.logout(a2)))
+    acc.Account a3 = acc.load()
+    print("    after    loggedIn=" + _str(acc.is_logged_in(a3)))
+
+    // ⑤ 错误密码
+    var w = acc.login(base, user, "badpass")
+    print("⑤ badPass  ok=" + _str(w.ok) + " msg=" + w.msg)
+
+    // ⑥ 重复注册
+    var d = acc.register(base, user, "secret123")
+    print("⑥ dupReg   ok=" + _str(d.ok) + " msg=" + d.msg)
+
+    // ⑦ 连不上服务器（端口 9 一般没人监听）
+    var n = acc.login("http://127.0.0.1:9", "x", "y")
+    print("⑦ noServer ok=" + _str(n.ok) + " msg=" + n.msg)
+}

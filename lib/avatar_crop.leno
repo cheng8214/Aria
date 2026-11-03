@@ -1,0 +1,182 @@
+// avatar_crop.leno — 头像裁剪对话框（拖动选区域 / 滚轮缩放 / 圆框预览）
+// ----------------------------------------------------------------------------
+// 为什么要有它（用户要求）：
+//   直接上传原图 ⇒ 头像被"居中裁正方形"（见 avatar_util.shrink），
+//   用户的构图常常不在正中（人像偏左、月亮在角落）⇒ 裁出来就是歪的 ✗
+//   ⇒ 让用户自己拖、自己缩，画框中间的**圆**就是最终头像的可见区域 ✓
+//
+// 交互：
+//   · 鼠标拖动画布 ⇒ 平移图片
+//   · 滚轮             ⇒ 以画框中心缩放（0.2x ~ 8x）
+//   · 确定             ⇒ 把画框内容读成像素 → 存临时 JPG → 回调给调用方上传
+//   · 取消 / Esc / 关窗 ⇒ 回调空串
+//
+// 为什么"读方形而不是读圆形"：
+//   头像是**显示端**用 ImageView 的 radius 裁圆的（服务端只存方图）⇒
+//   这里读一个正方形（圆的外接方）就够，圆框只是给用户看的参考 ✓
+import "SDL3" as SDL3
+import dirs
+import files
+import times
+use SDL3.(Event, Renderer, TitleBar, Label, Button, HBox, VBox, Canvas, Scancode, Color)
+
+const int BOX = 400              // 画框边长（也是输出边长）
+const float MIN_SCALE = 0.15
+const float MAX_SCALE = 8.0
+
+// 模块级：纹理只可能有一份（同时只开一个裁剪窗）⇒ 用单元素数组承载（Leno 不支持可空模块级 Ptr）
+Array[Ptr[u8]] _texBox = []
+Array[float] _twBox = [0.0]
+Array[float] _thBox = [0.0]
+
+// onDone：裁好后回调临时 JPG 路径；取消 / 失败回调 ""（异步回调，不是返回值 ✓
+//   为什么异步：`runModal` 在主循环已跑时立即返回 ⇒ 拿不到"用户的最终选择"）
+export func pick(string src, func(string):void onDone) {
+    if src == "" or not files.exists(src) {
+        print("[crop] 源图不存在：" + src)
+        onDone("")
+        return
+    }
+    int dw = 460
+    int dh = 540
+    int tbH = SDL3.DIALOG_TB_H
+    var dlg = SDL3.createDialogWindow({title: "裁剪头像", w: dw, h: tbH + dh})
+    TitleBar tb = SDL3.dialogTitleBar(dlg, "裁剪头像")
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 12, spacing: 8})
+    dlg.setRootAt(root, 0, tb.get_h())
+
+    // 交互状态（闭包要按引用改 ⇒ 一律单元素数组 ✓）
+    Array[float] sc = [1.0]          // 当前缩放
+    Array[float] offX = [0.0]        // 相对画框中心的偏移
+    Array[float] offY = [0.0]
+    Array[bool] closing = [false]
+    Array[bool] capture = [false]    // 下一帧读像素
+    Array[bool] done = [false]       // 是否已经回调过（防重复）
+
+    Canvas cv = SDL3.createCanvas({w: BOX, h: BOX, bg_color: #201A24FF, border: false})
+    root.add(cv, {grow: 0, shrink: 0, basis: BOX, align: 3})
+
+    cv.on_draw(func(Renderer r, float x, float y, float w, float h) {
+        // 首次绘制时加载纹理（拿得到 renderer 的唯一时机）
+        if _texBox.len() == 0 {
+            var t = SDL3.loadImageTexture(r.handle, src)
+            if t != null {
+                var[float, float](tw, th) = r.getTextureSize(t)
+                if tw >= 1.0 and th >= 1.0 {
+                    _texBox.add(t)
+                    _twBox[0] = tw
+                    _thBox[0] = th
+                    // 初始缩放：短边正好盖满画框（cover）⇒ 一进来圆里就是满的，不空 ✓
+                    float cover = if tw < th then w / tw else h / th
+                    sc[0] = cover
+                } else {
+                    SDL3.destroyTexture(t)
+                }
+            } else {
+                print("[crop] 解码失败：" + SDL3.getError())
+            }
+        }
+        // ⚠ 别写 `var tex = if ... then ptr else null`（两个分支类型不同 ⇒ 推断成 any，报警告 ✓）
+        if _texBox.len() > 0 {
+            var tex = _texBox[0]
+            if tex != null {
+                float tw = _twBox[0]
+                float th = _thBox[0]
+                float dw2 = tw * sc[0]
+                float dh2 = th * sc[0]
+                float dx = x + w / 2.0 - dw2 / 2.0 + offX[0]
+                float dy = y + h / 2.0 - dh2 / 2.0 + offY[0]
+                r.drawTextureFromTo(tex, 0.0, 0.0, tw, th, dx, dy, dw2, dh2)
+            }
+        }
+        // 圆框：画框内切圆，白色 2px 描边（**capture 时不画**，免得白圈被截进头像 ✓）
+        if not capture[0] {
+            float r0 = w / 2.0 - 6.0
+            r.setColor(#FFFFFFFF)
+            r.drawRoundedRect(x + w / 2.0 - r0, y + h / 2.0 - r0, r0 * 2.0, r0 * 2.0, r0)
+        }
+        if capture[0] {
+            capture[0] = false
+            var s = r.readPixelsAt(_int(x), _int(y), _int(w), _int(h))
+            string out = ""
+            if s != null {
+                string tmp = dirs.join(_tmpdir(), "aria_crop_" + _str(_int(times.ms())) + ".jpg")
+                // q=85：400×400 的动漫图实测 200KB→120KB 量级，肉眼几乎无差（服务端上限 400KB ✓）
+                if SDL3.saveImageJPG(s, tmp, 85) { out = tmp }
+                else { print("[crop] 保存裁剪图失败：" + SDL3.getError()) }
+            } else {
+                print("[crop] 读像素失败：" + SDL3.getError())
+            }
+            if not done[0] {
+                done[0] = true
+                onDone(out)
+            }
+            closing[0] = true
+        }
+    })
+
+    cv.on_drag(func(float cxp, float cyp, float dx, float dy) {
+        offX[0] = offX[0] + dx
+        offY[0] = offY[0] + dy
+        SDL3.markFrameRedraw()
+    })
+    cv.on_wheel(func(float wx, float wy, float dx, float dy) {
+        float f = if dy > 0.0 then 1.12 else 0.89
+        sc[0] = sc[0] * f
+        if sc[0] < MIN_SCALE { sc[0] = MIN_SCALE }
+        if sc[0] > MAX_SCALE { sc[0] = MAX_SCALE }
+        SDL3.markFrameRedraw()
+    })
+
+    Label hint = SDL3.dialogLabel("拖动图片调整位置 · 滚轮缩放 · 圆内即头像", 11)
+    root.add(hint, {grow: 0, shrink: 0, basis: 20, align: 1})
+
+    HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 34, pad_x: 0, pad_y: 0, spacing: 10})
+    Button cancelBtn = SDL3.createButton({text: "取消", w: 120, h: 34, type: "dark", font_size: 12})
+    Button okBtn = SDL3.createButton({text: "使用这张", w: 140, h: 34, type: "primary", font_size: 12})
+    row.add(cancelBtn, {grow: 0, shrink: 0, basis: 120, align: 1})
+    row.add(okBtn, {grow: 0, shrink: 0, basis: 140, align: 1})
+    root.add(row, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+    cancelBtn.on_click(func() {
+        if not done[0] { done[0] = true; onDone("") }
+        closing[0] = true
+        dlg.requestClose()
+    })
+    okBtn.on_click(func() {
+        capture[0] = true
+        SDL3.markFrameRedraw()
+    })
+    tb.on_close(func() {
+        if not done[0] { done[0] = true; onDone("") }
+        closing[0] = true
+        dlg.requestClose()
+    })
+
+    SDL3.runModal(dlg,
+        func(Event ev): bool {
+            if ev.isQuit() { return false }
+            if ev.isWindowClose() {
+                if not done[0] { done[0] = true; onDone("") }
+                closing[0] = true
+                return false
+            }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+                if not done[0] { done[0] = true; onDone("") }
+                closing[0] = true
+                return false
+            }
+            if closing[0] { return false }
+            return true
+        },
+        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+
+    // 收尾：纹理归还（窗口关掉后不再用）
+    if _texBox.len() > 0 {
+        SDL3.destroyTexture(_texBox[0])
+        _texBox = []
+        _twBox[0] = 0.0
+        _thBox[0] = 0.0
+    }
+    SDL3.markFrameRedraw()
+}

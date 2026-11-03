@@ -80,7 +80,9 @@ export struct Settings {
 }
 
 // 配置目录（平台判断只此一处）
-func app_dir(): string {
+//   ★ 2026-11-03 export：`account.leno` 要把 account.json 放在同一个目录里
+//     —— 与其在那边再抄一遍平台判断，不如复用这一处（路径规则改动只需改这里 ✓）
+export func app_dir(): string {
     if _os() == "windows" {
         return dirs.join(_env_or("APPDATA", _tmpdir()), "Aria")
     }

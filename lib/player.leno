@@ -233,6 +233,14 @@ export struct Player {
     bool resizePending = false
     // ----- 「搜索结果」入口 + 上次搜索的快照（切页后还能点回来 ✓）-----
     Button searchBtn
+    // ----- 侧栏顶部「账号」入口（★ 2026-11-03）-----
+    //   头像圆 + 名字：未登录 = 粉色圆 + "点击登录"；登录后 = 名字首字 + 用户名 ✓
+    //   点它打开「设置 → 账号」页（登录/注册/退出都在那里，见 settings_win.leno）
+    Button accAvatar
+    Button accName
+    // 头像图（ImageView 的 radius 会把**图片本身**裁圆；Button 只圆角化背景 ⇒ 方图会露角 ✗）
+    //   两者叠在同一个 AnchorBox 里：有图显图，没图显首字圆 ✓
+    ImageView accImg
     // ----- 下载列表（侧栏第二个入口；队列数据在 lib/downloads.leno 的协议里）-----
     Button dlBtn
     Array[Array[string]] dlJobs = []      // 行：[id, 歌名, 歌手, 状态, 说明, 格式, 已下, 总]（会落盘 ✓）

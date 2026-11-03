@@ -246,6 +246,7 @@ extend pl.Player {
     func open_settings() {
         string def = dirs.join(dirs.script_dir(), "cache")
         // 页签图标：常规=齿轮、下载=download、外观=pifu（皮肤 ✓ 48×48 源图按 1/3 显示为 16）
+        //   ★ 2026-11-03：「账号」页没有专属图标（传空 ⇒ 只显示文字；settings_win 内部会补齐数组 ✓）
         Array[string] icons = [ui.ico("setting.png"), ui.ico("download.png"), ui.ico("pifu.png")]
         cfgwin.show(def, icons, func(cfgset.Settings s) {
             apply_settings(s)

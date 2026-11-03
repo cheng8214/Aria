@@ -1,0 +1,478 @@
+// server.leno — Aria 账号服务端（P0：注册 / 登录 / 校验 / 登出）
+// ----------------------------------------------------------------------------
+// 跑法（开发机）：
+//   d:\CLeno\Leno\build\leno.exe server\server.leno                    // 127.0.0.1:8090
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090               // 换端口
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090 0.0.0.0       // 允许内网穿透直连
+//
+// 数据库：server/data/aria.db（首启自动建表，无需手工初始化）
+//
+// 为什么这样设计：
+//   · 鉴权走 **Bearer token**：桌面客户端没有浏览器 cookie 语境，也不该有 CSRF 问题；
+//     同时兼容 cookie（用浏览器/curl 调试时方便，见 token_of）
+//   · 密码 = 随机 salt + sha256("v1:" + salt + ":" + pass)。**够用但不算理想**：
+//     真正该用 PBKDF2/argon2，而 LenoCrypto 目前没有（README 里列为「待收录」）。
+//     ⇒ 表里连 `kdf` 一起存，将来换算法时按 kdf 值做**逐用户迁移**，不用清库重注册 ✓
+//   · 所有 SQL 一律 `?` 占位 + 绑定（见 run/all/first），用户名/密码里带 `'` `--` 都只是数据
+//   · 单线程 `http.serve`：先求正确与好调试（用户量是"自己 + 朋友"）。
+//     要换 `serveWorkers` 时有一条硬约束 —— **每个 worker 必须自己 open 一份 DB**
+//     （sqlite3 句柄是 Ptr，不能跨线程），且模块级 GDB 是共享变量，得改成线程局部
+//   · 登录/注册有限流（同一 IP 每分钟 20 次），挡住最朴素的撞库/刷号
+import times
+import dirs
+import files
+import jsons
+import strings
+import "HTTP" as http
+import "Crypto" as crypto
+import "UUID" as uuid
+import "sqlite3" as sqlite3
+use sqlite3.Statement
+
+const VERSION = "0.1.0"
+const TOKEN_TTL = 30 * 24 * 3600      // token 30 天（桌面端"记住我"，不用天天登）
+const RL_LIMIT = 20                   // 同一 IP / 每分钟允许的登录+注册次数
+const KDF_TAG = "sha256-1"            // 密码方案标识（换算法时靠它做迁移，见文件头）
+
+// 模块级连接：单线程模型下安全。多线程改造见文件头最后一条
+var GDB = sqlite3.openMemory()
+var RL = {}                           // 限流桶："ip#分钟" -> 次数（单线程，无需锁）
+
+// ==================== SQL 小工具（全部绑定参数）====================
+// ⚠ 统一 `column_text` 取值：SQLite 对 INTEGER 列调 column_text 也会给十进制文本，
+//   这里只在文本层面流转、需要数字时再 _int()，避免"某列类型变了整块逻辑崩"
+func all(string sql, Array params): Array[Dict] {
+    Array[Dict] out = []
+    GDB.queryWithParams(sql, params, func(Statement s): bool {
+        Dict d = {}
+        for 0:s.columnCount() - 1 to i { d.set(s.columnName(i), s.column_text(i)) }
+        out.add(d)
+        return true
+    })
+    return out
+}
+
+func first(string sql, Array params): Dict {
+    Dict d = {}
+    GDB.queryWithParams(sql, params, func(Statement s): bool {
+        for 0:s.columnCount() - 1 to i { d.set(s.columnName(i), s.column_text(i)) }
+        return false                      // 只要第一行
+    })
+    return d
+}
+
+func run(string sql, Array params): int {
+    var st = GDB.prepare(sql)
+    if not st.isOk() { return -1 }
+    for 0:params.len() - 1 to i { st.bind(i + 1, params[i]) }
+    var rc = st.step()
+    st.finalize()
+    return rc
+}
+
+func nowSec(): int { return _int(times.now()) }
+
+// ==================== 密码 / token ====================
+func hashPass(string salt, string pass): string {
+    return crypto.sha256("v1:" + salt + ":" + pass)
+}
+
+// 32 位随机 token：uuid.v4 已含 32 位随机 hex，再拼 12 位短 id 提高熵
+func newToken(): string { return uuid.v4() + uuid.short(12) }
+
+// 用户名规则：3–20 位字母/数字/下划线（照留言板那条，客户端也照抄一份做即时校验）
+func validName(string s): bool {
+    if s.byte_len() < 3 or s.byte_len() > 20 { return false }
+    for s.to_bytes() to b {
+        if b >= 48 and b <= 57 { continue }        // 0-9
+        if b >= 65 and b <= 90 { continue }        // A-Z
+        if b >= 97 and b <= 122 { continue }       // a-z
+        if b == 95 { continue }                    // _
+        return false
+    }
+    return true
+}
+
+// 删过期 token（每次登录顺手清一次，否则 tokens 表只增不减 ⇒ 久跑后查询变慢）
+func purgeTokens() { run("DELETE FROM tokens WHERE expires <= ?", [nowSec()]) }
+
+func issueToken(int uid, Dict req): string {
+    purgeTokens()
+    string t = newToken()
+    string ua = _str(http.header(req, "user-agent", ""))
+    if ua.byte_len() > 120 { ua = strings.byte_slice(ua, 0, 119) }
+    run("INSERT INTO tokens(token, uid, created, expires, ua) VALUES(?, ?, ?, ?, ?)",
+        [t, uid, nowSec(), nowSec() + TOKEN_TTL, ua])
+    return t
+}
+
+// 两种携带方式：`Authorization: Bearer <token>` 优先，其次 cookie `sid`
+func token_of(Dict req): string {
+    string h = _str(http.header(req, "authorization", ""))
+    if h.has("Bearer ") { return h.byte_slice(7, h.byte_len() - 1) }
+    return _str(http.cookie(req, "sid", ""))
+}
+
+// 鉴权检查器（只注册一次）：返回用户名 / 空串（= 未登录或 token 过期）
+func auth_check(Dict req): string {
+    string t = token_of(req)
+    if t == "" { return "" }
+    var r = first("SELECT u.username AS name FROM tokens k JOIN users u ON u.id = k.uid "
+                  + "WHERE k.token = ? AND k.expires > ?", [t, nowSec()])
+    if r.len() == 0 { return "" }
+    return _str(r.get("name", ""))
+}
+
+// ★ 2026-11-03：密保答案归一化（去首尾空白 + 转小写）——
+//   用户不会记得自己当初写没写大写，"北京" 与 "beijing" 的差异不该导致找不回密码 ✓
+func norm_answer(string s): string {
+    return strings.trim(s).to_lower()
+}
+
+// 大端 4 字节读（PNG 的 IHDR 宽高就是这个口径）
+func be32(Array[int] b, int off): int {
+    if off + 3 >= b.len() { return 0 }
+    return (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]
+}
+
+// 头像目录：data/avatars/<uid>_<ver>.<png|jpg>
+//   文件名带版本号 ⇒ 换头像 URL 就变，客户端可以放心长缓存（见 api_avatar_get 的 Cache-Control ✓）
+func avatar_dir(): string { return dirs.join(dirs.join(dirs.script_dir(), "data"), "avatars") }
+
+// ==================== 响应助手 ====================
+func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
+func err401(string msg): Dict { return http.jsonStatus(401, {ok: false, error: msg}) }
+func err409(string msg): Dict { return http.jsonStatus(409, {ok: false, error: msg}) }
+
+// 请求体按 JSON 解析；坏 JSON / 空 body ⇒ 空 Dict（调用方按"字段缺失"统一回 400）
+func body_json(Dict req): Dict {
+    string body = _str(req.get("body", ""))
+    if body.len() == 0 { return {} }
+    try {
+        var d = jsons.decode(body)
+        var dd = d as Dict
+        if dd != null { return dd }
+    } catch e {
+        print("[body] JSON 解析失败：" + _str(e))
+    }
+    return {}
+}
+
+// ==================== 限流 ====================
+// 只盯"会写库 + 会被爆破"的两个接口；读接口不限（否则正常使用会被误伤）
+func rl_hit(string ip): bool {
+    int win = nowSec() / 60
+    string key = ip + "#" + _str(win)
+    int n = _int(_str(RL.get(key, 0)))
+    if n >= RL_LIMIT { return true }
+    RL.set(key, n + 1)
+    // 桶只增不减会吃内存 ⇒ 超过一定规模整体清空（限流精度损失几秒，无所谓）
+    if RL.len() > 4000 { RL = {} }
+    return false
+}
+
+// 全局管道：访问日志 + 登录/注册限流（返回 null = 放行）
+func guard(Dict req): Dict {
+    string m = _str(req["method"])
+    string p = _str(req["path"])
+    string ip = _str(req.get("remote", ""))
+    var t = times.format(times.now(), "%H:%M:%S")
+    print("[" + t + "] " + m + " " + p)
+    if p == "/api/login" or p == "/api/register" {
+        if rl_hit(ip) { return http.jsonStatus(429, {ok: false, error: "请求太频繁，稍后再试"}) }
+    }
+    return null
+}
+
+// ==================== 接口 ====================
+func health(Dict req): Dict {
+    var n = first("SELECT COUNT(*) AS n FROM users", [])
+    return http.json({ok: true, service: "aria-server", version: VERSION,
+                      users: _int(_str(n.get("n", "0"))), db: "sqlite3"})
+}
+
+// POST /api/register  {"username","password","question","answer"} → {ok, token, expiresIn, user}
+//   ★ 2026-11-03：注册必填密保（q + answer）—— 没密保就没法自助找回密码，
+//     而桌面端用户丢密码后**没有别的路**（没有邮箱/手机号体系）。答案与密码一样加盐哈希 ✓
+func api_register(Dict req): Dict {
+    var b = body_json(req)
+    string name = _str(b.get("username", "")).trim()
+    string pass = _str(b.get("password", ""))
+    string q = _str(b.get("question", "")).trim()
+    string ans = norm_answer(_str(b.get("answer", "")))
+    if not validName(name) { return err400("用户名需 3-20 位字母/数字/下划线") }
+    if pass.byte_len() < 6 { return err400("密码至少 6 位") }
+    if pass.byte_len() > 128 { return err400("密码太长（≤128 字节）") }
+    if q.byte_len() < 2 or q.byte_len() > 60 { return err400("密保问题需 2-60 字节") }
+    if ans.byte_len() < 2 or ans.byte_len() > 60 { return err400("密保答案需 2-60 字节") }
+
+    if first("SELECT id FROM users WHERE username = ?", [name]).len() > 0 {
+        return err409("用户名已被占用")
+    }
+    string salt = uuid.short(16)
+    string asalt = uuid.short(16)
+    int now = nowSec()
+    run("INSERT INTO users(username, salt, kdf, pass_hash, created, last_login, q, a_salt, a_hash) "
+        + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [name, salt, KDF_TAG, hashPass(salt, pass), now, now, q, asalt, hashPass(asalt, ans)])
+    int uid = GDB.lastInsertRowid()
+    if uid <= 0 { return http.jsonStatus(500, {ok: false, error: "建号失败（数据库写入异常）"}) }
+    string tok = issueToken(uid, req)
+    print("[register] " + name + " (uid=" + _str(uid) + ")")
+    return http.json({ok: true, token: tok, expiresIn: TOKEN_TTL, user: me_obj(user_row(name))})
+}
+
+// POST /api/login  {"username":"x","password":"y"}  → {ok, token, expiresIn, user}
+func api_login(Dict req): Dict {
+    var b = body_json(req)
+    string name = _str(b.get("username", "")).trim()
+    string pass = _str(b.get("password", ""))
+    if name == "" or pass == "" { return err400("用户名和密码都要填") }
+
+    var u = first("SELECT id, salt, kdf, pass_hash FROM users WHERE username = ?", [name])
+    // 用户名不存在与密码错给同一条报错（不泄露"这个号存不存在"）
+    if u.len() == 0 { return err401("用户名或密码不对") }
+    string salt = _str(u.get("salt", ""))
+    if hashPass(salt, pass) != _str(u.get("pass_hash", "")) { return err401("用户名或密码不对") }
+
+    int uid = _int(_str(u.get("id", "0")))
+    run("UPDATE users SET last_login = ? WHERE id = ?", [nowSec(), uid])
+    string tok = issueToken(uid, req)
+    print("[login] " + name + " (uid=" + _str(uid) + ")")
+    return http.json({ok: true, token: tok, expiresIn: TOKEN_TTL, user: me_obj(user_row(name))})
+}
+
+// 统一的「用户资料」形状（register / login / me / profile 都回这一份 ⇒ 客户端只认一种 ✓）
+//   ⚠ id 是**服务端分配、不可改**的（客户端只读展示）；username 也不可改（改名等于换号）
+func me_obj(Dict u): Dict {
+    string un = _str(u.get("username", ""))
+    string nick = _str(u.get("nickname", ""))
+    if nick == "" { nick = un }                     // 没设昵称 ⇒ 显示用户名
+    return {id: _int(_str(u.get("id", "0"))), username: un, nickname: nick,
+            bio: _str(u.get("bio", "")), aver: _int(_str(u.get("aver", "0"))),
+            question: _str(u.get("q", "")),
+            created: _int(_str(u.get("created", "0"))),
+            lastLogin: _int(_str(u.get("last_login", "0")))}
+}
+
+func user_row(string name): Dict {
+    return first("SELECT id, username, created, last_login, nickname, bio, aver, q "
+                 + "FROM users WHERE username = ?", [name])
+}
+
+// GET /api/me（需鉴权）→ 当前用户资料
+func api_me(Dict req): Dict {
+    string name = _str(req["user"])
+    var u = user_row(name)
+    if u.len() == 0 { return err401("用户已不存在") }
+    // P0 只有账号；P1 会在这里补 listens / downloads 计数
+    return http.json({ok: true, user: me_obj(u)})
+}
+
+// POST /api/profile（需鉴权）{"nickname":"…","bio":"…"} → 最新资料
+//   只允许改这两项；id / username / 头像走各自的路（头像另有大字段，见 /api/avatar ✓）
+func api_profile(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = body_json(req)
+    string nick = _str(b.get("nickname", "")).trim()
+    string bio = _str(b.get("bio", "")).trim()
+    if nick.byte_len() > 24 { return err400("昵称最多 24 字节") }
+    if bio.byte_len() > 120 { return err400("签名最多 120 字节") }
+    run("UPDATE users SET nickname = ?, bio = ? WHERE username = ?", [nick, bio, name])
+    var u = user_row(name)
+    if u.len() == 0 { return err401("用户已不存在") }
+    return http.json({ok: true, user: me_obj(u)})
+}
+
+// POST /api/avatar（需鉴权）{"data":"<base64>"} → {ok, aver}
+//   为什么走 base64 而不是 multipart：客户端只有 JSON 通道（web_net），
+//   multipart 要在应用里手搓边界，收益不值。限 600KB（base64 后）≈ 450KB 原图，头像足够 ✓
+func api_avatar_upload(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = body_json(req)
+    string b64 = _str(b.get("data", ""))
+    if b64 == "" { return err400("缺少 data（base64 图片）") }
+    if b64.byte_len() > 600000 { return err400("图片太大（base64 后 ≤600KB）") }
+
+    // ⚠ `strings.from_base64` 直接回**字节串**（不是 Array[int]）——
+    //   要按字节判魔数就先 `.to_bytes()`，写文件时用原串（files.write 是按字节写 ✓）
+    string raw = ""
+    try { raw = strings.from_base64(b64) } catch e { return err400("base64 解码失败") }
+    var rb = raw.to_bytes()
+    if rb.len() < 64 { return err400("图片太小（可能不是有效图片）") }
+    // ★ 2026-11-03：**解码后**再验一次大小 —— 只卡 base64 长度是不够的（换个编码就绕过去 ✗）
+    //   客户端会先压到 192×192（通常 10~20KB），这里的 400KB 是"万一没压/压不动"的兜底 ✓
+    if rb.len() > 400000 { return err400("图片太大（原图 ≤400KB，客户端会先压缩）") }
+    string ext = ""
+    if rb[0] == 0x89 and rb[1] == 0x50 { ext = "png" }              // \x89PNG
+    else if rb[0] == 0xFF and rb[1] == 0xD8 { ext = "jpg" }         // JPEG SOI
+    if ext == "" { return err400("只支持 PNG / JPG") }
+    // PNG 顺手校验像素尺寸（IHDR 在固定偏移：16..19 宽、20..23 高，大端）
+    //   JPEG 的尺寸要扫 SOF 段，成本不值 —— 靠 400KB 体积上限兜住即可 ✓
+    if ext == "png" and rb.len() >= 24 {
+        int pw = be32(rb, 16)
+        int ph = be32(rb, 20)
+        if pw <= 0 or ph <= 0 or pw > 1024 or ph > 1024 {
+            return err400("图片尺寸超限（≤1024×1024）")
+        }
+    }
+
+    var u = first("SELECT id, avatar, aver FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    int ver = _int(_str(u.get("aver", "0"))) + 1
+    string dir = avatar_dir()
+    dirs.mkdir_p(dir)
+    string fn = _str(uid) + "_" + _str(ver) + "." + ext
+    try {
+        files.write(dirs.join(dir, fn), raw)
+    } catch e {
+        print("[avatar] 写文件失败：" + _str(e))
+        return http.jsonStatus(500, {ok: false, error: "服务端保存头像失败"})
+    }
+    // 删旧文件（否则每换一次就多一份）；删不掉不影响主流程 ✓
+    string old = _str(u.get("avatar", ""))
+    if old != "" and old != fn {
+        try { files.delete(dirs.join(dir, old)) } catch e { print("[avatar] 删旧图失败：" + _str(e)) }
+    }
+    run("UPDATE users SET avatar = ?, aver = ? WHERE id = ?", [fn, ver, uid])
+    print("[avatar] " + name + " → " + fn)
+    return http.json({ok: true, aver: ver})
+}
+
+// GET /api/avatar/:uid（公开）→ 图片字节
+//   不鉴权：客户端用 ImageView/curl 直接拉图，带 Authorization 头很麻烦；
+//   头像本身不是隐私（只有别人知道 uid 才能取，而 uid 只出现在公开资料里 ✓）
+func api_avatar_get(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    int uid = _int(_str(pr.get("uid", "0")))
+    if uid <= 0 { return http.status(404, "bad uid") }
+    var u = first("SELECT avatar FROM users WHERE id = ?", [uid])
+    if u.len() == 0 { return http.status(404, "no such user") }
+    string fn = _str(u.get("avatar", ""))
+    if fn == "" { return http.status(404, "no avatar") }
+    string p = dirs.join(avatar_dir(), fn)
+    if not files.exists(p) { return http.status(404, "avatar file missing") }
+    string bytes = files.read(p)
+    string ct = if fn.has(".png") then "image/png" else "image/jpeg"
+    // 文件名带版本号（换头像就是新 URL）⇒ 可以长缓存
+    return {status: 200, body: bytes, contentType: ct,
+            headers: {"Cache-Control": "public, max-age=31536000"}}
+}
+
+// POST /api/reset（公开）{"username","answer","password"} → 改密码
+//   密保答案错与用户名不存在回**同一句**（不泄露账号是否存在 ✓）；
+//   改密码后**吊销该用户全部 token** —— 别的设备必须重新登录（想想"密码被盗后改密"的场景 ✓）
+func api_reset(Dict req): Dict {
+    var b = body_json(req)
+    string name = _str(b.get("username", "")).trim()
+    string ans = norm_answer(_str(b.get("answer", "")))
+    string pass = _str(b.get("password", ""))
+    if name == "" or ans == "" { return err400("用户名和密保答案都要填") }
+    if pass.byte_len() < 6 { return err400("新密码至少 6 位") }
+
+    var u = first("SELECT id, a_salt, a_hash FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return err401("用户名或密保答案不对") }
+    string asalt = _str(u.get("a_salt", ""))
+    if asalt == "" { return err401("该账号没有设置密保，无法自助找回（请联系管理员）") }
+    if hashPass(asalt, ans) != _str(u.get("a_hash", "")) { return err401("用户名或密保答案不对") }
+
+    int uid = _int(_str(u.get("id", "0")))
+    string salt = uuid.short(16)
+    run("UPDATE users SET salt = ?, kdf = ?, pass_hash = ? WHERE id = ?",
+        [salt, KDF_TAG, hashPass(salt, pass), uid])
+    run("DELETE FROM tokens WHERE uid = ?", [uid])
+    print("[reset] " + name + " (uid=" + _str(uid) + ") 已重置密码")
+    return http.json({ok: true})
+}
+
+// POST /api/logout（需鉴权）→ 吊销当前 token
+func api_logout(Dict req): Dict {
+    string t = token_of(req)
+    if t != "" { run("DELETE FROM tokens WHERE token = ?", [t]) }
+    return http.json({ok: true})
+}
+
+// ==================== 建表 ====================
+// 老库补列：SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS ⇒ 直接执行，列已存在时返回错误码，
+//   这里**故意忽略返回值**（不做异常处理也是因为 exec 本身不抛）。新库由 CREATE 一次建全 ✓
+func ensure_col(string sql) { GDB.exec(sql) }
+
+func init_schema() {
+    GDB.exec("CREATE TABLE IF NOT EXISTS users ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "username TEXT UNIQUE NOT NULL,"
+        + "salt TEXT NOT NULL,"
+        + "kdf TEXT NOT NULL,"
+        + "pass_hash TEXT NOT NULL,"
+        + "created INTEGER NOT NULL,"
+        + "last_login INTEGER NOT NULL DEFAULT 0,"
+        + "nickname TEXT NOT NULL DEFAULT '',"
+        + "bio TEXT NOT NULL DEFAULT '',"
+        + "avatar TEXT NOT NULL DEFAULT '',"
+        + "aver INTEGER NOT NULL DEFAULT 0,"
+        + "q TEXT NOT NULL DEFAULT '',"
+        + "a_salt TEXT NOT NULL DEFAULT '',"
+        + "a_hash TEXT NOT NULL DEFAULT '')")
+    // ★ 2026-11-03：密保（找回密码）+ 个人资料 + 头像 —— 老库（只有 6 列）要补上
+    ensure_col("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN aver INTEGER NOT NULL DEFAULT 0")
+    ensure_col("ALTER TABLE users ADD COLUMN q TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN a_salt TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN a_hash TEXT NOT NULL DEFAULT ''")
+    // uid 上不设外键：SQLite 默认不校验外键，写了也只是装饰，还拖慢插入
+    GDB.exec("CREATE TABLE IF NOT EXISTS tokens ("
+        + "token TEXT PRIMARY KEY,"
+        + "uid INTEGER NOT NULL,"
+        + "created INTEGER NOT NULL,"
+        + "expires INTEGER NOT NULL,"
+        + "ua TEXT NOT NULL DEFAULT '')")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_tokens_uid ON tokens(uid)")
+    // WAL：读写不互相阻塞（后面上报接口会频繁写，先开好）
+    GDB.exec("PRAGMA journal_mode=WAL")
+}
+
+main() {
+    sqlite3.initialize()
+    var args = _args()
+    int port = 8090
+    string host = "127.0.0.1"
+    if args.len() > 0 { port = _int(_str(args[0])) }
+    if args.len() > 1 { host = _str(args[1]) }
+
+    string dbDir = dirs.join(dirs.script_dir(), "data")
+    dirs.mkdir_p(dbDir)
+    string dbPath = dirs.join(dbDir, "aria.db")
+    GDB = sqlite3.open(dbPath)
+    if not GDB.isOk() {
+        print("打开数据库失败：" + GDB.errmsg())
+        return
+    }
+    GDB.busyTimeout(3000)
+    init_schema()
+
+    var app = http.newApp()
+    http.auth(app, auth_check)            // 只注册一次；路由标 auth: true 即可
+    http.before(app, guard)
+    var n = http.routes(app, [
+        {method: "GET",  path: "/health",       handler: health},
+        {method: "GET",  path: "/api/health",   handler: health},
+        {method: "POST", path: "/api/register", handler: api_register},
+        {method: "POST", path: "/api/login",    handler: api_login},
+        {method: "POST", path: "/api/reset",    handler: api_reset},          // 密保找回密码（公开）
+        {method: "GET",  path: "/api/me",       handler: api_me,     auth: true},
+        {method: "POST", path: "/api/logout",   handler: api_logout, auth: true},
+        {method: "POST", path: "/api/profile",  handler: api_profile, auth: true},
+        {method: "POST", path: "/api/avatar",   handler: api_avatar_upload, auth: true},
+        {method: "GET",  path: "/api/avatar/:uid", handler: api_avatar_get}   // 公开（ImageView 直接拉）
+    ])
+    if n != 10 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+
+    print("Aria 服务端 v" + VERSION + "  库：" + dbPath)
+    print("  监听 http://" + host + ":" + _str(port))
+    print("  试一下：curl http://127.0.0.1:" + _str(port) + "/health")
+    var r = http.serve(app, host, port)
+    if not (r["ok"] as bool) { print("启动失败：" + _str(r.get("err", ""))) }
+}

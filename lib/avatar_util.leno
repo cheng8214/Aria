@@ -1,0 +1,68 @@
+// avatar_util.leno — 头像压缩（上传前把大图缩成小方图）
+// ----------------------------------------------------------------------------
+// 为什么必须压：
+//   用户随手一张手机照片就是 3000×4000、好几 MB，base64 之后还要 ×1.37 ⇒
+//   请求体直接上 10MB（服务端要么放宽上限、要么被一张头像拖垮内存 ✗）
+//   而头像在界面上最大只用 66px（资料页）/ 30px（侧栏）⇒ 缩到 192 足够，
+//   高 DPI 也清晰，体积通常 8~20KB ✓
+//
+// 做法照 `tools/shrink_bg.leno`（同一个已验证的套路：借隐藏窗口的渲染器做缩放 + 取像素）：
+//   loadImageTexture → drawTextureFromTo（**中心裁正方形**，不拉伸变形）→ readPixelsAt → saveImageJPG
+//   ⚠ 框架没有 surface 级缩放 API，所以只能借渲染器；窗口用 HIDDEN 标志，不抢焦点 ✓
+import "SDL3" as SDL3
+import dirs
+import files
+import times
+use SDL3.WindowFlag
+
+// 返回压缩后的临时 JPG 路径；"" = 失败（调用方退回原图 / 直接报错）
+//   size：输出边长（px），内部夹到 64..512
+export func shrink(string src, int size): string {
+    if src == "" or not files.exists(src) { return "" }
+    int target = size
+    if target < 64 { target = 64 }
+    if target > 512 { target = 512 }
+
+    var win = SDL3.createWindow({title: "avatar-shrink", w: target, h: target,
+                                 flags: WindowFlag.HIDDEN})
+    if not win.ok {
+        print("[avatar] 缩图窗口创建失败：" + SDL3.getError())
+        return ""
+    }
+    var r = SDL3.createRenderer(win.getHandle())
+    var tex = SDL3.loadImageTexture(r.handle, src)
+    if tex == null {
+        // 解码失败多为"不是图片"（选错文件）或格式不支持 —— 交给调用方提示 ✓
+        print("[avatar] 图片解码失败：" + SDL3.getError())
+        win.destroy()
+        return ""
+    }
+
+    string out = ""
+    var[float, float](tw, th) = r.getTextureSize(tex)
+    if tw >= 1.0 and th >= 1.0 {
+        // 中心裁正方形：短边为准，长边两侧各裁掉一半 ⇒ 头像不会变形 ✓
+        float side = if tw < th then tw else th
+        float sx = (tw - side) / 2.0
+        float sy = (th - side) / 2.0
+        // 白底：PNG 的透明区在 JPG 里会变黑边（头像多为不透明图，白底最不突兀 ✓）
+        r.clearColor(#FFFFFFFF)
+        r.drawTextureFromTo(tex, sx, sy, side, side, 0.0, 0.0, _float(target), _float(target))
+        var s = r.readPixelsAt(0, 0, target, target)
+        if s != null {
+            string tmp = dirs.join(_tmpdir(), "aria_avatar_" + _str(_int(times.ms())) + ".jpg")
+            if SDL3.saveImageJPG(s, tmp, 88) { out = tmp }
+            else { print("[avatar] 保存缩图失败：" + SDL3.getError()) }
+        } else {
+            print("[avatar] 读像素失败：" + SDL3.getError())
+        }
+    } else {
+        print("[avatar] 取图片尺寸失败：" + SDL3.getError())
+    }
+
+    // 按创建的逆序释放（纹理 → 渲染器 → 窗口），否则每换一次头像就漏一套 ✓
+    SDL3.destroyTexture(tex)
+    r.destroy()
+    win.destroy()
+    return out
+}

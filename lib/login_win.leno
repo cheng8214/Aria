@@ -1,0 +1,511 @@
+// login_win.leno — 独立账号窗：登录 / 注册（含密保）/ 找回密码 / 个人资料
+// ----------------------------------------------------------------------------
+// 为什么不放在设置里（2026-11-03 用户反馈）：
+//   「登录」是高频、有明确目的的动作，塞进设置第 4 页要多点两下 ✗
+//   ⇒ 登录/注册在本文件；设置里只留「改服务端地址」（见 settings_win.leno）
+//
+// ★ 2026-11-03 第二轮（用户要求）：
+//   · 注册必填**密保**（问题 + 答案）⇒ 忘记密码可以自助找回
+//   · 登录后点侧栏头像进**个人资料**：昵称 / 签名 / 头像可改，id 只读展示（服务端分配）
+//
+// 结构（同一个窗口，按登录态二选一）：
+//   ① 未登录 ⇒ 页签「登录」/「注册」，另有「找回密码」面板（点忘记密码? 切换）
+//   ② 已登录 ⇒ 圆形头像 + 昵称 + @username + ID + 签名 + 编辑区
+//
+// 骨架照 settings_win.leno：createDialogWindow → dialogTitleBar → setRootAt → runModal
+import "SDL3" as SDL3
+import "sdl_filedialog" as fdlg
+import "./account.leno" as acc
+import "./avatar_crop.leno" as avcrop
+import "./ui_kit.leno" as ui
+import files
+import strings
+use SDL3.(Event, Renderer, TitleBar, Label, Button, Edit, HBox, VBox, AnchorBox, ImageView,
+          Scancode, TabControl, CheckBox, Color)
+
+// 与 aria.leno / settings_win.leno 同一套色（账号窗独立成模块，先本地定义）
+const Color TRANS = #00000000
+const Color ACCENT = #E76F9BFF
+const Color TXT = #35262BFF
+const Color TXT_MID = #77646DFF
+const Color LINE = #E8D5DEFF
+const Color ERR_BG = #FDE7E7FF
+const Color ERR_TX = #C0392BFF
+const Color OK_BG = #E8F7ECFF
+const Color OK_TX = #2E7D32FF
+const Color BUSY_BG = #F3E6ECFF
+
+func trim_text(string s): string {
+    if s == null { return "" }
+    return strings.trim(s)
+}
+
+// 圆形头像按钮：有图就显示图（radius = d/2 裁圆），没图就显示用户名首字 ✓
+func make_avatar(acc.Account a, string imgPath, float d): Button {
+    string ch = "?"
+    if a.nickname != "" { ch = a.nickname.slice(0, 0) }
+    else if a.username != "" { ch = a.username.slice(0, 0) }
+    if imgPath != "" {
+        return SDL3.createButton({w: d, h: d, radius: d / 2.0, image_path: imgPath,
+                                  image_size: d, padding: 0.0,
+                                  bg_color: ACCENT, hover_color: ACCENT,
+                                  border: false, shadow: false})
+    }
+    return SDL3.createButton({text: ch, w: d, h: d, radius: d / 2.0,
+                              font_size: d * 0.42, padding: 0.0,
+                              bg_color: ACCENT, hover_color: ACCENT,
+                              text_color: #FFFFFFFF, border: false, shadow: false})
+}
+
+// onChanged：登录 / 注册 / 退出 / 改资料成功后回调（调用方据此刷新侧栏头像 ✓）
+export func show(func():void onChanged = null) {
+    acc.Account cur = acc.current()          // 内存态优先（"记住我"没勾时只活在本次运行 ✓）
+    bool logged = acc.is_logged_in(cur)
+    string cacheDir = ui.cacheRoot()
+    string curAvatar = if logged then acc.avatar_path(cur.base, cur.uid, cur.aver, cacheDir) else ""
+
+    int dw = 420
+    // 已登录：卡片 + 表单行；签名改多行（64px）后再加高 ✓
+    int dh = if logged then 396 else 424
+    int tbH = SDL3.DIALOG_TB_H
+    var dlg = SDL3.createDialogWindow({title: if logged then "个人资料" else "登录", w: dw, h: tbH + dh})
+    TitleBar tb = SDL3.dialogTitleBar(dlg, if logged then "个人资料" else "登录 Aria")
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 14, spacing: 6})
+    dlg.setRootAt(root, 0, tb.get_h())
+
+    // 闭包里改局部变量可能按值捕获 ⇒ 用单元素数组（本仓库既有套路 ✓）
+    Array[bool] closing = [false]
+    Array[string] avatarPath = [curAvatar]     // 当前头像本地路径（"" = 用首字）
+    Array[acc.Account] meBox = [cur]
+
+    // 状态条：失败浅红 / 成功浅绿 / 进行中浅粉灰（用户反馈"登录失败太不明显" ✓）
+    HBox statusBar = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 28, pad_x: 10, pad_y: 0,
+                                      spacing: 0, bg_color: TRANS, bg_radius: 8})
+    Label statusLbl = SDL3.createLabel({text: "", font_size: 11.5, text_color: TXT_MID})
+    statusBar.add(statusLbl, {grow: 1, shrink: 1, align: 1})
+    root.add(statusBar, {grow: 0, shrink: 0, basis: 28, align: 3})
+    statusLbl.set_text(if logged then "资料会同步到服务端" else "登录后，听歌 / 下载记录会同步到你的账号")
+
+    if logged {
+        // ==================== 视图 ②：个人资料 ====================
+        // ---- ① 资料卡：头像在左、资料在右，ID 沉到卡片右下角 ----
+        //   为什么改成卡片：原来"头像 / 昵称 / @账号 / ID / 签名"五行居中堆叠，
+        //   像表单错误页；卡片 + 左对齐信息块才有"个人主页"的感觉（用户反馈 ✓）
+        int cardW = dw - 40
+        VBox card = SDL3.createVBox({x: 0, y: 0, w: _float(cardW), h: 104, pad_x: 14, pad_y: 12,
+                                     spacing: 4, bg_color: #FFFFFFB4, bg_radius: 12})
+        HBox head = SDL3.createHBox({x: 0, y: 0, w: _float(cardW - 28), h: 66, pad_x: 0, pad_y: 0,
+                                     spacing: 14})
+        // 头像用 ImageView 而不是 Button 的 image：**Button 只圆角化背景、图片还是方的** ✗
+        //   （Application 里踩过：头像看着是方图）⇒ ImageView 的 radius 会把图本身裁圆 ✓
+        //   没图时退回"昵称首字"的圆（Button），两者叠在同一个 AnchorBox 里按需显隐
+        string ch0 = if cur.nickname != "" then cur.nickname.slice(0, 0) else cur.username.slice(0, 0)
+        AnchorBox avWrap = SDL3.createAnchorBox({x: 0, y: 0, w: 66, h: 66})
+        ImageView avImg = SDL3.createImageView({w: 66, h: 66, radius: 33,
+                                                image_path: if avatarPath[0] != "" then avatarPath[0] else "",
+                                                bg_color: ACCENT})
+        avImg.set_visible(avatarPath[0] != "")
+        avWrap.add(avImg, {left: 0, top: 0, w: 66, h: 66})
+        Button avTxt = SDL3.createButton({text: ch0, w: 66, h: 66, radius: 33, font_size: 26,
+                                          padding: 0.0, bg_color: ACCENT, hover_color: ACCENT,
+                                          text_color: #FFFFFFFF, border: false, shadow: false})
+        avTxt.set_visible(avatarPath[0] == "")
+        avWrap.add(avTxt, {left: 0, top: 0, w: 66, h: 66})
+        // ★ 2026-11-03：头像本身就是"更换头像"的按钮（原来的“更换头像…”按钮已删 ✓）
+        //   盖一层透明 Button 当点击层：ImageView 不收点击，这样"图 / 首字"两种状态都能点 ✓
+        Button avHit = SDL3.createButton({w: 66, h: 66, radius: 33, padding: 0.0,
+                                          bg_color: TRANS, hover_color: #FFFFFF38,
+                                          border: false, shadow: false, tip: "点击更换头像"})
+        avWrap.add(avHit, {left: 0, top: 0, w: 66, h: 66})
+        head.add(avWrap, {grow: 0, shrink: 0, basis: 66, align: 1})
+
+        // ⚠ 这四行必须**左对齐**（align: 0）：之前用了居中（align: 1），
+        //   结果昵称/@账号/签名 各自居中、跟左边头像完全不成一条线，看着就是"歪的" ✗
+        //   ID 也并进这一列（原来单独一行居中横在卡片底部，更乱）
+        VBox info = SDL3.createVBox({x: 0, y: 0, w: _float(cardW - 28 - 66 - 14), h: 78,
+                                     pad_x: 0, pad_y: 0, spacing: 2})
+        Label nmLbl = SDL3.createLabel({text: cur.nickname, font_size: 17, text_color: TXT})
+        info.add(nmLbl, {grow: 0, shrink: 0, basis: 26, align: 0})
+        Label atLbl = SDL3.createLabel({text: "@" + cur.username, font_size: 11, text_color: TXT_MID})
+        info.add(atLbl, {grow: 0, shrink: 0, basis: 16, align: 0})
+        Label bioLbl = SDL3.createLabel({text: if cur.bio != "" then cur.bio else "还没有签名",
+                                         font_size: 11, text_color: TXT_MID})
+        info.add(bioLbl, {grow: 0, shrink: 0, basis: 16, align: 0})
+        // ID 只读：并进同一列做最后一行小字（"服务端分配、不可修改"写在这里说明白 ✓）
+        Label idLbl = SDL3.createLabel({text: "ID " + _str(cur.uid) + " · 服务端分配，不可修改",
+                                        font_size: 10, text_color: TXT_MID})
+        info.add(idLbl, {grow: 0, shrink: 0, basis: 14, align: 0})
+        head.add(info, {grow: 1, shrink: 1, align: 1})
+        card.add(head, {grow: 0, shrink: 0, basis: 78, align: 1})
+        root.add(card, {grow: 0, shrink: 0, basis: 110, align: 3})
+
+        root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+        // ---- ② 表单行：「标签在左、输入框在右」----
+        //   原来只有 placeholder 当标签 ⇒ 一填上内容就不知道这栏是什么（用户反馈 ✓）
+        HBox nRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 34, pad_x: 0, pad_y: 0, spacing: 8})
+        nRow.add(SDL3.createLabel({text: "昵称", font_size: 12, text_color: TXT_MID}),
+                 {grow: 0, shrink: 0, basis: 62, align: 1})
+        Edit nickEdit = SDL3.createEdit({text: cur.nickname, w: _float(cardW - 70), h: 34, font_size: 12,
+                                         pad_x: 12.0, radius: 8, placeholder: "最多 24 字节"})
+        nRow.add(nickEdit, {grow: 1, shrink: 1, align: 1})
+        root.add(nRow, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+        // 签名改**多行**（用户要求）：一句话常常写不完，单行只能左右滚动，看不到全貌 ✗
+        HBox bRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 64, pad_x: 0, pad_y: 0, spacing: 8})
+        bRow.add(SDL3.createLabel({text: "签名", font_size: 12, text_color: TXT_MID}),
+                 {grow: 0, shrink: 0, basis: 62, align: 1})
+        Edit bioEdit = SDL3.createEdit({text: cur.bio, w: _float(cardW - 70), h: 64, font_size: 12,
+                                        pad_x: 12.0, radius: 8, multiline: true,
+                                        placeholder: "一句话介绍自己（≤120 字节，可换行）"})
+        bRow.add(bioEdit, {grow: 1, shrink: 1, align: 1})
+        root.add(bRow, {grow: 0, shrink: 0, basis: 64, align: 3})
+
+        // ---- ③ 动作行：只留主操作（"更换头像"已经挪到头像本身 ✓）----
+        HBox actions = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 36, pad_x: 0, pad_y: 0, spacing: 10})
+        actions.add(SDL3.createLabel({text: "点头像可更换（可拖动 / 缩放）", font_size: 10.5, text_color: TXT_MID}),
+                    {grow: 1, shrink: 1, align: 1})
+        Button saveBtn = SDL3.createButton({text: "保存修改", w: 150, h: 36, font_size: 12.5, radius: 8,
+                                            bg_color: ACCENT, hover_color: #F08CB0FF,
+                                            text_color: #FFFFFFFF})
+        actions.add(saveBtn, {grow: 0, shrink: 0, basis: 150, align: 1})
+        root.add(actions, {grow: 0, shrink: 0, basis: 36, align: 3})
+
+        // ---- ④ 底部：退出（左、淡红字）+ 关闭（右、描边）----
+        HBox foot = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 32, pad_x: 0, pad_y: 0, spacing: 10})
+        Button outBtn = SDL3.createButton({text: "退出登录", w: 96, h: 32, font_size: 12, radius: 8,
+                                           bg_color: #FFFFFFB4, hover_color: #FFF3F3FF,
+                                           border_color: #F0C9C9FF, text_color: ERR_TX})
+        Button clsBtn = SDL3.createButton({text: "关闭", w: 96, h: 32, font_size: 12, radius: 8,
+                                           bg_color: #FFFFFFB4, hover_color: #FFFFFFFF,
+                                           border_color: LINE, text_color: TXT_MID})
+        foot.add(outBtn, {grow: 0, shrink: 0, basis: 96, align: 1})
+        foot.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+        foot.add(clsBtn, {grow: 0, shrink: 0, basis: 96, align: 1})
+        root.add(foot, {grow: 0, shrink: 0, basis: 32, align: 3})
+
+        saveBtn.on_click(func() {
+            statusBar.set_bg_color(BUSY_BG)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("正在保存…")
+            saveBtn.set_enabled(false)
+            SDL3.markFrameRedraw()
+            var r = acc.update_profile(meBox[0], nickEdit.get_text(), bioEdit.get_text())
+            saveBtn.set_enabled(true)
+            if r.ok {
+                acc.Account a = meBox[0]
+                a.nickname = r.nickname
+                a.bio = r.bio
+                meBox[0] = a
+                acc.remember(a, true)               // 改资料 ⇒ 一定是"已记住"状态（token 在手上 ✓）
+                nmLbl.set_text(a.nickname)
+                bioLbl.set_text(if a.bio != "" then a.bio else "还没有签名")
+                statusBar.set_bg_color(OK_BG)
+                statusLbl.set_text_color(OK_TX)
+                statusLbl.set_text("资料已保存")
+                if onChanged != null { onChanged() }
+            } else {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("保存失败：" + r.msg)
+            }
+            SDL3.markFrameRedraw()
+        })
+        avHit.on_click(func() {
+            fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
+                if paths == null or paths.len() == 0 { return }
+                // 选完文件先进**裁剪窗**（拖 / 滚轮缩放 / 圆框所见即所得），裁好才上传 ✓
+                avcrop.pick(paths[0], func(string cropped) {
+                    if cropped == "" {
+                        statusBar.set_bg_color(TRANS)
+                        statusLbl.set_text_color(TXT_MID)
+                        statusLbl.set_text("已取消头像选择")
+                        SDL3.markFrameRedraw()
+                        return
+                    }
+                    statusBar.set_bg_color(BUSY_BG)
+                    statusLbl.set_text_color(TXT_MID)
+                    statusLbl.set_text("正在上传头像…")
+                    SDL3.markFrameRedraw()
+                    // 裁剪输出是 400×400 方图（显示端按圆裁）⇒ 体积本来就只有几十 KB ✓
+                    int ver = acc.upload_avatar(meBox[0], cropped)
+                    try { files.delete(cropped) } catch e { print("[avatar] 删裁剪图失败：" + _str(e)) }
+                    if ver <= 0 {
+                        statusBar.set_bg_color(ERR_BG)
+                        statusLbl.set_text_color(ERR_TX)
+                        statusLbl.set_text("头像上传失败：只支持 PNG / JPG，尺寸不超过 1024×1024")
+                    } else {
+                    acc.Account a = meBox[0]
+                    a.aver = ver
+                    meBox[0] = a
+                    acc.remember(a, true)
+                    string np = acc.avatar_path(a.base, a.uid, ver, cacheDir)
+                    if np != "" {
+                        avatarPath[0] = np
+                        avImg.set_image(np)          // 立刻换图（不必关窗重开 ✓）
+                        avImg.set_visible(true)
+                        avTxt.set_visible(false)
+                    }
+                    statusBar.set_bg_color(OK_BG)
+                    statusLbl.set_text_color(OK_TX)
+                    statusLbl.set_text("头像已更新")
+                    if onChanged != null { onChanged() }
+                    }
+                    SDL3.markFrameRedraw()
+                })                                // avcrop.pick 回调闭合
+            }, {default_location: ""})            // 文件选择回调闭合
+        })
+        outBtn.on_click(func() {
+            acc.logout(meBox[0])
+            if onChanged != null { onChanged() }
+            statusBar.set_bg_color(OK_BG)
+            statusLbl.set_text_color(OK_TX)
+            statusLbl.set_text("已退出登录")
+            closing[0] = true
+            SDL3.markFrameRedraw()
+            dlg.requestClose()
+        })
+        clsBtn.on_click(func() {
+            closing[0] = true
+            dlg.requestClose()
+        })
+    } else {
+        // ==================== 视图 ①：登录 / 注册 / 找回密码 ====================
+        int innerW = dw - 40
+        int paneH = 350
+        TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(innerW), h: _float(paneH),
+                                                 tabs: ["登录", "注册"], active: 0,
+                                                 tab_h: 42, font_size: 14.5,
+                                                 // 下划线页签：激活项不能有底色（有底色就成了胶囊 ✗）
+                                                 underline: true, tab_radius: 0.0,
+                                                 bg_color: TRANS, border: false,
+                                                 bar_color: TRANS, tab_color: TRANS,
+                                                 active_color: TRANS,
+                                                 text_color: TXT_MID,
+                                                 active_text_color: ACCENT,
+                                                 accent_color: ACCENT})
+        root.add(tabs, {grow: 0, shrink: 0, basis: _float(paneH), align: 3})
+
+        // ---- 页 0：登录 ----
+        Edit userEdit = SDL3.createEdit({text: cur.username, w: _float(innerW), h: 42, font_size: 13,
+                                         pad_x: 14.0, radius: 8, placeholder: "请输入账号",
+                                         tip: "3-20 位字母 / 数字 / 下划线"})
+        tabs.addToPage(0, userEdit, 0, 26)
+        Edit passEdit = SDL3.createEdit({text: "", w: _float(innerW), h: 42, font_size: 13,
+                                         pad_x: 14.0, radius: 8, password: true,
+                                         placeholder: "请输入密码",
+                                         tip: "只用于本次登录请求；本地仅保存 token"})
+        tabs.addToPage(0, passEdit, 0, 84)
+        Button loginBtn = SDL3.createButton({text: "立即登录", w: _float(innerW), h: 44,
+                                             font_size: 14, radius: 8,
+                                             bg_color: ACCENT, hover_color: #F08CB0FF,
+                                             text_color: #FFFFFFFF})
+        tabs.addToPage(0, loginBtn, 0, 144)
+        CheckBox remember = SDL3.createCheckBox({text: "记住我（下次自动登录）", checked: true,
+                                                 box: 16, gap: 8, font_size: 12})
+        tabs.addToPage(0, remember, 0, 212)
+        Button forgotBtn = SDL3.createButton({text: "忘记密码?", w: 120, h: 24,
+                                              font_size: 12, align: "right", padding: 2.0,
+                                              bg_color: TRANS, hover_color: TRANS,
+                                              text_color: ACCENT, border: false, shadow: false})
+        forgotBtn.set_tip("用注册时设的密保问题找回")
+        tabs.addToPage(0, forgotBtn, innerW - 120, 206)
+
+        // ---- 页 1：注册（含密保）----
+        Edit rUser = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                      pad_x: 14.0, radius: 8,
+                                      placeholder: "账号（3-20 位字母/数字/下划线）"})
+        tabs.addToPage(1, rUser, 0, 8)
+        Edit rPass = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                      pad_x: 14.0, radius: 8, password: true,
+                                      placeholder: "密码（至少 6 位）"})
+        tabs.addToPage(1, rPass, 0, 54)
+        Edit rPass2 = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                       pad_x: 14.0, radius: 8, password: true,
+                                       placeholder: "再输入一次密码"})
+        tabs.addToPage(1, rPass2, 0, 100)
+        // 密保：问题 + 答案（★ 忘记密码唯一的自助途径，必填）
+        Edit rQ = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                   pad_x: 14.0, radius: 8,
+                                   placeholder: "密保问题，如：我的第一只猫叫什么",
+                                   tip: "忘记密码时用它验证身份，请填只有你知道的答案"})
+        tabs.addToPage(1, rQ, 0, 146)
+        Edit rA = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                   pad_x: 14.0, radius: 8,
+                                   placeholder: "密保答案（不区分大小写）"})
+        tabs.addToPage(1, rA, 0, 192)
+        Button regBtn = SDL3.createButton({text: "立即注册", w: _float(innerW), h: 42,
+                                           font_size: 14, radius: 8,
+                                           bg_color: ACCENT, hover_color: #F08CB0FF,
+                                           text_color: #FFFFFFFF})
+        tabs.addToPage(1, regBtn, 0, 244)
+
+        // ---- 找回密码面板（与 tabs 同位置，登录后隐藏 tabs 显示它）----
+        VBox resetPane = SDL3.createVBox({x: 0, y: 0, w: _float(innerW), h: _float(paneH),
+                                          pad_x: 0, pad_y: 0, spacing: 8})
+        root.add(resetPane, {grow: 0, shrink: 0, basis: _float(paneH), align: 3})
+        resetPane.set_visible(false)
+
+        Label resetHint = SDL3.createLabel({text: "输入注册时的账号、密保答案和新密码",
+                                            font_size: 12, text_color: TXT_MID})
+        resetPane.add(resetHint, {grow: 0, shrink: 0, basis: 20, align: 0})
+        Edit rsUser = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                       pad_x: 14.0, radius: 8, placeholder: "账号"})
+        resetPane.add(rsUser, {grow: 0, shrink: 0, basis: 38, align: 0})
+        Edit rsAns = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                      pad_x: 14.0, radius: 8,
+                                      placeholder: "密保答案（注册时填的那个）"})
+        resetPane.add(rsAns, {grow: 0, shrink: 0, basis: 38, align: 0})
+        Edit rsPass = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                       pad_x: 14.0, radius: 8, password: true,
+                                       placeholder: "新密码（至少 6 位）"})
+        resetPane.add(rsPass, {grow: 0, shrink: 0, basis: 38, align: 0})
+        HBox rsRow = SDL3.createHBox({x: 0, y: 0, w: _float(innerW), h: 42, pad_x: 0, pad_y: 0, spacing: 10})
+        Button rsBtn = SDL3.createButton({text: "重置密码", w: 160, h: 42, font_size: 13, radius: 8,
+                                          bg_color: ACCENT, hover_color: #F08CB0FF,
+                                          text_color: #FFFFFFFF})
+        Button rsBack = SDL3.createButton({text: "返回登录", w: 120, h: 42, type: "dark", font_size: 12})
+        rsRow.add(rsBtn, {grow: 0, shrink: 0, basis: 160, align: 1})
+        rsRow.add(rsBack, {grow: 0, shrink: 0, basis: 120, align: 1})
+        resetPane.add(rsRow, {grow: 0, shrink: 0, basis: 42, align: 0})
+        resetPane.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+        // ---- 行为 ----
+        loginBtn.on_click(func() {
+            if trim_text(userEdit.get_text()) == "" or passEdit.get_text() == "" {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("账号和密码都要填")
+                SDL3.markFrameRedraw()
+                return
+            }
+            statusBar.set_bg_color(BUSY_BG)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("正在登录…")
+            loginBtn.set_text("登录中…")
+            loginBtn.set_enabled(false)
+            SDL3.markFrameRedraw()
+            // ⚠ 同步 HTTP：本机 / 内网穿透通常 <300ms；服务端在远端时可改成线程 + 回信
+            var r = acc.login(cur.base, userEdit.get_text(), passEdit.get_text())
+            loginBtn.set_text("立即登录")
+            loginBtn.set_enabled(true)
+            if r.ok {
+                acc.Account a = acc.to_account(cur.base, r)
+                acc.remember(a, remember.is_checked())
+                if onChanged != null { onChanged() }
+                statusBar.set_bg_color(OK_BG)
+                statusLbl.set_text_color(OK_TX)
+                statusLbl.set_text("登录成功：" + a.nickname)
+                SDL3.markFrameRedraw()
+                closing[0] = true
+                dlg.requestClose()
+            } else {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("登录失败：" + r.msg)
+                SDL3.markFrameRedraw()
+            }
+        })
+        regBtn.on_click(func() {
+            string u = trim_text(rUser.get_text())
+            string p = rPass.get_text()
+            string q = trim_text(rQ.get_text())
+            string an = trim_text(rA.get_text())
+            if u == "" or p == "" or q == "" or an == "" {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("账号 / 密码 / 密保问题和答案都要填")
+                SDL3.markFrameRedraw()
+                return
+            }
+            if p != rPass2.get_text() {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("两次输入的密码不一致")
+                SDL3.markFrameRedraw()
+                return
+            }
+            statusBar.set_bg_color(BUSY_BG)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("正在注册…")
+            regBtn.set_text("注册中…")
+            regBtn.set_enabled(false)
+            SDL3.markFrameRedraw()
+            var r = acc.register(cur.base, u, p, q, an)
+            regBtn.set_text("立即注册")
+            regBtn.set_enabled(true)
+            if r.ok {
+                acc.Account a = acc.to_account(cur.base, r)
+                acc.remember(a, true)            // 注册即登录，默认记住（注册页没有勾选框 ✓）
+                if onChanged != null { onChanged() }
+                statusBar.set_bg_color(OK_BG)
+                statusLbl.set_text_color(OK_TX)
+                statusLbl.set_text("注册成功：" + a.nickname)
+                SDL3.markFrameRedraw()
+                closing[0] = true
+                dlg.requestClose()
+            } else {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("注册失败：" + r.msg)
+                SDL3.markFrameRedraw()
+            }
+        })
+        forgotBtn.on_click(func() {
+            tabs.set_visible(false)
+            resetPane.set_visible(true)
+            rsUser.set_text(userEdit.get_text())     // 把已填的账号带过去，少打一次 ✓
+            statusBar.set_bg_color(TRANS)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("用密保答案重置密码；成功后需重新登录")
+            SDL3.markFrameRedraw()
+        })
+        rsBack.on_click(func() {
+            resetPane.set_visible(false)
+            tabs.set_visible(true)
+            statusBar.set_bg_color(TRANS)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("登录后，听歌 / 下载记录会同步到你的账号")
+            SDL3.markFrameRedraw()
+        })
+        rsBtn.on_click(func() {
+            statusBar.set_bg_color(BUSY_BG)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("正在重置…")
+            rsBtn.set_enabled(false)
+            SDL3.markFrameRedraw()
+            var r = acc.reset(cur.base, rsUser.get_text(), rsAns.get_text(), rsPass.get_text())
+            rsBtn.set_enabled(true)
+            if r.ok {
+                statusBar.set_bg_color(OK_BG)
+                statusLbl.set_text_color(OK_TX)
+                statusLbl.set_text("密码已重置，请用新密码登录")
+                resetPane.set_visible(false)
+                tabs.set_visible(true)
+                userEdit.set_text(trim_text(rsUser.get_text()))
+                passEdit.set_text("")
+            } else {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("重置失败：" + r.msg)
+            }
+            SDL3.markFrameRedraw()
+        })
+    }
+
+    tb.on_close(func() {
+        closing[0] = true
+        dlg.requestClose()
+    })
+
+    SDL3.runModal(dlg,
+        func(Event ev): bool {
+            if ev.isQuit() { return false }
+            if ev.isWindowClose() { closing[0] = true; return false }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            if closing[0] { return false }
+            return true
+        },
+        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+    SDL3.markFrameRedraw()
+}

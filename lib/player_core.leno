@@ -40,6 +40,8 @@ import "./settings.leno" as cfgset
 import "./session.leno" as session
 use session.PlaySession
 import "./settings_win.leno" as cfgwin
+import "./account.leno" as acc
+import "./login_win.leno" as loginwin
 import "./probes.leno" as probe
 import "./library.leno" as lib
 import "./row_view.leno" as rv
@@ -340,16 +342,35 @@ extend pl.Player {
                                 pad_x: 12, pad_y: 14, spacing: 2, bg_color: pl.C_SIDE})
         body.add(side, {grow: 0, shrink: 0, basis: pl.SIDE_W, align: 3})
 
-        // ---- 品牌行：主色圆 + 名字（参考图左上的圆形头像位 ✓）----
+        // ---- 品牌行 = 账号入口（★ 2026-11-03 用户要求：这里要有头像，点了能登录）----
+        //   位置本来就是"圆形头像位"，直接拿来当入口最自然：
+        //     未登录 = 粉色圆（音符图标）+ "点击登录"
+        //     已登录 = 圆里换成用户名**首字** + 右侧用户名（服务端 P0 没有头像上传，
+        //              用首字当默认头像是 GitHub identicon 那套思路：先有"这是我的"感觉 ✓）
+        //   两者都点 ⇒ 设置里的「账号」页（open_settings(3)，登录/注册/退出都在那）
         HBox brand = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 34,
                                       pad_x: 0, pad_y: 0, spacing: 9})
-        Button logo = SDL3.createButton({image_path: ui.ico("music.png"), image_size: 16,
-                                         w: 30, h: 30, radius: 15,
-                                         bg_color: pl.C_ACCENT, hover_color: pl.C_ACCENT,
-                                         padding: 0.0, border: false, shadow: false})
-        brand.add(logo, {grow: 0, shrink: 0, basis: 30, align: 1})
-        brand.add(ui.lbl("Aria", 15, pl.C_TXT, true), {grow: 1, shrink: 1, align: 1})
+        // 头像叠层：ImageView 负责"把图裁成圆"，Button 负责"圆底 + 首字 + 点击"（二者按需显隐）
+        //   ⚠ 不能用 Button 的 image 显示头像：Button 只圆角化**背景**，图片本身是方的 ⇒ 四角露底 ✗
+        AnchorBox avWrap = SDL3.createAnchorBox({x: 0, y: 0, w: 30, h: 30})
+        accImg = SDL3.createImageView({w: 30, h: 30, radius: 15, bg_color: pl.C_ACCENT})
+        accImg.set_visible(false)
+        avWrap.add(accImg, {left: 0, top: 0, w: 30, h: 30})
+        accAvatar = SDL3.createButton({image_path: ui.ico("music.png"), image_size: 16,
+                                       w: 30, h: 30, radius: 15, font_size: 14,
+                                       bg_color: pl.C_ACCENT, hover_color: #FFFFFF40,
+                                       padding: 0.0, border: false, shadow: false, tip: "账号"})
+        accAvatar.on_click(func() { open_login() })
+        avWrap.add(accAvatar, {left: 0, top: 0, w: 30, h: 30})
+        brand.add(avWrap, {grow: 0, shrink: 0, basis: 30, align: 1})
+        accName = SDL3.createButton({text: "", font_size: 13.5, align: "left", h: 30,
+                                     bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                     padding: 4.0, radius: 8,
+                                     border: false, shadow: false, tip: "登录 / 查看账号"})
+        accName.on_click(func() { open_login() })
+        brand.add(accName, {grow: 1, shrink: 1, align: 1})
         side.add(brand, {grow: 0, shrink: 0, basis: 46, align: 3})
+        refresh_account_ui()               // 启动时按磁盘上的登录态先画一次 ✓
 
         // ---- 主导航（图标 + 文字，选中 = 浅粉胶囊 + 主色字 ✓）----
         //   分成三段建：①首页 ②「我的音乐」组 +（下载 / 搜索结果）③「发现」组
@@ -414,6 +435,50 @@ extend pl.Player {
 
         // ---- 底部：弹性空隙（「更多」按钮已去掉，没接任何功能 ✓ 2026-10-26）----
         side.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+    }
+
+    // 打开登录 / 账号窗口（侧栏头像的入口）
+    //   未登录 ⇒ 登录表单；已登录 ⇒ 账号信息 + 退出登录（判断在 login_win.show 内部 ✓）
+    //   关窗后再刷一次侧栏：登录成功时窗口里会回调 onChanged，这里兜底"被 Esc 关掉"的情况
+    func open_login() {
+        loginwin.show(func() { refresh_account_ui() })
+        refresh_account_ui()
+    }
+
+    // 侧栏账号入口按登录态刷新（启动 / 登录 / 注册 / 退出后都调它）
+    //   ⚠ 头像圆里放"用户名首字"：Button 纯文字默认居中（ALIGN_CENTER）⇒ 30px 圆里正好一个字 ✓
+    func refresh_account_ui() {
+        var a = acc.current()
+        if acc.is_logged_in(a) {
+            string nm = if a.nickname != "" then a.nickname else a.username
+            // ★ 2026-11-03：有头像就显示头像图（服务端版本号变了会重新下载 ⇒ 换头像立刻生效）
+            //   没有就退回"昵称首字"的圆 —— 两种都能用，不强求用户传图 ✓
+            string ap = acc.avatar_path(a.base, a.uid, a.aver, ui.cacheRoot())
+            if ap != "" {
+                accImg.set_image(ap)
+                accImg.set_visible(true)
+                accAvatar.set_text("")
+                accAvatar.set_image("")
+                accAvatar.set_bg_color(pl.C_TRANS)      // 点击层透明 ⇒ 露出下面的头像图 ✓
+            } else {
+                accImg.set_visible(false)
+                accAvatar.set_bg_color(pl.C_ACCENT)
+                accAvatar.set_text("")
+                accAvatar.set_image_size(16.0)
+                accAvatar.set_image(ui.ico("music.png"))
+            }
+            accName.set_text(nm)
+            accName.set_text_color(pl.C_TXT)
+        } else {
+            accImg.set_visible(false)
+            accAvatar.set_bg_color(pl.C_ACCENT)        // 从"透明点击层"切回"粉色圆底" ✓
+            accAvatar.set_text("")
+            accAvatar.set_image_size(16.0)
+            accAvatar.set_image(ui.ico("music.png"))
+            accName.set_text("立即登录")
+            accName.set_text_color(pl.C_ACCENT)
+        }
+        SDL3.markFrameRedraw()
     }
 
     // 侧栏分组小标题（灰色小字 + 左边距，与参考图一致 ✓）

@@ -12,6 +12,7 @@
 import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
 import "./settings.leno" as cfg
+import "./account.leno" as acc
 import strings
 use SDL3.(Event, Renderer, Window, TitleBar, Label, Button, SpinBox, Edit, HBox, VBox, Slider,
           Scancode, RadioButton, TabControl, CheckBox)
@@ -53,9 +54,16 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     // ==================== Tab 容器 ====================
     // Tab 的 `bg_color` 默认取 `theme.bg`（纯白），
     //   而对话框底色是粉的 ⇒ 白块特别突兀 ✗ ⇒ 这里给**透明**，让对话框自己的底色透上来 ✓
+    // ★ 2026-11-03 加第 4 页「账号」：只放**服务端地址** + 登录态 + 退出登录。
+    //   登录 / 注册本身在独立对话框（lib/login_win.leno，点侧栏头像弹出）——
+    //   那是高频动作，塞进设置里要多点两下，用户明确要求分开 ✓
+    //   图标数组要补齐：调用方只传了 3 个（第 4 页只显示文字）
+    Array[string] tabIc = []
+    for tabIcons to ti { tabIc.add(ti) }
+    while tabIc.len() < 4 { tabIc.add("") }
     TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(cw), h: 380,
-                                             tabs: ["常规", "下载", "外观"], active: 0,
-                                             tab_icons: tabIcons, tab_icon_size: 16.0,
+                                             tabs: ["常规", "下载", "外观", "账号"], active: 0,
+                                             tab_icons: tabIc, tab_icon_size: 16.0,
                                              bg_color: #00000000, border: false})
     // ★ 固定高度：**不能再 grow** —— 和下面的 spacer 同时 grow:1 会平分剩余空间，
     //   Tab 只剩一半高 ⇒ 页内容被裁、看起来重叠
@@ -170,6 +178,26 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     tabs.addToPage(2, veilTxt, 384, 130)
     tabs.addToPage(2, SDL3.dialogLabel("提示：背景图会按窗口比例裁切（保持填满，不拉伸变形）。", 11), 0, 172)
 
+    // ==================== 页 3：账号（★ 2026-11-03，只放"改服务端"）====================
+    acc.Account ac = acc.load()
+    Label accState = SDL3.dialogLabel("", 12)
+    string accText = if acc.is_logged_in(ac)
+                     then "已登录：" + ac.username + "（uid " + _str(ac.uid) + "）"
+                     else "未登录 —— 点侧栏顶部的「立即登录」"
+    accState.set_text(accText)
+
+    tabs.addToPage(3, SDL3.createLabel({text: "登录服务端地址", font_size: 13}), 0, 16)
+    Edit baseEdit = SDL3.createEdit({text: ac.base, w: 420, h: 28, font_size: 12,
+                                     tip: "例：http://127.0.0.1:8090；只填域名会自动补 http://"})
+    tabs.addToPage(3, baseEdit, 0, 40)
+    Button accOut = SDL3.createButton({w: 96, h: 28, text: "退出登录", type: "dark", font_size: 12})
+    accOut.set_tip("吊销服务端 token 并删除本地凭据")
+    tabs.addToPage(3, accOut, 0, 82)
+
+    tabs.addToPage(3, accState, 0, 128)
+    tabs.addToPage(3, SDL3.dialogLabel("登录 / 注册在独立窗口里：点侧栏头像或「立即登录」", 11), 0, 152)
+    tabs.addToPage(3, SDL3.dialogLabel("凭据文件：" + acc.path(), 11), 0, 174)
+
     // ==================== 底部：提示 + 按钮 ====================
     Label note = SDL3.dialogLabel("线程数 / 格式 / 皮肤对**下一次**生效（正在下的那批不动）", 11)
     root.add(note, {grow: 0, shrink: 0, basis: 22, align: 0})
@@ -272,6 +300,15 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
         SDL3.markFrameRedraw()
     })
 
+    // 账号页：退出登录（不关设置窗，就地更新状态）
+    accOut.on_click(func() {
+        acc.logout(ac)
+        accState.set_text("未登录 —— 点侧栏顶部的「立即登录」")
+        baseEdit.set_text(acc.load().base)
+        note.set_text("已退出登录（服务端 token 已吊销）")
+        SDL3.markFrameRedraw()
+    })
+
     cancelBtn.on_click(func() {
         closing = true
         // 取消 ⇒ 把蒙版恢复成磁盘里已保存的值（预览只是"试穿"，不写盘 ✓）
@@ -293,6 +330,14 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
         s.dl_lyric = dlLyric[0]
         s.dl_cover = dlCover[0]
         s.embed_tag = embTag[0]
+        // ★ 账号页的服务端地址也一起落盘：它不属于 Settings，只改 account.json 的 base
+        //   （token / 用户名不动 ⇒ 换地址后不会把登录态弄丢 ✓）
+        acc.Account aStore = acc.load()
+        string nb = acc.normalize_base(baseEdit.get_text())
+        if nb != aStore.base {
+            aStore.base = nb
+            acc.save(aStore)
+        }
         if cfg.save(s) {
             closing = true
             onSaved(s)
