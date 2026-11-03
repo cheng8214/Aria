@@ -41,6 +41,8 @@ import "./session.leno" as session
 use session.PlaySession
 import "./settings_win.leno" as cfgwin
 import "./account.leno" as acc
+import "./playlists.leno" as plist
+import "./prompt_win.leno" as prowin
 import "./login_win.leno" as loginwin
 import "./probes.leno" as probe
 import "./library.leno" as lib
@@ -90,9 +92,12 @@ extend pl.Player {
         lyrFindCh = threads.channel(4)        // 「搜索歌词」回信（点一次一条 ✓）
         idInfoCh = threads.channel(4)         // 老收藏按 id 反查歌名（一次一条 ✓）
         dlCtl = threads.channel(4)            // 下载控制（给 worker 发"暂停"）✓
+        reportCh = threads.channel(4)         // 账号上报回信（一条一条发 ✓）
+        sqCh = threads.channel(2)             // 广场数据回信（一次一份 ✓）
         ffPlayCtl = threads.channel(1)        // 试听下载的空控制通道（永不发消息，见字段注释 ✓）
         // 下载队列**落盘历史**：重启后原样恢复（"下载中"已在 load_jobs 里降级成"已暂停"✓）
         dlJobs = dl.load_jobs(ui.cacheRoot())
+        myLists = plist.load(ui.cacheRoot())   // ★ P0：本地歌单（没有就空数组 ✓）
         // 读回之后才允许 save_dl 写盘（见 save_dl 注释 ✓）；
         // 文件在但**读坏了**时内存里只能拿到空队列 —— 这时**不允许**覆盖磁盘，
         //   否则一次解析失败就把几十条任务永久抹掉（不可恢复 ✗），宁可这次不落盘 ✓
@@ -341,7 +346,13 @@ extend pl.Player {
         side = SDL3.createVBox({x: 0, y: 0, w: pl.SIDE_W, h: 400,
                                 pad_x: 12, pad_y: 14, spacing: 2, bg_color: pl.C_SIDE})
         body.add(side, {grow: 0, shrink: 0, basis: pl.SIDE_W, align: 3})
+        fill_side()
+    }
 
+    // 侧栏内容（可重复执行：新建/删除歌单后 `side.clear()` 再调一次就重建侧栏 ✓）
+    func fill_side() {
+        navBtns = []          // 重建时索引会重排 ⇒ 旧引用必须清掉（否则 set_nav 拿到的是已销毁控件 ✗）
+        plBtns = []
         // ---- 品牌行 = 账号入口（★ 2026-11-03 用户要求：这里要有头像，点了能登录）----
         //   位置本来就是"圆形头像位"，直接拿来当入口最自然：
         //     未登录 = 粉色圆（音符图标）+ "点击登录"
@@ -426,12 +437,16 @@ extend pl.Player {
                                            bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
                                            text_color: pl.C_TXT_DIM, padding: 0.0,
                                            border: false, shadow: false, tip: "新建歌单"})
+        addBtn.on_click(func() { new_playlist() })
         plHead.add(addBtn, {grow: 0, shrink: 0, basis: 22, align: 1})
         side.add(plHead, {grow: 0, shrink: 0, basis: 34, align: 3})
 
-        // ---- 歌单列表（图标 + 名字 + 右侧曲目数 ✓）----
-        var pls = data.navPlaylists()
-        for 0 : pls.len() - 1 to i { new_pl(pls[i], i + navBtns.len()) }
+        // ---- 歌单列表：来自**本地** playlists.json（不再是编的占位 ✓）----
+        for 0 : myLists.len() - 1 to i { new_pl(myLists[i], i + navBtns.len()) }
+        if myLists.len() == 0 {
+            side.add(ui.lbl("还没有歌单，点上面的 + 新建", 11, pl.C_TXT_DIM, false),
+                     {grow: 0, shrink: 0, basis: 26, align: 3})
+        }
 
         // ---- 底部：弹性空隙（「更多」按钮已去掉，没接任何功能 ✓ 2026-10-26）----
         side.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
@@ -481,6 +496,48 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
+    // ==================== 本地歌单（★ P0）====================
+    // 新建：弹一行输入 → 落盘 → 重建侧栏（新歌单立刻出现在「创建的歌单」下 ✓）
+    func new_playlist() {
+        prowin.ask("新建歌单", "", func(string nm) {
+            plist.Playlist p = new plist.Playlist()
+            p.id = _str(_int(times.ms()))     // 毫秒时间戳当本地 id（够唯一，也便于排序）
+            p.name = nm
+            p.updated = _int(times.now())
+            myLists.add(p)
+            plist.save(ui.cacheRoot(), myLists)
+            rebuild_side()
+            toast("已创建歌单：" + nm)
+        })
+    }
+
+    // 重建侧栏：歌单增删后调（side 是 VBox，clear 后按当前 myLists 重铺一遍 ✓）
+    //   ⚠ navBtns / plBtns 在 fill_side 开头会被清空 —— 否则 set_nav 还指着已销毁的按钮 ✗
+    func rebuild_side() {
+        side.clear()
+        fill_side()
+        SDL3.markFrameRedraw()
+    }
+
+    // 广场（★ P1，需登录）：进页面时拉一次全站数据
+    //   未登录 ⇒ 直接清空 + 页面显示"登录后可看"（不偷偷发请求 ✓）
+    func enter_square() {
+        if not acc.is_logged_in(acc.current()) {
+            sqPlay = []
+            sqDown = []
+            sqUsers = []
+            sqAsked = false
+            sqLoading = false
+            sqFailed = false
+            return
+        }
+        if sqAsked { return }          // 本次进入已经请求过，别每拍重拉
+        sqAsked = true
+        sqLoading = true
+        sqFailed = false
+        threads.start(workers.square_fetch, acc.current(), sqCh)
+    }
+
     // 侧栏分组小标题（灰色小字 + 左边距，与参考图一致 ✓）
     func group_head(string t): HBox {
         HBox h = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 30,
@@ -507,8 +564,8 @@ extend pl.Player {
     }
 
     // 建一个歌单项（**只有名字**，不再显示右侧曲目数 —— 那些数字是编的，2026-10-26 去掉 ✓）
-    func new_pl(NavItem it, int idx) {
-        Button b = SDL3.createButton({text: it.name, font_size: 13,
+    func new_pl(plist.Playlist p, int idx) {
+        Button b = SDL3.createButton({text: p.name, font_size: 13,
                                       align: "left", padding: 14.0, radius: 9, h: 34,
                                       border: false, shadow: false})
         b.set_bg_color(pl.C_TRANS)
@@ -541,6 +598,7 @@ extend pl.Player {
         // 排行榜 / 发现：侧栏走的是 set_nav（不经过 nav_apply）⇒ 在这里触发首屏拉取 ✓
         if idx == 4 { enter_rank() }
         if idx == 5 { enter_discover() }
+        if idx == 6 { enter_square() }
         // 进「我喜欢」时再试一次补全：老数据只有 id、没有歌名，首次启动回填时
         // 排行榜/歌单/搜索那几个数组可能还没加载 ⇒ 到这里通常已经加载过了 ✓
         if idx == 1 { backfill_liked() }
@@ -1328,3 +1386,6 @@ extend pl.Player {
     }
 
 }
+
+
+

@@ -1,0 +1,95 @@
+// playlists.leno — 本地歌单（创建 / 改名 / 删除 / 增删歌 / 落盘）
+// ----------------------------------------------------------------------------
+// 文件：<缓存根>/playlists.json
+//   {"version":1,
+//    "lists":[{"id":"1720000000123","name":"深夜循环","updated":1720000000,
+//              "songs":[["sid","歌名","歌手","时长","封面","tag"], …]}]}
+//
+// 为什么条目要存**快照**（歌名/歌手/封面一起存）而不是只存 sid：
+//   ① 断网/酷我接口抽风时，歌单还能正常显示（只有 sid 就只剩一串数字 ✗）
+//   ② 后面要同步到服务端时，服务端没有酷我接口 ⇒ 拿 sid 也换不出歌名
+//   ⇒ 与 library.leno 的最近播放同一口径（那边也是存 5 列快照 ✓）
+import jsons
+import files
+import dirs
+import strings
+import "../music_data.leno" as data
+use data.Song
+
+export struct Playlist {
+    string id = ""            // 本地唯一 id（创建时的毫秒时间戳）
+    string name = ""
+    int updated = 0           // 秒；同步时用来做"后写胜"
+    Array[Song] songs = []
+}
+
+export func path_of(string root): string { return dirs.join(root, "playlists.json") }
+
+// 读：文件不存在 / 内容坏了 ⇒ 空数组（不抛异常，界面按"没有歌单"处理 ✓）
+export func load(string root): Array[Playlist] {
+    Array[Playlist] out = []
+    string f = path_of(root)
+    if not files.exists(f) { return out }
+    try {
+        var raw = jsons.decode(files.read(f))
+        var d = raw as Dict[string, any]
+        if d == null { return out }
+        var lists = d.get("lists") as Array
+        if lists == null { return out }
+        for 0 : lists.len() - 1 to i {
+            var it = lists[i] as Dict[string, any]
+            if it == null { continue }
+            Playlist p = new Playlist()
+            p.id = _str(it.get("id", ""))
+            p.name = _str(it.get("name", ""))
+            p.updated = _int(_str(it.get("updated", "0")))
+            var rows = it.get("songs") as Array
+            if rows != null {
+                for 0 : rows.len() - 1 to j {
+                    var row = rows[j] as Array
+                    if row == null or row.len() < 3 { continue }
+                    Song sg = new Song()
+                    sg.sid = _str(row[0])
+                    sg.title = _str(row[1])
+                    sg.artist = _str(row[2])
+                    if row.len() > 3 { sg.dur = _str(row[3]) }
+                    if row.len() > 4 { sg.cover = _str(row[4]) }
+                    if row.len() > 5 { sg.tag = _str(row[5]) }
+                    p.songs.add(sg)
+                }
+            }
+            out.add(p)
+        }
+    } catch e {
+        print("[playlists] 读取失败（按空处理）：" + _str(e))
+    }
+    return out
+}
+
+// 写：先写 .tmp 再覆盖（同 store.leno 的策略，避免写一半把歌单写坏 ✓）
+export func save(string root, Array[Playlist] lists): bool {
+    try {
+        dirs.mkdir_p(root)
+        Array rows = []
+        for 0 : lists.len() - 1 to i {
+            Playlist p = lists[i]
+            Array ss = []
+            for 0 : p.songs.len() - 1 to j {
+                Song sg = p.songs[j]
+                ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag])
+            }
+            rows.add({id: p.id, name: p.name, updated: p.updated, songs: ss})
+        }
+        Dict d = {version: 1, lists: rows}
+        string f = path_of(root)
+        string t = f + ".tmp"
+        files.write(t, jsons.encode(d))
+        if files.exists(f) { files.delete(f) }
+        files.write(f, files.read(t))
+        files.delete(t)
+        return true
+    } catch e {
+        print("[playlists] 写入失败：" + _str(e))
+        return false
+    }
+}

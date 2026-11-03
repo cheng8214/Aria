@@ -62,15 +62,27 @@ var _memAcc = new Account()
 var _hasMem = false
 
 // 当前生效的账号：内存态优先（刚登录、且选择了"不记住"）
+//   ★ 2026-11-03：加**读盘缓存** —— tick 每 3 秒都会问一次"登录了没"，
+//     每次都读 account.json + JSON 解析是纯浪费（而且是在 UI 线程）✗
+//     账号状态变更（登录 / 登出 / 改资料）走 invalidate_current() 让下次重读 ✓
+var _curCache = new Account()
+var _curLoaded = false
+
 export func current(): Account {
     if _hasMem { return _memAcc }
-    return load()
+    if _curLoaded { return _curCache }
+    _curCache = load()
+    _curLoaded = true
+    return _curCache
 }
+
+export func invalidate_current() { _curLoaded = false }
 
 // 登录 / 注册成功后调用：keep = 是否落盘
 export func remember(Account a, bool keep) {
     _memAcc = a
     _hasMem = true
+    _curLoaded = false          // 账号变了 ⇒ current() 下次重读（含内存态，直接从 _memAcc 拿）
     if keep {
         save(a)
         return
@@ -149,6 +161,7 @@ export func save(Account a): bool {
 // 登出 / 清账号：删文件 + 清内存态（不 leave 残留 token ✓）
 export func forget(): bool {
     _hasMem = false
+    _curLoaded = false
     _memAcc = new Account()
     try {
         string p = path()
@@ -419,4 +432,132 @@ export func reset(string base, string user, string ans, string pass): AuthResult
     }
     out.ok = true
     return out
+}
+
+// ==================== 听歌 / 下载上报队列（★ 2026-11-03 P1）====================
+// 设计要点：
+//   ① 上报**永不阻塞播放/下载**：UI 只往队列塞一条（纯内存 + 落盘），
+//      真正发送在 net_workers 的线程里跑（照 prepare 那套 Channel 回信 ✓）
+//   ② 断网不丢：队列落盘到 account_queue.json，联网后按顺序补发
+//   ③ 只传「源 + 档位 + 歌名 + sid」，**绝不传直链**（会过期、且有版权风险 ✗）
+var _q = []
+var _qLoaded = false
+
+export func queue_path(): string { return dirs.join(cfg.app_dir(), "account_queue.json") }
+
+export func queue_load() {
+    if _qLoaded { return }
+    _qLoaded = true
+    string f = queue_path()
+    if not files.exists(f) { return }
+    try {
+        var d = jsons.decode(files.read(f))
+        var arr = d as Array[any]
+        if arr != null {
+            for 0 : arr.len() - 1 to i {
+                var it = arr[i] as Dict
+                if it != null { _q.add(it) }
+            }
+        }
+    } catch e {
+        print("[account] 上报队列读取失败：" + _str(e))
+    }
+}
+
+export func queue_save() {
+    try {
+        string f = queue_path()
+        string t = f + ".tmp"
+        files.write(t, jsons.encode(_q))
+        if files.exists(f) { files.delete(f) }
+        files.write(f, files.read(t))
+        files.delete(t)
+    } catch e {
+        print("[account] 上报队列写入失败：" + _str(e))
+    }
+}
+
+// ★ 2026-11-03：入队**只动内存**，不落盘 —— 它会在切歌路径上被调用，
+//   同步写一次 JSON（哪怕只有 1ms）也不该出现在播放手感的关键路径里 ✗
+//   真正的落盘由 tick 里的 queue_flush() 每 ~3 秒做一次（那时队列通常是空的，等同空转 ✓）
+var _qDirty = false
+
+// 入队一条事件（Dict：kind/sid/title/artist/source/quality/fmt/size）
+export func queue_push(Dict ev) {
+    queue_load()
+    // 上限 500：只留最近的事件，别让离线久了把文件撑大
+    if _q.len() >= 500 {
+        Array keep = []
+        for 1 : _q.len() - 1 to i { keep.add(_q[i]) }
+        _q = keep
+    }
+    _q.add(ev)
+    _qDirty = true
+}
+
+// 队列有未落盘改动？（tick 里判断，避免每拍都写文件）
+export func queue_dirty(): bool { return _qDirty }
+
+// 把内存队列落盘（tick 里每 3 秒调一次；没改动时几乎零开销 ✓）
+export func queue_flush() {
+    if not _qDirty { return }
+    _qDirty = false
+    queue_save()
+}
+
+export func queue_len(): int {
+    queue_load()
+    return _q.len()
+}
+
+// 取队首（不删）—— 线程发完再 queue_pop ✓
+export func queue_peek(): Dict {
+    queue_load()
+    if _q.len() == 0 { return null }
+    return _q[0] as Dict
+}
+
+export func queue_pop() {
+    queue_load()
+    if _q.len() == 0 { return }
+    Array keep = []
+    for 1 : _q.len() - 1 to i { keep.add(_q[i]) }
+    _q = keep
+    _qDirty = true           // 同样只置脏，落盘交给 queue_flush（不阻塞 tick ✓）
+}
+
+// 同步发送一条上报（**只允许在工作线程里调**：它会阻塞到 HTTP 返回）
+export func report_sync(Account a, Dict ev): bool {
+    if a.token == "" or ev == null { return false }
+    Response r = do_post(a.base, "/api/report", jsons.encode(ev), a.token)
+    if not r.ok() {
+        print("[account] 上报失败：" + err_text(r))
+        return false
+    }
+    return true
+}
+
+// 拉个人统计（资料页用；失败返回 null，界面显示 "—" 即可）
+export func stats(Account a): Dict {
+    if a.token == "" { return null }
+    Response r = do_get(a.base, "/api/stats", a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
+}
+
+
+// 广场数据（需登录）：GET /api/square ⇒ {topPlay, topDownload, users}
+export func square(Account a): Dict {
+    if a.token == "" { return null }
+    Response r = do_get(a.base, "/api/square", a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
+}
+
+// 某用户的公开资料 + 最近在听（需登录）：GET /api/user/:id
+export func user_info(Account a, string uid): Dict {
+    if a.token == "" or uid == "" { return null }
+    Response r = do_get(a.base, "/api/user/" + uid, a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
 }

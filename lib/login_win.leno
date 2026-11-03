@@ -17,6 +17,8 @@ import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
 import "./account.leno" as acc
 import "./avatar_crop.leno" as avcrop
+import "./net_workers.leno" as workers
+import "threads" as th
 import "./ui_kit.leno" as ui
 import files
 import strings
@@ -96,7 +98,13 @@ export func show(func():void onChanged = null) {
     root.add(statusBar, {grow: 0, shrink: 0, basis: 28, align: 3})
     statusLbl.set_text(if logged then "资料会同步到服务端" else "登录后，听歌 / 下载记录会同步到你的账号")
 
+    // ★ P1：统计**异步**拉（线程 + Channel）—— 内网穿透下单次请求可能 100~300ms，
+    //   同步拉会让"点开账号窗"明显延迟 ✗ 这里先画默认文案，结果到了再改状态条 ✓
+    Channel stCh = th.channel(2)
+    Array[bool] stDone = [false]
+
     if logged {
+        th.start(workers.stats_fetch, cur, stCh)
         // ==================== 视图 ②：个人资料 ====================
         // ---- ① 资料卡：头像在左、资料在右，ID 沉到卡片右下角 ----
         //   为什么改成卡片：原来"头像 / 昵称 / @账号 / ID / 签名"五行居中堆叠，
@@ -533,6 +541,26 @@ export func show(func():void onChanged = null) {
             if closing[0] { return false }
             return true
         },
-        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+        func(Renderer r) {
+            // 统计回信（每帧非阻塞收一次）：到了就把状态条改成"已听 N 首 · 下载 M 首"
+            if not stDone[0] {
+                var m = stCh.try_receive()
+                if m != null {
+                    stDone[0] = true
+                    // try_receive 回来的是 any ⇒ 先收窄成 Array 才能下标取（否则编译报"不能在 any 上索引"✗）
+                    var arr0 = m as Array
+                    if arr0 != null {
+                        var d = arr0[0] as Dict
+                        if d != null {
+                            statusLbl.set_text("已听 " + _str(_int(_str(d.get("plays", "0"))))
+                                               + " 首 · 下载 " + _str(_int(_str(d.get("downloads", "0")))) + " 首")
+                            SDL3.markFrameRedraw()
+                        }
+                    }
+                }
+            }
+            SDL3.dialogFramePaint(r, dw, tbH + dh)
+        })
     SDL3.markFrameRedraw()
 }
+

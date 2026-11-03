@@ -8,6 +8,8 @@
 //     真要缩就合并文件，不要细分。
 
 import "./player.leno" as pl
+import "./account.leno" as acc
+import "./playlists.leno" as plist
 use pl.Player
 import "./player_core.leno" as pcore
 import "./page_search.leno" as psearch
@@ -261,6 +263,10 @@ extend pl.Player {
             sub = if one.artist != "" then one.artist else "歌曲详情"
         } else if curNav == 4 {
             sub = "听见此刻的热门 · 点卡片看完整榜单"
+        } else if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
+            sub = "共 " + _str(myLists[curNav - navBtns.len()].songs.len()) + " 首 · 点歌开始播放"
+        } else if curNav == 6 {
+            sub = if acc.is_logged_in(acc.current()) then "全站正在听什么 · 大家都下了什么" else "登录后可以看到其他用户和全站热门"
         } else if curNav > 4 {
             sub = "歌单还是空的"
         } else {
@@ -817,6 +823,26 @@ extend pl.Player {
             return
         }
 
+        // ==================== 本地歌单页（curNav 落在歌单区）====================
+        //   索引 = navBtns.len() + i —— 与 fill_side 里 `new_pl(myLists[i], i + navBtns.len())` 一致 ✓
+        if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            build_playlist_page(curNav - navBtns.len())
+            return
+        }
+
+        // ==================== 广场（curNav = 6，需登录）====================
+        //   内容：全站最热播放 / 下载最多 / 其他用户（服务端 /api/square 聚合 ✓）
+        if curNav == 6 {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            build_square_page()
+            return
+        }
+
         // ==================== 排行榜（curNav = 4）====================
         //   两种形态：
         //     ① 卡片墙：6 个常用榜，各显示前 3 首（一次线程拉完）
@@ -903,9 +929,9 @@ extend pl.Player {
         if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
         var m = data.navMain()
         if idx >= 0 and idx < m.len() { return m[idx].name }
-        var p = data.navPlaylists()
-        int k = idx - m.len()
-        if k >= 0 and k < p.len() { return p[k].name }
+        // ★ P0：歌单页的标题就是歌单名（索引 = 主导航数量 + 序号，与 fill_side 一致 ✓）
+        int k = idx - navBtns.len()
+        if k >= 0 and k < myLists.len() { return myLists[k].name }
         return "首页"
     }
 
@@ -963,3 +989,6 @@ extend pl.Player {
     }
 
 }
+
+
+

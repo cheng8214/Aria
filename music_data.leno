@@ -93,7 +93,9 @@ export func navMain(): Array[NavItem] {
             navi("最近播放", 64, "loop_all.png", ""),
             navi("本地音乐", 674, "music.png", ""),
             navi("排行榜", 0, "list.png", "发现"),
-            navi("发现", 0, "menu_open_dir.png", "")]
+            navi("发现", 0, "menu_open_dir.png", ""),
+            // ★ 广场：登录后才能看（服务端 /api/square 需鉴权 ✓）
+            navi("广场", 0, "menu_reveal.png", "")]
 }
 
 // 侧栏：**用户自己的歌单**（空 = 侧栏不显示这一组）
@@ -155,3 +157,4 @@ export func totalTracks(): int { return 674 }
 
 // 歌单总数
 export func folderCount(): int { return 1 }
+

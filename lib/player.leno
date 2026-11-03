@@ -14,6 +14,7 @@ import "./kuwo_cover.leno" as cover // 酷我封面（详情页 pic120 → 500px
 import "./kuwo_artist.leno" as kart // 热门歌手（官方歌手页 SSR → 圆形头像）
 import "./net_workers.leno" as workers  // 后台线程入口（搜索/首页分区/封面分片）
 import "./downloads.leno" as dl         // 下载 + 本地曲库扫描
+import "./playlists.leno" as plist      // 本地歌单（P0：创建/增删/落盘 ✓）
 
 import "./settings.leno" as cfgset       // 应用设置（线程数 / 缓存目录 / 优先格式）
 import "./session.leno" as session       // 会话持久化（播放队列 / 当前曲目 / 进度 ✓）
@@ -238,6 +239,20 @@ export struct Player {
     //   点它打开「设置 → 账号」页（登录/注册/退出都在那里，见 settings_win.leno）
     Button accAvatar
     Button accName
+    // ★ P1 上报：一条一条发（Channel 容量 4 够用），reportBusy 防重入 ✓
+    //   玩法：tick 里 peek 队首 → 线程发 → 收信后 pop；断网就一直留在队列里下次再试
+    Channel reportCh
+    bool reportBusy = false
+    // ----- 本地歌单（★ P0）：从 cache/playlists.json 读入，侧栏与歌单页共用 ✓ -----
+    Array[plist.Playlist] myLists = []
+    // ----- 广场（★ P1，需登录）：全站热门 + 其他用户 -----
+    Channel sqCh
+    Array[Array[string]] sqPlay = []      // [歌名, 歌手, 源, 次数]
+    Array[Array[string]] sqDown = []      // 同上（下载榜）
+    Array[Array[string]] sqUsers = []     // [id, 昵称, 已听, 下载]
+    bool sqAsked = false                  // 本次进入是否已经发起过请求（避免每拍重拉）
+    bool sqLoading = false
+    bool sqFailed = false                 // 拉取失败（服务端没开 / 未登录）⇒ 页面显示提示
     // 头像图（ImageView 的 radius 会把**图片本身**裁圆；Button 只圆角化背景 ⇒ 方图会露角 ✗）
     //   两者叠在同一个 AnchorBox 里：有图显图，没图显首字圆 ✓
     ImageView accImg
@@ -583,3 +598,4 @@ Song nowSong
 
     // ==================== 入口 ====================
 }
+

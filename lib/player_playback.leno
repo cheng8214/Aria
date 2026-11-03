@@ -33,6 +33,7 @@ import "./settings.leno" as cfgset
 import "./session.leno" as session
 use session.PlaySession
 import "./settings_win.leno" as cfgwin
+import "./account.leno" as acc
 import "./probes.leno" as probe
 import "./library.leno" as lib
 import "./row_view.leno" as rv
@@ -649,6 +650,15 @@ extend pl.Player {
         }
         recentSongs = out
         save_library()               // 最近播放也落盘（重启后「继续收听」还在 ✓）
+
+        // ★ P1：把"开始听"塞进上报队列
+        //   · 只报**有 sid 的真歌**（演示数据 sid 为空，没意义）
+        //   · 这里只入队（两次文件写），真正 HTTP 在 tick 的线程里发 ⇒ 绝不影响播放手感 ✓
+        //   · 未登录不入队（免得攒一堆没人要的数据）
+        if sg.sid != "" and acc.is_logged_in(acc.current()) {
+            acc.queue_push({kind: "play", sid: sg.sid, title: sg.title, artist: sg.artist,
+                            source: g_source, quality: "", completed: 0})
+        }
     }
 
     // 卡片点播放：**有 sid 就走真播放**（推荐 / 最近添加 / 继续收听 里的酷我歌 ✓）

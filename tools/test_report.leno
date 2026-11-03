@@ -1,0 +1,37 @@
+// test_report.leno — 上报链路自检（队列 → 同步发送 → 统计）
+//   d:\CLeno\Leno\build\leno.exe tools\test_report.leno
+// 前置：已登录（account.json 存在）且服务端在跑
+import times
+import jsons
+import "../lib/account.leno" as acc
+
+main() {
+    var a = acc.load()
+    if not acc.is_logged_in(a) {
+        print("[t] 未登录，跳过（先登录一次生成 account.json）")
+        return
+    }
+    print("[t] queue before=" + _str(acc.queue_len()))
+
+    acc.queue_push({kind: "play", sid: "TEST_" + _str(_int(times.ms())), title: "测试歌",
+                    artist: "测试人", source: "kuwo", quality: "flac", completed: 0})
+    print("[t] queue after push=" + _str(acc.queue_len()))
+
+    var ev = acc.queue_peek()
+    if ev == null {
+        print("[t] peek 为空（异常）")
+        return
+    }
+    bool ok = acc.report_sync(a, ev)
+    print("[t] send ok=" + _str(ok))
+    if ok { acc.queue_pop() }
+    acc.queue_flush()          // 异步化后 pop 只置脏，测试收尾要显式落盘
+    print("[t] queue after pop=" + _str(acc.queue_len()))
+
+    var st = acc.stats(a)
+    if st == null {
+        print("[t] stats 拉取失败")
+    } else {
+        print("[t] stats=" + jsons.encode(st))
+    }
+}

@@ -18,6 +18,7 @@ import files
 import "kuwo_lyric.leno" as klyr      // 官方 newlyric 接口（逐字 lrcx=1 优先 ✓，移植自 LenoMusic）
 import "kuwo_cover.leno" as cover
 import "ffapi_core.leno" as ff        // 飞飞解析站（高音质试听 / 下载 ✓）
+import "account.leno" as acc          // 账号上报（P1：听歌 / 下载记录 ✓）
 import strings
 import dirs
 import files
@@ -631,4 +632,25 @@ export func id_info(string id, Channel ch) {
         }
     }
     ch.send(out)
+}
+
+// ==================== 账号上报（★ 2026-11-03 P1）====================
+// 在工作线程里把队列里的一条事件发出去，UI 侧 tick 里 try_receive 收结果 ✓
+//   为什么不在 UI 线程直接发：内网穿透下单次 HTTP 可能 100~300ms，直接发会卡住播放/切歌
+export func report_send(acc.Account a, Dict ev, Channel ch) {
+    bool ok = acc.report_sync(a, ev)
+    ch.send([if ok then "OK" else "ERR"])
+}
+
+// 拉个人统计（工作线程）：结果通过 Channel 回 `[统计 Dict]`，失败回 `[null]`
+//   ★ 放在线程里是因为它在"打开资料页"时触发 —— 内网穿透下同步拉会让窗口迟开 100~300ms ✗
+export func stats_fetch(acc.Account a, Channel ch) {
+    var st = acc.stats(a)
+    if st == null { ch.send([null]) } else { ch.send([st]) }
+}
+
+// 广场数据（工作线程）：结果回 `[Dict]`，失败回 `[null]`
+export func square_fetch(acc.Account a, Channel ch) {
+    var d = acc.square(a)
+    if d == null { ch.send([null]) } else { ch.send([d]) }
 }

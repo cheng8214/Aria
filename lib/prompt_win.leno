@@ -1,0 +1,87 @@
+// prompt_win.leno — 单行输入弹窗（新建歌单 / 重命名用）
+// ----------------------------------------------------------------------------
+// 为什么要单独一个：Aria 里已经有「登录窗」「设置窗」「裁剪窗」三个对话框，
+//   但"让用户输入一行字"这种小动作还没有 —— 为此再写一套 createDialogWindow +
+//   runModal 太啰嗦，收敛到这里一处 ✓
+//
+// 用法（回调风格，与 avatar_crop.pick 一致：runModal 在主循环已跑时立即返回）：
+//   prowin.ask("新建歌单", "歌单名", func(string name) {
+//       if name == "" { return }        // "" = 取消
+//       …
+//   })
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Label, Button, Edit, HBox, VBox, Scancode, Color)
+
+const Color P_BG = #00000000
+const Color P_ACC = #E76F9BFF
+const Color P_TX = #35262BFF
+const Color P_MID = #77646DFF
+
+export func ask(string title, string def, func(string):void onOk) {
+    int dw = 400
+    int dh = 190
+    int tbH = SDL3.DIALOG_TB_H
+    var dlg = SDL3.createDialogWindow({title: title, w: dw, h: tbH + dh})
+    var tb = SDL3.dialogTitleBar(dlg, title)
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 16, spacing: 10})
+    dlg.setRootAt(root, 0, tb.get_h())
+
+    Array[bool] closing = [false]
+    Array[bool] done = [false]
+
+    root.add(SDL3.createLabel({text: title, font_size: 14, text_color: P_TX}),
+             {grow: 0, shrink: 0, basis: 24, align: 0})
+    Edit ed = SDL3.createEdit({text: def, w: dw - 40, h: 36, font_size: 13,
+                               pad_x: 12.0, radius: 8, placeholder: "输入名字"})
+    root.add(ed, {grow: 0, shrink: 0, basis: 36, align: 3})
+    root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+    HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 34, pad_x: 0, pad_y: 0, spacing: 10})
+    Button cancel = SDL3.createButton({text: "取消", w: 100, h: 34, type: "dark", font_size: 12})
+    Button ok = SDL3.createButton({text: "确定", w: 110, h: 34, font_size: 12.5, radius: 8,
+                                   bg_color: P_ACC, hover_color: #F08CB0FF, text_color: #FFFFFFFF})
+    row.add(cancel, {grow: 0, shrink: 0, basis: 100, align: 1})
+    row.add(ok, {grow: 0, shrink: 0, basis: 110, align: 1})
+    root.add(row, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+    // 提交：去首尾空白；空名字不当真（避免侧栏出现一个没名字的歌单 ✗）
+    //   ⚠ 内联两遍而不是抽 `func commit()`：Leno 里函数内再定义 func 不受支持
+    ok.on_click(func() {
+        if done[0] { return }
+        done[0] = true
+        closing[0] = true
+        string v = ed.get_text().trim()
+        dlg.requestClose()
+        if v != "" { onOk(v) }
+    })
+    ed.on_enter(func() {
+        if done[0] { return }
+        done[0] = true
+        closing[0] = true
+        string v = ed.get_text().trim()
+        dlg.requestClose()
+        if v != "" { onOk(v) }
+    })
+    cancel.on_click(func() {
+        done[0] = true
+        closing[0] = true
+        dlg.requestClose()
+    })
+    tb.on_close(func() {
+        done[0] = true
+        closing[0] = true
+        dlg.requestClose()
+    })
+
+    SDL3.runModal(dlg,
+        func(Event ev): bool {
+            if ev.isQuit() { return false }
+            if ev.isWindowClose() { closing[0] = true; return false }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            if closing[0] { return false }
+            return true
+        },
+        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+    SDL3.markFrameRedraw()
+}
+
