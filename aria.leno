@@ -7,7 +7,8 @@
 //   ④ 内容 ScrollView —— 页面标题 + 「继续收听」横卡 + 「为你推荐」卡片墙 + 「最近添加」
 //   ⑤ 底部播放条 —— 封面 + 歌名/歌手 + 播放控制 + 进度条 + 音量
 //
-// 运行：build\leno.exe leno_gui\应用\Aria\aria.leno
+// 运行：D:\CLeno\Leno\build\leno.exe D:\CLeno\Aria\aria.leno
+//   （2026-11-02 起 Aria 是独立仓库，与 LenoMusic / LenoTrae 同级；旧的 leno_gui\应用\Aria 路径已失效）
 // 资源：images\coverNN.png（`tools\gen_covers.leno` 程序化生成；换真封面同名覆盖即可 ✓）
 //
 // 本次为界面补的**库能力**（都在 build/leno_module/LenoSDL3/lib/ 里，通用 ✓）：

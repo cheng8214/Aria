@@ -1,13 +1,27 @@
-// lib/player_core.leno — Player 的方法（extend，2026-11-02 从 player_impl.leno 拆出）
+// lib/player_core.leno — Player 的窗口骨架与导航（extend）
+//
+// ⚠ 文件名与内容不完全对应：这里**不是**“模型/状态”，而是——
+//     · 入口与背景：run / paint_bg
+//     · 侧栏：build_side / group_head / new_nav / new_pl / style_nav
+//     · 页面切换：set_nav / open_last_search / open_downloads / show_scroll / show_loading_page
+//     · 主区：build_main / show_dl_page / refresh_dl_btn
+//     · 下载行的行钩子：dl_hooks / dl_track_path / dl_untrack_path
+
+// ⚠ 下面这组 import 看着像“循环依赖”，其实是**语言机制的硬要求**：
+//   `extend` 是**模块级**的 —— 编译器只合并“当前模块视角下”的扩展。
+//   A 文件里 `extend pl.Player { func fa() }`，B 文件若不 import A 就调不到 fa
+//   （实测报错：类型 'struct Player' 没有方法 'fa'）。
+//   ⇒ 这些 import **不能精简**；也不要因为“单文件太大”继续拆 —— 拆得越多这张图越密，
+//     真要缩就合并文件，不要细分。
 
 import "./player.leno" as pl
 use pl.Player
-import "./page_lyric.leno" as ext_a1
-import "./page_search.leno" as ext_a2
-import "./page_rank.leno" as ext_a3
-import "./player_playback.leno" as ext_a4
-import "./player_tick.leno" as ext_a5
-import "./page_download.leno" as ext_a6
+import "./page_lyric.leno" as plyr
+import "./page_search.leno" as psearch
+import "./page_rank.leno" as prank
+import "./player_playback.leno" as pplay
+import "./player_tick.leno" as ptick
+import "./page_download.leno" as pdl
 use pl.LibraryData
 import "SDL3" as SDL3
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,

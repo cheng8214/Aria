@@ -1,6 +1,12 @@
 // pages/rank.leno — 排行榜（卡片墙 + 某个榜的完整列表）
 //
 // 拆分自 `aria.leno` 的 `curNav == 4` 段（第四步）。
+//
+// ⚠ 别和 `lib/page_rank.leno` 搞混 —— 名字几乎一样，职责完全不同：
+//     · 本文件（pages/rank.leno）  = **纯 UI 构建**：吃 Context、返回控件，不碰 Player 状态
+//     · lib/page_rank.leno        = **Player 的 extend 方法**：导航栈、选中态、状态机
+//   pages/ 下这一套（home / discover / rank / overlays）是早期"Context + 纯函数"风格；
+//   page_*.leno 那一套是后来"extend Player"风格。两套并存是迁移中的状态。
 // 两态共用一个 `build_page`：`detail` 决定是"卡片墙"还是"完整榜单"。
 import "SDL3" as SDL3
 import "../ui_kit.leno" as ui
