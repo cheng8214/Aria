@@ -391,9 +391,21 @@ extend pl.Player {
         playAll.on_click(func() {
             if p.songs.len() > 0 { play_from(p.songs, 0) }
         })
+        // 次要操作：重命名 / 删除歌单（放同一行右侧，不抢「播放全部」的视线 ✓）
+        Button renameBtn = SDL3.createButton({text: "重命名", w: 76, h: 34, font_size: 12, radius: 8,
+                                              bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                              border_color: #E9D8DFFF, text_color: pl.C_TXT})
+        renameBtn.on_click(func() { rename_playlist(pi) })
+        Button delBtn = SDL3.createButton({text: "删除", w: 66, h: 34, font_size: 12, radius: 8,
+                                           bg_color: #FFFFFFB4, hover_color: #FFF3F3FF,
+                                           border_color: #F0C9C9FF, text_color: #C0392BFF })
+        delBtn.on_click(func() { delete_playlist(pi) })
+
         head.add(playAll, {grow: 0, shrink: 0, basis: 110, align: 1})
         head.add(ui.lbl("共 " + _str(p.songs.len()) + " 首", 11, pl.C_TXT_MID, false),
                  {grow: 1, shrink: 1, align: 1})
+        head.add(renameBtn, {grow: 0, shrink: 0, basis: 76, align: 1})
+        head.add(delBtn, {grow: 0, shrink: 0, basis: 66, align: 1})
         box.add(head, {grow: 0, shrink: 0, basis: 36, align: 3})
 
         if p.songs.len() == 0 {
@@ -420,6 +432,13 @@ extend pl.Player {
                                             border: false, shadow: false, tip: "播放这首歌"})
             hit.on_click(func() { play_from(myLists[pi].songs, idx0) })
             wrap.add(hit, {left: 0, top: 0, w: 900, h: 32})
+            // 行尾「×」移除：**叠在点击层之后** ⇒ 层级更高，点它不会触发整行播放 ✓
+            Button rm = SDL3.createButton({text: "×", w: 24, h: 24, radius: 12, font_size: 14,
+                                           padding: 0.0, border: false, shadow: false,
+                                           bg_color: pl.C_TRANS, hover_color: #FFD9D9FF,
+                                           text_color: pl.C_TXT_MID, tip: "从这个歌单移除"})
+            rm.on_click(func() { remove_from_playlist(pi, idx0) })
+            wrap.add(rm, {left: 900 - 30, top: 4, w: 24, h: 24})
             box.add(wrap, {grow: 0, shrink: 0, basis: 32, align: 3})
         }
         int total = 36 + 6 + p.songs.len() * 32 + 16

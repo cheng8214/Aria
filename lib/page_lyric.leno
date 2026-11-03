@@ -416,7 +416,10 @@ extend pl.Player {
                                              if row < 0 {
                                                  return [ui.mi("下载全部结果", "dlall", "download.png")]
                                              }
+                                             // ★ 2026-11-04：加「添加到歌单」（P0 歌单最需要这个入口）
+                                             //   没歌单时点了会 toast 提示先新建，不算死路 ✓
                                              return [ui.mi("播放", "play", "menu_play.png"),
+                                                     ui.mi("添加到歌单", "topl", "add.png"),
                                                      ui.mi("下载", "dl", "download.png"),
                                                      ui.mi("下载全部", "dlall", "add.png"),
                                                      ui.mi("搜索这首歌", "sw", "search.png"),
@@ -438,6 +441,7 @@ extend pl.Player {
                                              int i = tbSearch.source_row(row)
                                              if i < 0 or i >= netSongs.len() { return }
                                              if id == "play" { play_net_song(i) }
+                                             else if id == "topl" { add_to_playlist(netSongs[i]) }
                                              else if id == "dl" { enqueue_download(i) }
                                              else if id == "sw" {
                                                  search.set_text(netSongs[i].title)
@@ -989,6 +993,7 @@ extend pl.Player {
     }
 
 }
+
 
 
 

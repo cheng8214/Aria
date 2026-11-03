@@ -1,0 +1,77 @@
+// pick_win.leno — 「从一串名字里选一个」的弹窗（添加到歌单 / 选歌单用）
+// ----------------------------------------------------------------------------
+// 与 prompt_win 的区别：那个是**输入**一行字，这个是**点选**已有项 ✓
+// 用法（回调风格，取消则不回调）：
+//   pickwin.pick_list("添加到歌单", names, func(int idx) { … })
+//
+// ⚠ 最多列 10 项：再多就得滚动，而"加歌单"这种动作列表本来就短，先不做滚动 ✓
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Label, Button, Edit, HBox, VBox, Scancode, Color)
+
+const Color K_ACC = #E76F9BFF
+const Color K_TX = #35262BFF
+const Color K_MID = #77646DFF
+const int K_MAX = 10
+
+export func pick_list(string title, Array[string] items, func(int):void onPick) {
+    int n = if items.len() < K_MAX then items.len() else K_MAX
+    int dw = 380
+    int dh = 96 + n * 38
+    int tbH = SDL3.DIALOG_TB_H
+    var dlg = SDL3.createDialogWindow({title: title, w: dw, h: tbH + dh})
+    var tb = SDL3.dialogTitleBar(dlg, title)
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 14, spacing: 6})
+    dlg.setRootAt(root, 0, tb.get_h())
+
+    Array[bool] closing = [false]
+
+    root.add(SDL3.createLabel({text: title, font_size: 14, text_color: K_TX}),
+             {grow: 0, shrink: 0, basis: 24, align: 0})
+    if items.len() > K_MAX {
+        root.add(SDL3.createLabel({text: "只列出前 " + _str(K_MAX) + " 个（共 " + _str(items.len()) + " 个）",
+                                   font_size: 10.5, text_color: K_MID}),
+                 {grow: 0, shrink: 0, basis: 16, align: 0})
+    }
+
+    // 每一项一个整行按钮（左对齐、白底、悬停变粉）
+    for 0 : n - 1 to i {
+        Button b = SDL3.createButton({text: items[i], w: dw - 40, h: 34, font_size: 12.5,
+                                      align: "left", padding: 12.0, radius: 8,
+                                      bg_color: #FFFFFFC8, hover_color: #FFE6EEFF,
+                                      border_color: #F0D9E0FF, text_color: K_TX})
+        int idx = i
+        b.on_click(func() {
+            closing[0] = true
+            dlg.requestClose()
+            onPick(idx)                 // 先关窗再回调：回调里可能开新窗（别嵌套 runModal ✓）
+        })
+        root.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
+    }
+
+    root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+    Button cancel = SDL3.createButton({text: "取消", w: 100, h: 32, type: "dark", font_size: 12})
+    cancel.on_click(func() {
+        closing[0] = true
+        dlg.requestClose()
+    })
+    HBox foot = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 32, pad_x: 0, pad_y: 0, spacing: 8})
+    foot.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+    foot.add(cancel, {grow: 0, shrink: 0, basis: 100, align: 1})
+    root.add(foot, {grow: 0, shrink: 0, basis: 32, align: 3})
+
+    tb.on_close(func() {
+        closing[0] = true
+        dlg.requestClose()
+    })
+
+    SDL3.runModal(dlg,
+        func(Event ev): bool {
+            if ev.isQuit() { return false }
+            if ev.isWindowClose() { closing[0] = true; return false }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            if closing[0] { return false }
+            return true
+        },
+        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+    SDL3.markFrameRedraw()
+}

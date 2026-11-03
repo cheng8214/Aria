@@ -43,6 +43,7 @@ import "./settings_win.leno" as cfgwin
 import "./account.leno" as acc
 import "./playlists.leno" as plist
 import "./prompt_win.leno" as prowin
+import "./pick_win.leno" as pickwin
 import "./login_win.leno" as loginwin
 import "./probes.leno" as probe
 import "./library.leno" as lib
@@ -509,6 +510,94 @@ extend pl.Player {
             rebuild_side()
             toast("已创建歌单：" + nm)
         })
+    }
+
+    // 把一首歌加进某个歌单（弹选择框；同一 sid 已在里面就不重复加 ✓）
+    //   入口：搜索结果 / 相关歌曲的右击菜单「添加到歌单」
+    func add_to_playlist(data.Song sg) {
+        if myLists.len() == 0 {
+            toast("还没有歌单：点侧栏「创建的歌单」右边的 + 新建一个")
+            return
+        }
+        if sg.title == "" {
+            toast("这首歌没有歌名，加不了")
+            return
+        }
+        Array[string] names = []
+        for 0 : myLists.len() - 1 to i {
+            names.add(myLists[i].name + "（" + _str(myLists[i].songs.len()) + " 首）")
+        }
+        pickwin.pick_list("添加到歌单", names, func(int idx) {
+            if idx < 0 or idx >= myLists.len() { return }
+            // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
+            plist.Playlist p = myLists[idx]
+            for 0 : p.songs.len() - 1 to k {
+                if sg.sid != "" and p.songs[k].sid == sg.sid {
+                    toast("「" + p.name + "」里已经有这首歌了")
+                    return
+                }
+            }
+            p.songs.add(sg)
+            p.updated = _int(times.now())
+            myLists[idx] = p
+            plist.save(ui.cacheRoot(), myLists)
+            toast("已添加到「" + p.name + "」")
+            if curNav >= navBtns.len() { rebuild_content() }    // 正停在这个歌单页 ⇒ 立刻看到 ✓
+        })
+    }
+
+    // 重命名歌单（弹输入框，默认填当前名字 ✓）
+    func rename_playlist(int pi) {
+        if pi < 0 or pi >= myLists.len() { return }
+        prowin.ask("重命名歌单", myLists[pi].name, func(string nm) {
+            if nm == "" { return }
+            plist.Playlist p = myLists[pi]
+            p.name = nm
+            p.updated = _int(times.now())
+            myLists[pi] = p
+            plist.save(ui.cacheRoot(), myLists)
+            rebuild_side()
+            rebuild_content()
+            toast("已重命名为「" + nm + "」")
+        })
+    }
+
+    // 删除歌单（先确认 —— 这是不可恢复操作，别让误点毁掉整张歌单 ✗）
+    func delete_playlist(int pi) {
+        if pi < 0 or pi >= myLists.len() { return }
+        string nm = myLists[pi].name
+        pickwin.pick_list("删除歌单「" + nm + "」？", ["确认删除（不可恢复）", "取消"], func(int idx) {
+            if idx != 0 { return }
+            Array[plist.Playlist] keep = []
+            for 0 : myLists.len() - 1 to i {
+                if i == pi { continue }
+                keep.add(myLists[i])
+            }
+            myLists = keep
+            plist.save(ui.cacheRoot(), myLists)
+            rebuild_side()
+            set_nav(0)                      // 当前页已经不存在了 ⇒ 回首页 ✓
+            toast("已删除歌单「" + nm + "」")
+        })
+    }
+
+    // 从歌单里移除第 si 首（只移除条目，不动歌曲文件 ✓）
+    func remove_from_playlist(int pi, int si) {
+        if pi < 0 or pi >= myLists.len() { return }
+        plist.Playlist p = myLists[pi]
+        if si < 0 or si >= p.songs.len() { return }
+        Array[data.Song] keep = []
+        for 0 : p.songs.len() - 1 to i {
+            if i == si { continue }
+            keep.add(p.songs[i])
+        }
+        string nm = p.songs[si].title
+        p.songs = keep
+        p.updated = _int(times.now())
+        myLists[pi] = p
+        plist.save(ui.cacheRoot(), myLists)
+        rebuild_content()
+        toast("已从歌单移除：" + nm)
     }
 
     // 重建侧栏：歌单增删后调（side 是 VBox，clear 后按当前 myLists 重铺一遍 ✓）
@@ -1386,6 +1475,7 @@ extend pl.Player {
     }
 
 }
+
 
 
 
