@@ -107,7 +107,9 @@ export func save(string cacheRoot, Array[Song] liked, Array[Song] recent) {
         //     ② 更要紧的是**读取端的坑**：`as Array[Array[string]]` 遇到行里混着数字会
         //        直接返回 `null` ⇒ 整个 recent 列表被静默丢弃（一条不剩，也不报错 ✗）。
         //   写死成两个固定字符串，两边都不会踩到 ✓
-        rs.add([s.sid, s.title, s.artist, s.dur, s.cover, if s.src == "ff" then "ff" else "kuwo"])
+        // 第 7 项 = 格式（flac/mp3）—— 从「最近播放」把歌加进歌单时要靠它显示「无损」标 ✓
+        rs.add([s.sid, s.title, s.artist, s.dur, s.cover,
+                (if s.src == "ff" then "ff" else "kuwo"), s.ext])
     }
     d["recent"] = rs
     store.save(cacheRoot, d)
@@ -165,6 +167,7 @@ export func load(string cacheRoot): LibraryData {
             // 老格式没有第 6 项 ⇒ 保持空（当酷我歌 ✓）；
             // 只认 "ff"，其它（"kuwo" / 空 / 历史遗留的 "0"）一律归成空串 ✓
             if row.len() > 5 and _str(row[5]) == "ff" { sg.src = "ff" }
+            if row.len() > 6 { sg.ext = _str(row[6]) }      // 老数据没有第 7 项 ⇒ 空，无害 ✓
             out.recent.add(sg)
         }
     }

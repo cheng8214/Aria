@@ -238,6 +238,8 @@ extend pl.Player {
                         dur = sess0.dur
                         durKnown = true
                         totTime.set_text(ui.fmtTime(dur))
+                        // 恢复态也顺手补一次时长（老数据 / 本地文件可能没有 ✓）
+                        if qs.dur == "" { qs.dur = ui.fmtTime(dur) }
                     }
                     sync_play_ui()
                 }
@@ -594,15 +596,26 @@ extend pl.Player {
 
     // 把一首歌加进某个歌单（弹选择框；同一 sid 已在里面就不重复加 ✓）
     //   入口：搜索结果 / 相关歌曲的右击菜单「添加到歌单」
-    func add_to_playlist(data.Song sg) {
+    func add_to_playlist(data.Song sgIn) {
         if myLists.len() == 0 {
             toast("还没有歌单：点侧栏「创建的歌单」右边的 + 新建一个")
             return
         }
-        if sg.title == "" {
+        if sgIn.title == "" {
             toast("这首歌没有歌名，加不了")
             return
         }
+        // [诊断] 定位"加错歌"：打印传进来的到底是哪首 + 当前页面 / 搜索结果条数
+        print("[addpl] 传入: " + sgIn.title + " / " + sgIn.artist + "  sid=" + sgIn.sid +
+              "  curNav=" + _str(curNav) + "  netSongs=" + _str(netSongs.len()) +
+              "  netRows=" + _str(netRows.len()))
+        // ★★ 2026-11-04 关键修复（用户实测：搜索里给「后来」点"添加到歌单"，
+        //   歌单里出现的却是「晴天/周杰伦」✗）：
+        //   下面 `pick_list` 的回调是**异步**的（等用户在弹窗里点某一行才跑），
+        //   而 `sgIn` 是**栈上的函数参数** —— 本函数返回后栈就被后续调用复用，
+        //   回调里再读 `sg` 拿到的已经是别人的数据（串成最近播放过的那首）。
+        //   ⇒ 把歌放进**堆上的数组**里当盒子，回调只从盒子里取（引用稳定 ✓）
+        Array[data.Song] box = [sgIn]
         // 每项：[歌单名, "N 首", 封面路径] —— 封面取法与侧栏 / 卡片一致（自选 → 首曲 → 默认 ✓）
         Array[Array[string]] rows = []
         for 0 : myLists.len() - 1 to i {
@@ -613,6 +626,10 @@ extend pl.Player {
         }
         pickwin.pick_list("添加到歌单", rows, func(int idx) {
             if idx < 0 or idx >= myLists.len() { return }
+            // 从盒子里取（**不要**直接读函数参数 sgIn，见上面的说明 ✗）
+            data.Song sg = box[0]
+            print("[addpl] 实际写入: " + sg.title + " / " + sg.artist + "  sid=" + sg.sid +
+                  "  -> 歌单[" + _str(idx) + "] " + myLists[idx].name)
             // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
             plist.Playlist p = myLists[idx]
             if is_in_playlist(p, sg) {
@@ -623,9 +640,82 @@ extend pl.Player {
             p.updated = _int(times.now())
             myLists[idx] = p
             plist.save(ui.cacheRoot(), myLists)
+            // ★ 歌单内容变了 ⇒ 分享过的那张要重传给服务端（广场里立刻能看到新歌 ✓）
+            mark_pl_dirty(p.id)
+            mark_square_dirty()
             toast("已添加到「" + p.name + "」")
             if curNav >= navBtns.len() { rebuild_content() }    // 正停在这个歌单页 ⇒ 立刻看到 ✓
         })
+    }
+
+    // ==================== 已分享歌单的内容同步（★ 2026-11-04）====================
+    // 本地改了歌单（加歌 / 删歌 / 改名 / 换封面）⇒ 分享过的那张要把新内容重传上去，
+    //   否则广场里永远是"分享那一刻"的快照（用户实测：加的歌在广场里看不到 ✗）。
+    //   · 只入队（内存里记个 id），tick 里起线程一个一个传 —— 一次 HTTP 几百毫秒，
+    //     同步调会把界面和播放卡住 ✗
+    //   · 只有 `shared == true` 的歌单才同步（没分享过的本地改就行，不往广场推 ✓）
+    func mark_pl_dirty(string pid) {
+        if pid == "" { return }
+        if not acc.is_logged_in(acc.current()) { return }
+        int idx = -1
+        for 0 : myLists.len() - 1 to i {
+            if myLists[i].id == pid { idx = i }
+        }
+        if idx < 0 { return }
+        // ⚠ 这里**不再**用 `shared` 提前过滤：老歌单分享过、但本地没这个标记（字段是新加的）
+        //   ⇒ 提前 return 会让"删了歌广场里还在"（用户实测 ✗）。
+        //   真正是否已分享由工作线程查服务端（`/api/playliststats`）决定，没分享过就 skip ✓
+        for sq.plSyncQ to q {
+            if q == pid { return }              // 已在队列里，别重复
+        }
+        sq.plSyncQ.add(pid)
+    }
+
+    // 歌单封面 → base64（给"分享 / 重新同步"共用；没有封面或太大就返回 ""）
+    func pl_cover_b64(plist.Playlist p): string {
+        string cvSrc = p.cover
+        if cvSrc == "" and p.songs.len() > 0 {
+            Song sg0 = p.songs[0]
+            if sg0.cover != "" and files.exists(sg0.cover) { cvSrc = sg0.cover }
+        }
+        if cvSrc == "" or not files.exists(cvSrc) { return "" }
+        try {
+            string cbytes = files.read(cvSrc)
+            if cbytes.byte_len() >= 64 and cbytes.byte_len() <= 450000 {
+                return strings.to_base64(cbytes)
+            }
+        } catch e {
+            print("[share] 读封面失败：" + _str(e))
+        }
+        return ""
+    }
+
+    // tick 里调：队列非空就起一个线程传（一次一个 ⇒ 不会并发写同一条服务端记录 ✓）
+    func drain_pl_sync() {
+        if sq.plSyncing or sq.plSyncQ.len() == 0 { return }
+        string pid = sq.plSyncQ[0]
+        Array[string] rest = []
+        for 1 : sq.plSyncQ.len() - 1 to i { rest.add(sq.plSyncQ[i]) }
+        sq.plSyncQ = rest
+        int idx = -1
+        for 0 : myLists.len() - 1 to i {
+            if myLists[i].id == pid { idx = i }
+        }
+        if idx < 0 { return }
+        plist.Playlist p = myLists[idx]
+        // 不在这里判 `p.shared`（老歌单没有这个标记）—— 由工作线程查服务端决定 skip/重传 ✓
+        Array[Array[string]] rows = []
+        for p.songs to sg {
+            if sg.sid != "" and sg.title != "" {
+                rows.add([sg.sid, sg.title, sg.artist, (if sg.src == "ff" then "ff" else ""),
+                          sg.dur, sg.ext])
+            }
+        }
+        // ⚠ 空歌单也要走一趟：交给工作线程去**取消分享**（不能在这里 return，
+        //   否则"歌全删了广场里还挂着" —— 用户实测 ✗）
+        sq.plSyncing = true
+        threads.start(workers.share_playlist_sync, acc.current(), p.id, p.name, p.desc,
+                      rows, pl_cover_b64(p), sq.listCh)
     }
 
     // 判重：**sid（或本地路径）相同 且 歌名、歌手都一致**才算"歌单里已有"
@@ -662,6 +752,8 @@ extend pl.Player {
             p.updated = _int(times.now())
             myLists[pi] = p
             plist.save(ui.cacheRoot(), myLists)
+            mark_pl_dirty(p.id)          // 分享过的：名字/描述/封面也一起重传 ✓
+            mark_square_dirty()
             rebuild_side()
             // 正停在这张歌单页 ⇒ 立刻看到新名字 / 新描述 / 新封面
             //   歌单页索引 = navBtns.len() + pi（见 player_tick.build_content 同名注释 ✓）
@@ -691,32 +783,17 @@ extend pl.Player {
             }
         }
         if rows.len() == 0 { toast("这张歌单里没有可分享的在线歌曲"); return }
-        // 封面：对方机器上没有你的本地文件 ⇒ 必须一起上传（base64，限 450KB，与头像同档）
-        //   ① 有自选封面 → 用它
-        //   ② 没有 → 用**第一首歌的封面**（`Song.cover` 是已下载好的本地缓存路径；
-        //      小易的歌**没有酷我封面**，靠 sid 取永远是占位 ⇒ 只能这样带过去 ✓）
-        //   ③ 都没有 → 不传（服务端保留原封面；显示时按 sid 取酷我封面）
-        string cvSrc = p.cover
-        if cvSrc == "" and p.songs.len() > 0 {
-            Song sg0 = p.songs[0]
-            if sg0.cover != "" and files.exists(sg0.cover) { cvSrc = sg0.cover }
-        }
-        string coverB64 = ""
-        if cvSrc != "" and files.exists(cvSrc) {
-            try {
-                string cbytes = files.read(cvSrc)
-                if cbytes.byte_len() >= 64 and cbytes.byte_len() <= 450000 {
-                    coverB64 = strings.to_base64(cbytes)
-                }
-            } catch e2 {
-                print("[share] 读封面失败：" + _str(e2))
-            }
-        }
+        // 封面：对方机器上没有你的本地文件 ⇒ 必须一起上传（见 pl_cover_b64 ✓）
+        string coverB64 = pl_cover_b64(p)
         var d = acc.share_playlist(a, p.id, p.name, p.desc, rows, coverB64)
         if d == null {
             toast("分享失败：检查服务端 / 网络")
             return
         }
+        // ★ 记下"这张歌单已分享"：之后加歌 / 删歌 / 改名才会自动重传给服务端
+        myLists[pi].shared = true
+        myLists[pi].updated = _int(times.now())
+        plist.save(ui.cacheRoot(), myLists)
         toast("已分享「" + p.name + "」到广场（" + _str(rows.len()) + " 首）")
         // ★ 数据变了 ⇒ 标脏（保证下次进广场一定重拉）；正停在广场/更多歌单就顺手刷一次 ✓
         mark_square_dirty()
@@ -770,6 +847,8 @@ extend pl.Player {
         p.updated = _int(times.now())
         myLists[pi] = p
         plist.save(ui.cacheRoot(), myLists)
+        mark_pl_dirty(p.id)          // 分享过的那张：服务端同步删掉这首 ✓
+        mark_square_dirty()
         rebuild_content()
         toast("已从歌单移除：" + nm)
     }
@@ -1023,6 +1102,33 @@ extend pl.Player {
                 }
                 sq.cmts = parsed
                 if curNav == -12 { rebuild_content() }
+            } else if kind == "plsync" {
+                // 已分享歌单的重传结果：ok / skip（没分享过）/ fail
+                sq.plSyncing = false
+                string spid = _str(arr[1])
+                string pres = _str(arr[2])
+                if pres == "ok" {
+                    // 服务端确实有这张 ⇒ 顺手把本地 `shared` 标记补上（老分享也能自动修复 ✓）
+                    for 0 : myLists.len() - 1 to i {
+                        if myLists[i].id == spid and not myLists[i].shared {
+                            myLists[i].shared = true
+                            plist.save(ui.cacheRoot(), myLists)
+                        }
+                    }
+                    mark_square_dirty()      // 广场里那张内容变了 ⇒ 下次进去重拉 ✓
+                } else if pres == "unshared" {
+                    // 歌单删空了 ⇒ 服务端那条已取消分享：本地标记同步清掉 ✓
+                    for 0 : myLists.len() - 1 to i {
+                        if myLists[i].id == spid and myLists[i].shared {
+                            myLists[i].shared = false
+                            plist.save(ui.cacheRoot(), myLists)
+                        }
+                    }
+                    mark_square_dirty()
+                } else if pres == "fail" {
+                    print("[sync] 歌单重传失败：" + spid)
+                }
+                // "skip"：这张从来没分享过 ⇒ 什么都不用做
             } else if kind == "stats" {
                 // 本地歌单页：自己分享的那张的播放/点赞（"还没分享过"就保持 0 ✓）
                 sq.statsPid = _str(arr[1])

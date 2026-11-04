@@ -1,0 +1,96 @@
+// ============================================================
+// Aria 管理面板 · 本地代理（★ 2026-11-04）
+//
+// 为什么需要它：浏览器里的页面直接 fetch 远程服务端会被 **CORS 拦下** ——
+//   跨域 + `Authorization` 头 ⇒ 浏览器先发 OPTIONS 预检，服务端不处理 OPTIONS
+//   也不回 Access-Control-Allow-* ⇒ 请求直接在浏览器里失败（服务器一行都不用改）。
+//
+// 这里在本地起一个极小的代理：
+//   页面  ──同源──▶  http://127.0.0.1:5770
+//                        │  POST /api/proxy {target, method, path, token, body}
+//                        ▼
+//                    你在页面上填的服务器地址（http://127.0.0.1:8090 或 https://xxx:5767）
+//
+// 用法：把 admin.html 放在本文件同目录，运行 `leno proxy.leno`，
+//       浏览器打开 http://127.0.0.1:5770
+// ============================================================
+import "HTTP" as http
+import "web_net" as net
+import jsons
+import files
+import dirs
+
+const PORT = 5770
+
+// GET / → 吐同目录的 admin.html（页面和代理同源，前端不用写绝对地址 ✓）
+func page_handler(Dict req): Dict {
+    string p = dirs.join(dirs.script_dir(), "admin.html")
+    if not files.exists(p) {
+        return http.text("admin.html 不在代理同目录下：请把它和 proxy.leno 放一起")
+    }
+    return http.html(files.read(p))
+}
+
+// POST /api/proxy {target, method, path, token, body}
+//   target = 服务端根地址（如 https://s4.v100.vip:5767）
+//   path   = 接口路径（如 /api/admin/users?limit=100）
+//   代理只做"转发 + 原样回传 body"，不解析业务响应（页面自己解析 ✓）
+func proxy_handler(Dict req): Dict {
+    var raw = req["body"]
+    string s = if raw == null then "" else _str(raw)
+    if s.trim() == "" { return http.jsonStatus(400, {ok: false, error: "body 不能为空"}) }
+    var b = null
+    try { b = jsons.decode(s) as Dict }
+    catch e { return http.jsonStatus(400, {ok: false, error: "bad json: " + _str(e)}) }
+    if b == null { return http.jsonStatus(400, {ok: false, error: "body 必须是 JSON 对象"}) }
+
+    string target = _str(b.get("target", "")).trim()
+    string path = _str(b.get("path", "")).trim()
+    string method = _str(b.get("method", "GET")).trim()
+    string token = _str(b.get("token", "")).trim()
+    string body = _str(b.get("body", ""))
+    if target == "" or path == "" { return http.jsonStatus(400, {ok: false, error: "缺 target / path"}) }
+    // 只允许 http(s)，防止被当成任意协议代理
+    if not (target.has("http://") or target.has("https://")) {
+        return http.jsonStatus(400, {ok: false, error: "target 必须以 http:// 或 https:// 开头"})
+    }
+
+    var c = net.createClient()
+    if not c.isOk() { return http.jsonStatus(500, {ok: false, error: "本地 HTTP 客户端初始化失败"}) }
+    c.setTimeout(15000)
+    Array[string] hs = ["Accept: application/json"]
+    if token != "" { hs.add("Authorization: Bearer " + token) }
+    string out = ""
+    try {
+        if method == "GET" {
+            c.addHeaders(hs)
+            var r = c.get(target + path)
+            out = r.body
+        } else {
+            hs.add("Content-Type: application/json")
+            c.addHeaders(hs)
+            var r2 = c.post(target + path, body)
+            out = r2.body
+        }
+    } catch e {
+        c.close()
+        return http.jsonStatus(502, {ok: false, error: "连不上服务端：" + _str(e)})
+    }
+    c.close()
+    if out == "" { out = "{\"ok\":false,\"error\":\"服务端返回空\"}" }
+    // 原样回传远端的 JSON（不解析、不改写 ⇒ 页面拿到的就是服务端原文 ✓）
+    return {status: 200, body: out, contentType: "application/json; charset=utf-8", headers: {}}
+}
+
+main() {
+    var app = http.newApp()
+    var n = http.routes(app, [
+        {method: "GET",  path: "/",           handler: page_handler},
+        {method: "POST", path: "/api/proxy",  handler: proxy_handler}
+    ])
+    print("Aria 管理面板代理已启动：http://127.0.0.1:" + _str(PORT))
+    print("  页面：同目录 admin.html（" + _str(n) + " 条路由）")
+    print("  在页面上填服务端地址（例：https://s4.v100.vip:5767）即可管理")
+    var r = http.serve(app, "127.0.0.1", PORT)
+    if not (r["ok"] as bool) { print("启动失败：" + _str(r.get("err", ""))) }
+}

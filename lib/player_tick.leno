@@ -1894,6 +1894,18 @@ extend pl.Player {
         drain_square_avatars()
         // ①b3 分享歌单的列表 / 详情回信（更多歌单页 · 歌单详情页）
         apply_shared_reply()
+        // ①b4 已分享歌单的**内容同步**：本地加/删歌、改名后重传给服务端
+        //   （队列空时几乎零开销；一次只传一张，避免卡界面 ✓）
+        //   启动时先自检一遍：分享过但已经删空的歌单 ⇒ 排队取消分享（广场里那张该消失 ✓）
+        if not sq.plEmptyChecked {
+            sq.plEmptyChecked = true
+            // ⚠ 不看 `shared`：老歌单没这个标记（字段是新加的）⇒ 不看才会被自检扫到；
+            //   真的没分享过的，工作线程 probe 会返回 found=0 → skip（无副作用 ✓）
+            for myLists to p0 {
+                if p0.songs.len() == 0 { sq.plSyncQ.add(p0.id) }
+            }
+        }
+        drain_pl_sync()
         // ①b' 封面**不再触发整页重建**（原来 `coverDirty` ⇒ 每 4 拍 rebuild 一次，卡片墙一直闪 ✗）：
         //   收到一张就按 sid 就地 set_image（见上面那个循环）；当前不是卡片页时数据也已写回，
         //   下次进那页自然拿到真封面 ✓

@@ -402,6 +402,18 @@ extend pl.Player {
         durKnown = true
         dur = d
         totTime.set_text(ui.fmtTime(dur))
+        // ★ 2026-11-04：把**真实时长回填**到当前歌和「最近播放」条目。
+        //   有些来源（本地文件 / 老数据）`Song.dur` 是空的 ⇒ 之后从「最近播放」把歌加进歌单时
+        //   那一行就没有时间（用户实测 ✗）。播放器这时已经从解码器拿到准确总长 `d`，补上最靠谱 ✓
+        if nowSong.dur == "" and d > 1.0 {
+            nowSong.dur = ui.fmtTime(d)
+            for 0 : recentSongs.len() - 1 to i {
+                if recentSongs[i].title == nowSong.title and recentSongs[i].artist == nowSong.artist {
+                    recentSongs[i].dur = nowSong.dur
+                }
+            }
+            save_library()
+        }
         // 启动恢复态点"播放" ⇒ 接回上次的断点（`resumePos` 只在那种情况下非 0 ✓）
         if resumePos > 0.0 {
             float want = resumePos

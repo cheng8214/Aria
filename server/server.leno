@@ -183,6 +183,7 @@ func plcover_dir(): string { return dirs.join(dirs.join(dirs.script_dir(), "data
 // ==================== 响应助手 ====================
 func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
 func err401(string msg): Dict { return http.jsonStatus(401, {ok: false, error: msg}) }
+func err403(string msg): Dict { return http.jsonStatus(403, {ok: false, error: msg}) }
 func err409(string msg): Dict { return http.jsonStatus(409, {ok: false, error: msg}) }
 
 // 请求体按 JSON 解析；坏 JSON / 空 body ⇒ 空 Dict（调用方按"字段缺失"统一回 400）
@@ -325,13 +326,15 @@ func api_register(Dict req): Dict {
     string salt = uuid.short(16)
     string asalt = uuid.short(16)
     int now = nowSec()
-    run("INSERT INTO users(username, salt, kdf, pass_hash, created, last_login, q, a_salt, a_hash) "
-        + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [name, salt, KDF_TAG, hashPass(salt, pass), now, now, q, asalt, hashPass(asalt, ans)])
+    run("INSERT INTO users(username, salt, kdf, pass_hash, created, last_login, q, a_salt, a_hash, role) "
+        + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [name, salt, KDF_TAG, hashPass(salt, pass), now, now, q, asalt, hashPass(asalt, ans),
+         (if in_admin_list(name) then 1 else 0)])
     int uid = GDB.lastInsertRowid()
     if uid <= 0 { return http.jsonStatus(500, {ok: false, error: "建号失败（数据库写入异常）"}) }
     string tok = issueToken(uid, req)
-    print("[register] " + name + " (uid=" + _str(uid) + ")")
+    print("[register] " + name + " (uid=" + _str(uid) + ")" +
+          (if in_admin_list(name) then " [admin]" else ""))
     return http.json({ok: true, token: tok, expiresIn: TOKEN_TTL, user: me_obj(user_row(name))})
 }
 
@@ -1155,10 +1158,216 @@ func api_playlist_comment_del(Dict req): Dict {
     return http.json({ok: true})
 }
 
+// ==================== 管理后台接口（★ 2026-11-04）====================
+// 全部要求 role=1；不是管理员一律 403 并记 ADMIN_DENY 日志 ✓
+
+// GET /api/admin/stats → 概况
+func api_admin_stats(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    var u = first("SELECT COUNT(*) AS n FROM users", [])
+    var s = first("SELECT COUNT(*) AS n FROM shared_playlists", [])
+    var c = first("SELECT COUNT(*) AS n FROM playlist_comments", [])
+    var e = first("SELECT COUNT(*) AS n FROM events", [])
+    var a = first("SELECT COUNT(*) AS n FROM users WHERE role = 1", [])
+    return http.json({ok: true, users: _int(_str(u.get("n", "0"))),
+                      admins: _int(_str(a.get("n", "0"))),
+                      playlists: _int(_str(s.get("n", "0"))),
+                      comments: _int(_str(c.get("n", "0"))),
+                      events: _int(_str(e.get("n", "0")))})
+}
+
+// GET /api/admin/users?limit=100 → 用户列表（id / 用户名 / 昵称 / 角色 / 注册 / 最后登录）
+func api_admin_users(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    int lim = _int(http.query(req, "limit", "100"))
+    if lim <= 0 or lim > 500 { lim = 100 }
+    var rows = all("SELECT id, username, nickname, aver, role, created, last_login "
+                   + "FROM users ORDER BY id ASC LIMIT ?", [lim])
+    Array[Dict] out = []
+    for rows to r {
+        out.add({id: _int(_str(r.get("id", "0"))), username: _str(r.get("username", "")),
+                 nickname: _str(r.get("nickname", "")), aver: _int(_str(r.get("aver", "0"))),
+                 role: _int(_str(r.get("role", "0"))), created: _int(_str(r.get("created", "0"))),
+                 lastLogin: _int(_str(r.get("last_login", "0")))})
+    }
+    return http.json({ok: true, users: out})
+}
+
+// POST /api/admin/user/delete {"uid"} → 删用户（连带 token / 听歌记录 / 分享 / 评论 / 点赞）
+//   ⚠ 不能删自己、不能删掉最后一个管理员（否则可能再也没人能进后台 ✗）
+func api_admin_user_delete(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    var b = body_json(req)
+    int uid = _int(_str(b.get("uid", "0")))
+    if uid <= 0 { return err400("uid 不合法") }
+    string meName = _str(req.get("user", ""))
+    var me = first("SELECT id FROM users WHERE username = ?", [meName])
+    int myId = _int(_str(me.get("id", "0")))
+    if uid == myId { return err400("不能删除自己") }
+    var t = first("SELECT username, role FROM users WHERE id = ?", [uid])
+    if t.len() == 0 { return http.status(404, "no such user") }
+    if _int(_str(t.get("role", "0"))) == 1 {
+        var ca = first("SELECT COUNT(*) AS n FROM users WHERE role = 1", [])
+        if _int(_str(ca.get("n", "0"))) <= 1 { return err400("这是最后一个管理员，不能删") }
+    }
+    string uname = _str(t.get("username", ""))
+    run("DELETE FROM tokens WHERE uid = ?", [uid])
+    run("DELETE FROM events WHERE uid = ?", [uid])
+    run("DELETE FROM playlist_likes WHERE uid = ?", [uid])
+    run("DELETE FROM playlist_comments WHERE uid = ?", [uid])
+    run("DELETE FROM shared_playlists WHERE uid = ?", [uid])
+    run("DELETE FROM users WHERE id = ?", [uid])
+    sec_log("ADMIN_DELETE_USER", "by=" + meName + " target=" + uname + " uid=" + _str(uid))
+    return http.json({ok: true})
+}
+
+// POST /api/admin/user/update {"uid","nickname"?,"password"?,"role"?} → 改昵称 / 重设密码 / 设角色
+func api_admin_user_update(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    var b = body_json(req)
+    int uid = _int(_str(b.get("uid", "0")))
+    if uid <= 0 { return err400("uid 不合法") }
+    var t = first("SELECT username, role FROM users WHERE id = ?", [uid])
+    if t.len() == 0 { return http.status(404, "no such user") }
+    string meName = _str(req.get("user", ""))
+    string uname = _str(t.get("username", ""))
+
+    // 昵称
+    if b.has("nickname") {
+        string nick = _str(b.get("nickname", "")).trim()
+        if nick.byte_len() > 24 { return err400("昵称太长（≤24 字节）") }
+        run("UPDATE users SET nickname = ? WHERE id = ?", [nick, uid])
+    }
+    // 密码（管理员直接改，不需要密保 ✓）
+    if b.has("password") {
+        string np = _str(b.get("password", ""))
+        if np.byte_len() < 6 { return err400("新密码至少 6 位") }
+        string salt = uuid.short(16)
+        run("UPDATE users SET salt = ?, kdf = ?, pass_hash = ? WHERE id = ?",
+            [salt, KDF_TAG, hashPass(salt, np), uid])
+        run("DELETE FROM tokens WHERE uid = ?", [uid])     // 改完踢下线（旧 token 全失效 ✓）
+    }
+    // 角色
+    if b.has("role") {
+        int role = _int(_str(b.get("role", "0")))
+        if role != 0 and role != 1 { return err400("role 只能是 0 或 1") }
+        // 摘掉自己 / 最后一个管理员的权限 ⇒ 拒绝（同上，防止后台再也进不去）
+        if role == 0 and _int(_str(t.get("role", "0"))) == 1 {
+            if uname == meName { return err400("不能撤销自己的管理员") }
+            var ca = first("SELECT COUNT(*) AS n FROM users WHERE role = 1", [])
+            if _int(_str(ca.get("n", "0"))) <= 1 { return err400("至少要留一个管理员") }
+        }
+        run("UPDATE users SET role = ? WHERE id = ?", [role, uid])
+    }
+    sec_log("ADMIN_UPDATE_USER", "by=" + meName + " target=" + uname + " uid=" + _str(uid))
+    return http.json({ok: true})
+}
+
+// GET /api/admin/playlists?limit=100 → 所有分享的歌单（含作者）
+func api_admin_playlists(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    int lim = _int(http.query(req, "limit", "100"))
+    if lim <= 0 or lim > 500 { lim = 100 }
+    var rows = all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, "
+                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
+                   + "JOIN users u ON u.id = p.uid ORDER BY p.id DESC LIMIT ?", [lim])
+    Array[Dict] out = []
+    for rows to r { out.add(shared_row(r)) }
+    return http.json({ok: true, playlists: out})
+}
+
+// POST /api/admin/playlist/delete {"id"} → 删任意人的分享歌单（管理用）
+func api_admin_playlist_delete(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    var b = body_json(req)
+    int sid = _int(_str(b.get("id", "0")))
+    if sid <= 0 { return err400("歌单 id 不合法") }
+    var t = first("SELECT name FROM shared_playlists WHERE id = ?", [sid])
+    if t.len() == 0 { return http.status(404, "no such playlist") }
+    run("DELETE FROM playlist_comments WHERE sid = ?", [sid])
+    run("DELETE FROM playlist_likes WHERE sid = ?", [sid])
+    run("DELETE FROM shared_playlists WHERE id = ?", [sid])
+    sec_log("ADMIN_DELETE_PLAYLIST", "by=" + _str(req.get("user", "")) +
+            " id=" + _str(sid) + " name=" + _str(t.get("name", "")))
+    return http.json({ok: true})
+}
+
+// POST /api/admin/comment/delete {"cid"} → 删任意评论
+func api_admin_comment_delete(Dict req): Dict {
+    Dict deny = admin_only(req)
+    if deny != null { return deny }
+    var b = body_json(req)
+    int cid = _int(_str(b.get("cid", "0")))
+    if cid <= 0 { return err400("评论 id 不合法") }
+    run("DELETE FROM playlist_comments WHERE id = ?", [cid])
+    sec_log("ADMIN_DELETE_COMMENT", "by=" + _str(req.get("user", "")) + " cid=" + _str(cid))
+    return http.json({ok: true})
+}
+
 // ==================== 建表 ====================
 // 老库补列：SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS ⇒ 直接执行，列已存在时返回错误码，
 //   这里**故意忽略返回值**（不做异常处理也是因为 exec 本身不抛）。新库由 CREATE 一次建全 ✓
 func ensure_col(string sql) { GDB.exec(sql) }
+
+// ==================== 超级管理员（★ 2026-11-04）====================
+// 谁是管理员：环境变量 `ARIA_ADMIN`（逗号分隔的用户名）。
+//   · 服务端启动时把已存在的这些账号提升为 role=1（重复执行无害 ✓）
+//   · 注册时用户名命中名单 ⇒ 直接给 role=1（首次部署还没这个人时也能生效）
+//   ⚠ 不写死在代码里：换台机器、换个人部署，改环境变量就行；写死等于把后门提交进仓库 ✗
+func admin_names(): Array[string] {
+    Array[string] out = []
+    var raw = _env("ARIA_ADMIN")
+    string s = if raw == null then "" else _str(raw)
+    if s.trim() == "" { return out }
+    for s.split(",") to one {
+        string t = _str(one).trim()
+        if t != "" { out.add(t) }
+    }
+    return out
+}
+
+func in_admin_list(string uname): bool {
+    if uname == "" { return false }
+    for admin_names() to n {
+        if n == uname { return true }
+    }
+    return false
+}
+
+// 启动时把名单里的人提成管理员（没有这个用户就跳过，等它注册时再提 ✓）
+func promote_admins() {
+    Array[string] ns = admin_names()
+    if ns.len() == 0 { return }
+    for ns to n {
+        var r = first("SELECT id FROM users WHERE username = ?", [n])
+        if r.len() == 0 { continue }
+        run("UPDATE users SET role = 1 WHERE username = ?", [n])
+        print("[admin] 已提升管理员：" + n)
+    }
+}
+
+// 当前请求者是不是管理员（`req["user"]` 由鉴权中间件写入 ✓）
+func is_admin_req(Dict req): bool {
+    string name = _str(req.get("user", ""))
+    if name == "" { return false }
+    var r = first("SELECT role FROM users WHERE username = ?", [name])
+    if r.len() == 0 { return false }
+    return _int(_str(r.get("role", "0"))) == 1
+}
+
+// 管理员接口统一入口：不是管理员 ⇒ 403（并记一笔，便于排查是不是有人在试探）
+func admin_only(Dict req): Dict {
+    if is_admin_req(req) { return null }
+    sec_log("ADMIN_DENY", "ip=" + req_ip(req) + " user=" + _str(req.get("user", "")) +
+            " path=" + _str(req.get("path", "")))
+    return err403("需要管理员权限")
+}
 
 func init_schema() {
     GDB.exec("CREATE TABLE IF NOT EXISTS users ("
@@ -1175,7 +1384,10 @@ func init_schema() {
         + "aver INTEGER NOT NULL DEFAULT 0,"
         + "q TEXT NOT NULL DEFAULT '',"
         + "a_salt TEXT NOT NULL DEFAULT '',"
-        + "a_hash TEXT NOT NULL DEFAULT '')")
+        + "a_hash TEXT NOT NULL DEFAULT '',"
+        + "role INTEGER NOT NULL DEFAULT 0)")     // 0=普通 1=超级管理员（见 admin_names ✓）
+    // 老库补列：超级管理员
+    ensure_col("ALTER TABLE users ADD COLUMN role INTEGER NOT NULL DEFAULT 0")
     // ★ 2026-11-03：密保（找回密码）+ 个人资料 + 头像 —— 老库（只有 6 列）要补上
     ensure_col("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
     ensure_col("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
@@ -1264,6 +1476,7 @@ main() {
     GDB.busyTimeout(3000)
     backup_db(dbPath)             // 每次启动先留一份（保留最近 10 份 ✓）
     init_schema()
+    promote_admins()              // ARIA_ADMIN 里的账号提成管理员（已存在才提 ✓）
 
     var app = http.newApp()
     http.auth(app, auth_check)            // 只注册一次；路由标 auth: true 即可
@@ -1291,13 +1504,21 @@ main() {
         {method: "POST", path: "/api/playlist/like",    handler: api_playlist_like, auth: true},
         {method: "GET",  path: "/api/playliststats",    handler: api_playlist_stats, auth: true},
         {method: "POST", path: "/api/playlist/unshare", handler: api_playlist_unshare, auth: true},
+        // ★ 2026-11-04：管理后台（全部要求 role=1）
+        {method: "GET",  path: "/api/admin/stats",           handler: api_admin_stats, auth: true},
+        {method: "GET",  path: "/api/admin/users",           handler: api_admin_users, auth: true},
+        {method: "POST", path: "/api/admin/user/delete",     handler: api_admin_user_delete, auth: true},
+        {method: "POST", path: "/api/admin/user/update",     handler: api_admin_user_update, auth: true},
+        {method: "GET",  path: "/api/admin/playlists",       handler: api_admin_playlists, auth: true},
+        {method: "POST", path: "/api/admin/playlist/delete", handler: api_admin_playlist_delete, auth: true},
+        {method: "POST", path: "/api/admin/comment/delete",  handler: api_admin_comment_delete, auth: true},
         // ★ 2026-11-04：歌单评论
         {method: "POST", path: "/api/playlist/comment",     handler: api_playlist_comment, auth: true},
         {method: "GET",  path: "/api/playlist/comments",    handler: api_playlist_comments, auth: true},
         {method: "POST", path: "/api/playlist/comment/del", handler: api_playlist_comment_del, auth: true}
     ])
     print("路由注册：" + _str(n) + " 条")
-    if n != 24 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+    if n != 31 { print("路由注册异常：只成功 " + _str(n) + " 条") }
 
     print("Aria 服务端 v" + VERSION + "  库：" + dbPath)
     print("  监听 http://" + host + ":" + _str(port))

@@ -208,6 +208,12 @@ export struct SquareState {
     string cmtSid = ""                   // 当前已加载的评论属于哪张分享歌单（防止重复拉 ✓）
     bool cmtLoading = false
     bool shpCmtOpen = false              // 评论区是否展开（默认收起：一直铺开会把歌曲表挤没了 ✗）
+    // 已分享歌单的**待同步队列**（★ 2026-11-04）：本地增删歌 / 改名后要重传给服务端，
+    //   不然广场里看到的永远是分享那一刻的快照（用户实测 ✗）
+    //   · 队列里只放**本地歌单 id**（去重），tick 里一次同步一个，不卡界面 ✓
+    Array[string] plSyncQ = []
+    bool plSyncing = false
+    bool plEmptyChecked = false          // 启动自检：把"分享过但已删空"的歌单排进取消分享队列（只做一次 ✓）
     // ----- 歌单分享（★ 2026-11-04 P2）-----
     //   广场里的"歌单广场"区块 + 「更多歌单」页 + 分享歌单详情，全部走这三份数据：
     //   shared / more 行格式：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]

@@ -675,6 +675,33 @@ export func shared_detail_fetch(acc.Account a, string id, Channel ch) {
     ch.send(["detail", d])
 }
 
+// 已分享歌单的**重新上传**（工作线程）：本地改了内容 ⇒ 按同一个 pid 覆盖服务端那条
+//   回 `["plsync", pid, "ok" | "skip" | "fail"]`
+//   ★ 先问服务端"这张分过没有"（`/api/playliststats`，一次轻量 GET）——
+//     **不硬依赖本地 `shared` 标记**：老歌单（分享过但那时还没这个字段）也能自动同步 ✓
+//     skip = 从来没分享过 ⇒ 不往广场推（本地随便改）
+export func share_playlist_sync(acc.Account a, string pid, string name, string desc,
+                                Array[Array[string]] songs, string coverB64, Channel ch) {
+    var st = acc.playlist_stats(a, pid)
+    bool found = false
+    if st != null { found = _str(st.get("found", "0")) == "1" }
+    if not found {
+        ch.send(["plsync", pid, "skip"])
+        return
+    }
+    // ★ 歌单被删空了：服务端拒收空歌单（"歌单是空的，没什么可分享的"）⇒ 改成**取消分享**，
+    //   广场里那张直接消失（空歌单挂在那儿、点进去啥也没有，比自己消失更怪 ✗）
+    if songs.len() == 0 {
+        acc.unshare_playlist_by_pid(a, pid)      // 删没删到都无所谓（没有就 404，无副作用）
+        ch.send(["plsync", pid, "unshared"])
+        return
+    }
+    var d = acc.share_playlist(a, pid, name, desc, songs, coverB64)
+    bool ok = false
+    if d != null { ok = _str(d.get("ok", "0")) == "true" or _str(d.get("ok", "0")) == "1" }
+    ch.send(["plsync", pid, (if ok then "ok" else "fail")])
+}
+
 // 歌单评论列表（工作线程）：回 `["comments", sid, Array[Dict]]`
 export func comments_fetch(acc.Account a, string sid, Channel ch) {
     Array[Dict] rows = acc.playlist_comments(a, sid, 50)
