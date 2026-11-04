@@ -532,7 +532,7 @@ export struct Player {
     Array[HBox] tblNumL = []
     Array[Canvas] tblNumI = []
     RowHooks tblHooks
-    // 歌单详情（curNav = 6）
+    // 在线歌单详情（curNav = **-7**；6 是广场，两者不能共用编号）
     Channel plSongsCh
     string plArg = ""             // 当前打开的歌单 id
     string plTitle = ""           // 歌单名

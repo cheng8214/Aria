@@ -66,7 +66,7 @@ import "./ffapi_core.leno" as ffpg
 extend pl.Player {
     func apply_playlist_songs(Array[Array[string]] rows) {
         plSongsLoading = false
-        if rows.len() == 0 { if curNav == 6 { rebuild_content() }; return }
+        if rows.len() == 0 { if curNav == -7 { rebuild_content() }; return }
         if rows[0].len() > 0 and rows[0][0] == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
             toast("歌单加载失败：" + why)
@@ -88,7 +88,7 @@ extend pl.Player {
         }
         plSongs = songs
         plSongsRows = trs
-        if curNav == 6 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == -7 { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     // 歌单卡片 `pl_card` 已搬到 `lib/pages/discover.leno`（拆分第三步 ✓）

@@ -2078,6 +2078,14 @@ extend pl.Player {
                   " 首 / 歌单 " + _str(myLists.len()) + " 个）")
         }
 
+        // [自测] ARIA_OPEN_PL=<歌单id>：直接打开"在线歌单详情"，验证它没跟广场抢编号
+        //   （2026-11-04 用户实测：发现页点歌单卡片跳到了广场 ✗ ⇒ 两处都用 curNav=6）
+        var plEnv = _env("ARIA_OPEN_PL")
+        if plEnv != null and _str(plEnv) != "" {
+            open_playlist(_str(plEnv), "自测歌单", "")
+            print("[probe] open_playlist ⇒ curNav=" + _str(curNav) + "  标题=" + page_name(curNav))
+        }
+
         // [自测] ARIA_DUP_TEST=1：验证"同名不同版本"不会被误判成"歌单里已有"
         //   不点 UI、不碰鼠标 —— 直接调判重函数，跑一遍就知道规则对不对 ✓
         if _env("ARIA_DUP_TEST") == "1" and myLists.len() > 0 {

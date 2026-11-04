@@ -267,6 +267,11 @@ extend pl.Player {
             sub = "共 " + _str(myLists.len()) + " 个歌单 · 点卡片进入"
         } else if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
             sub = ""   // 曲目数/播放提示已在歌单页头部（封面右侧）说明，这里不重复 ✓
+        } else if curNav == -7 {
+            // 在线歌单详情：曲目数 / 加载中（原来落到 6 的广场分支，标题也串成"广场" ✗）
+            sub = if plSongsLoading then "正在加载歌单…"
+                  else if plSongs.len() > 0 then "共 " + _str(plSongs.len()) + " 首 · 双击播放"
+                  else "这个歌单还没有可播放的曲目"
         } else if curNav == 6 {
             sub = if acc.is_logged_in(acc.current())
                   then "此刻大家正在听 · " + _str(sq.users.len()) + " 位听众在广场上"
@@ -934,9 +939,11 @@ extend pl.Player {
             return
         }
 
-        // ==================== 歌单详情（curNav = 6）====================
+        // ==================== 在线歌单详情（curNav = **-7**）====================
         //   头部（封面 + 名称 + 曲目数）+ 歌曲表格（复用"序号列 + 行控件"）
-        if curNav == 6 {
+        //   ★ 2026-11-04：编号从 6 改成 -7 —— 6 是**广场**，两个页抢同一个号时
+        //     "广场"分支写在前面 ⇒ 点歌单卡片永远落到广场（用户实测 ✗）
+        if curNav == -7 {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
@@ -977,6 +984,7 @@ extend pl.Player {
         if idx == -2 { return "下载列表" }      // 见 open_downloads ✓
         if idx == -3 { return "歌手" }          // 点卡片上的歌手名进来（见 open_artist ✓）
         if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
+        if idx == -7 { return if plTitle != "" then plTitle else "歌单" }   // 在线歌单详情（发现 / 排行榜卡片点进来）
         if idx == -10 { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
         if idx == -11 { return "更多歌单" }     // ★ P2：广场里大家分享的歌单 ✓
         if idx == -12 { return "分享歌单" }     // ★ P2：某一张分享歌单的详情 ✓

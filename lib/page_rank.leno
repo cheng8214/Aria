@@ -67,7 +67,7 @@ extend pl.Player {
         // ← 除了"历史栈还能退"，**排行榜详情页也能退**（退到卡片墙，见 nav_back 开头）
         //   不加这一条的话：从侧栏直接进排行榜（set_nav 不入栈）⇒ histPos=0 ⇒ 按钮灰着点不动 ✗
         // 歌单两层（详情 / 我的歌单网格）也必须能退 —— 它们只是 set_nav 切的页，不进历史栈 ✓
-        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == 6
+        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == -7
                             or curNav == -10 or curNav == -11 or curNav == -12
                             or curNav >= navBtns.len())
         fwdBtn.set_enabled(histPos >= 0 and histPos < histNav.len() - 1)
@@ -75,8 +75,9 @@ extend pl.Player {
     }
 
     func nav_back() {
-        // 歌单详情页：顶栏 ← 先回发现页（与排行榜详情同一套处理 ✓）
-        if curNav == 6 {
+        // 在线歌单详情页（curNav = -7）：顶栏 ← 先回发现页（与排行榜详情同一套处理 ✓）
+        //   ⚠ 这里原来写的是 `curNav == 6` —— 而 6 是**广场** ⇒ 在广场按 ← 会莫名跳到发现页 ✗
+        if curNav == -7 {
             curNav = 5
             rebuild_content()
             nav_update_btns()
@@ -507,7 +508,12 @@ extend pl.Player {
         }
     }
 
-    // 点歌单卡片 ⇒ 进歌单详情（curNav = 6）
+    // 点歌单卡片 ⇒ 进歌单详情（curNav = **-7**）
+    //   ★ 2026-11-04 修（用户实测：在「发现」里点歌单卡片，页面跳到**广场** ✗）：
+    //     歌单详情原来也占 `curNav = 6`，而 6 是**广场**的编号 ⇒ 两个页面抢同一个号，
+    //     而 page_lyric.build_content 里"广场"分支写在"歌单详情"前面 ⇒ 永远先命中广场 ✗
+    //     ⇒ 歌单详情改用未被占用的 -7（-1 搜索 / -2 下载 / -3 歌手 / -4 歌曲 / -6 歌词 /
+    //       -10 我的歌单 / -11 更多歌单 / -12 分享歌单详情 都已占用 ✓）
     func open_playlist(string id, string nm, string cp) {
         if id == "" { return }
         plArg = id
@@ -516,7 +522,7 @@ extend pl.Player {
         plSongsLoading = true
         plSongs = []
         plSongsRows = []
-        curNav = 6
+        curNav = -7
         threads.start(workers.playlistsongs, id, 100, plSongsCh)
         rebuild_content()
         sv.set_scroll(0.0, 0.0)
