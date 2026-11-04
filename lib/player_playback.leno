@@ -84,12 +84,9 @@ extend pl.Player {
             sg.dur = kuwo.formatduration(_int(r[4]))
             if r.len() > 5 { sg.ext = r[5] }        // flac ⇒ 行控件会画「无损」标 ✓
             songs.add(sg)
-            // 列：序号（控件）/ 歌曲（行控件）/ 专辑 / 格式 / 时长
-            //   ★ 2026-11-04：补「格式」列 —— 用户实测"发现里的歌单点进去也差音质显示"✗
-            //     （排行榜一直都显示 FLAC/MP3，歌单详情漏了）
-            string ft = ""
-            if sg.ext != "" { ft = sg.ext.to_upper() }
-            trs.add(["", "", r[3], ft, kuwo.formatduration(_int(r[4]))])
+            // 列：序号（控件）/ 歌曲（行控件）/ 专辑 / 时长
+            //   音质不单独占列（歌单接口只给 hasLossless）⇒ 靠行内「无损」标 ✓
+            trs.add(["", "", r[3], kuwo.formatduration(_int(r[4]))])
         }
         plSongs = songs
         plSongsRows = trs

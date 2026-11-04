@@ -116,6 +116,11 @@ export func parsesongs(string body): Array[SongInfo] {
             s.artist = _str(d["artist"])
             s.album = _str(d["album"])
             s.duration = _int(_str(d["duration"]))
+            // ★ 2026-11-04：歌单接口**不给格式**（实测单曲字段只有 hasLossless 布尔，
+            //   没有 flac/mp3 的 MINFO）⇒ 用 hasLossless 标一句"有无损"就够：
+            //   行控件看到 ext=flac 会在歌名后面画粉色「无损」标（与排行榜同一套 ✓）
+            string hl = _str(d["hasLossless"])
+            if hl == "true" or hl == "1" { s.ext = "flac" }
             // 封面不留字段：上层按 sid 走 `kuwo_cover` 那条缓存链（与搜索/榜单一致 ✓）
             if s.valid() { out.add(s) }
         } catch e {
