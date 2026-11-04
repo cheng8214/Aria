@@ -479,24 +479,32 @@ extend pl.Player {
                  {grow: 0, shrink: 0, basis: 20, align: 0})
         hero.add(meta, {grow: 1, shrink: 1, align: 1})
 
-        // 三颗按钮**竖排**，只占 96 宽 —— 横排时右边那颗（删除）会被内容区右边裁掉一半 ✗
+        // 四颗按钮**竖排**，只占 96 宽 —— 横排时右边那颗（删除）会被内容区右边裁掉一半 ✗
+        //   ★ 2026-11-04 加「分享」：竖排 4 颗 × 30 高 + 间距 ⇒ 超出 hero 高（168），
+        //     所以统一压到 26 高 / 5 间距 / pad_y 8（4×26 + 3×5 + 16 = 135 ✓ 放得下）
         VBox heroBtns = SDL3.createVBox({x: 0, y: 0, w: 96, h: _float(heroH),
-                                         pad_x: 0, pad_y: 20, spacing: 8})
-        Button playAll = SDL3.createButton({text: "播放全部", w: 90, h: 30, radius: 15, font_size: 11.5,
+                                         pad_x: 0, pad_y: 8, spacing: 5})
+        Button playAll = SDL3.createButton({text: "播放全部", w: 90, h: 26, radius: 13, font_size: 11.5,
                                             bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
                                             text_color: #FFFFFFFF})
         playAll.on_click(func() { if p.songs.len() > 0 { play_from(p.songs, 0) } })
-        Button editB = SDL3.createButton({text: "编辑", w: 62, h: 30, radius: 15, font_size: 11.5,
+        Button shareB = SDL3.createButton({text: "分享", w: 62, h: 26, radius: 13, font_size: 11.5,
+                                           bg_color: #FFFFFFD0, hover_color: #FFEAF2FF,
+                                           border_color: pl.C_LINE, text_color: pl.C_ACCENT,
+                                           tip: "分享到广场，别人也能听这张歌单"})
+        shareB.on_click(func() { share_playlist_ui(pi) })
+        Button editB = SDL3.createButton({text: "编辑", w: 62, h: 26, radius: 13, font_size: 11.5,
                                           bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
                                           border_color: pl.C_LINE, text_color: pl.C_TXT})
         editB.on_click(func() { edit_playlist(pi) })       // 名字 / 封面 / 描述一起改 ✓
-        Button delB = SDL3.createButton({text: "删除", w: 62, h: 30, radius: 15, font_size: 11.5,
+        Button delB = SDL3.createButton({text: "删除", w: 62, h: 26, radius: 13, font_size: 11.5,
                                          bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
                                          border_color: pl.C_LINE, text_color: #C0392BFF})
         delB.on_click(func() { delete_playlist(pi) })
-        heroBtns.add(playAll, {grow: 0, shrink: 0, basis: 30, align: 3})
-        heroBtns.add(editB, {grow: 0, shrink: 0, basis: 30, align: 3})
-        heroBtns.add(delB, {grow: 0, shrink: 0, basis: 30, align: 3})
+        heroBtns.add(playAll, {grow: 0, shrink: 0, basis: 26, align: 3})
+        heroBtns.add(shareB, {grow: 0, shrink: 0, basis: 26, align: 3})
+        heroBtns.add(editB, {grow: 0, shrink: 0, basis: 26, align: 3})
+        heroBtns.add(delB, {grow: 0, shrink: 0, basis: 26, align: 3})
         hero.add(heroBtns, {grow: 0, shrink: 0, basis: 96, align: 1})
         page.add(hero, {grow: 0, shrink: 0, basis: _float(heroH), align: 3})
 
@@ -670,10 +678,173 @@ extend pl.Player {
             sq.avaViews.add(iv)
             sq.avaKeys.add(key)
         }
+        c.shared = sq.shared
+        c.onOpenShared = func(string id, string nm) { open_shared_playlist(id, nm) }
+        c.onMoreShared = func() { set_nav(-11) }
 
         VBox page = page_square.build_page(c)
         float h = page_square.page_h(c)
         content.add(page, {grow: 0, shrink: 0, basis: h, align: 3})
+    }
+
+    // ==================== 更多歌单（curNav = -11，★ P2）====================
+    //   别人分享的歌单墙：「最热」（点开次数最多）/「最新」（最近分享或更新）
+    func build_more_shared_page() {
+        sv.set_visible(true)
+        sq.covViews = []
+        sq.covSids = []
+        int cw = cardSize.content_w()
+        float fw = _float(cw)
+        VBox box = SDL3.createVBox({x: 0, y: 0, w: fw, h: 300, pad_x: 0, pad_y: 0, spacing: 12})
+
+        HBox tabs = SDL3.createHBox({x: 0, y: 0, w: fw, h: 30, pad_x: 0, pad_y: 0, spacing: 8})
+        tabs.add(sort_pill("最热", sq.moreSort == 0, func() { set_more_sort(0) }),
+                 {grow: 0, shrink: 0, basis: 76, align: 1})
+        tabs.add(sort_pill("最新", sq.moreSort == 1, func() { set_more_sort(1) }),
+                 {grow: 0, shrink: 0, basis: 76, align: 1})
+        tabs.add(ui.lbl("点开次数最多 / 最近分享 · 都是大家分享的歌单", 10.5, pl.C_TXT_DIM, false),
+                 {grow: 1, shrink: 1, align: 1})
+        box.add(tabs, {grow: 0, shrink: 0, basis: 30, align: 3})
+
+        if sq.moreLoading and sq.more.len() == 0 {
+            box.add(ui.lbl("正在加载…", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 26, align: 0})
+            content.add(box, {grow: 0, shrink: 0, basis: 90, align: 3})
+            return
+        }
+        if sq.more.len() == 0 {
+            box.add(ui.lbl("还没有人分享歌单 · 去歌单页点「分享」试试", 12, pl.C_TXT_DIM, false),
+                    {grow: 0, shrink: 0, basis: 26, align: 0})
+            content.add(box, {grow: 0, shrink: 0, basis: 90, align: 3})
+            return
+        }
+        SquareCtx c = new SquareCtx()
+        c.contentW = cw
+        c.pad = _float(pl.PAD)
+        c.onOpenShared = func(string id, string nm) { open_shared_playlist(id, nm) }
+        c.onTrackCover = func(ImageView iv, string sid) {
+            sq.covViews.add(iv)
+            sq.covSids.add(sid)
+        }
+        int rows = (sq.more.len() + 3) / 4
+        float gh = _float(rows) * 160.0 + _float(rows - 1) * 14.0
+        box.add(page_square.shared_grid(sq.more, fw, c), {grow: 0, shrink: 0, basis: gh, align: 3})
+        content.add(box, {grow: 0, shrink: 0, basis: gh + 60.0, align: 3})
+    }
+
+    // 「最热 / 最新」胶囊（选中 = 主粉底白字）
+    func sort_pill(string t, bool on, func():void act): Button {
+        Button b = SDL3.createButton({text: t, w: 76, h: 28, radius: 14, font_size: 11.5,
+                                      bg_color: if on then pl.C_ACCENT else #FFFFFFC8,
+                                      hover_color: if on then #F08CB0FF else #FFFFFFFF,
+                                      border_color: pl.C_LINE,
+                                      text_color: if on then #FFFFFFFF else pl.C_TXT_MID})
+        b.on_click(func() { act() })
+        return b
+    }
+
+    // ==================== 分享歌单详情（curNav = -12，★ P2）====================
+    //   页头（封面/名称/分享者/描述/播放全部）+ 歌曲列表（点哪首播哪首，整张进队列 ✓）
+    func build_shared_detail_page() {
+        sv.set_visible(true)
+        sq.covViews = []
+        sq.covSids = []
+        int cw = cardSize.content_w()
+        float fw = _float(cw)
+        Array[Song] songs = shared_song_list()
+        VBox box = SDL3.createVBox({x: 0, y: 0, w: fw, h: 300, pad_x: 0, pad_y: 6, spacing: 8})
+
+        HBox hero = SDL3.createHBox({x: 0, y: 0, w: fw - 24.0, h: 120, pad_x: 0, pad_y: 0, spacing: 16})
+        string coverSid = ""
+        if sq.shpSongs.len() > 0 {
+            Array[string] first = sq.shpSongs[0]
+            if first.len() > 0 { coverSid = first[0] }
+        }
+        Button cov = SDL3.createButton({image_path: sq_cover_of(coverSid), image_size: 120.0,
+                                        w: 120, h: 120, radius: 14,
+                                        bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
+                                        padding: 0.0, border: false, shadow: false, tip: sq.shpName})
+        hero.add(cov, {grow: 0, shrink: 0, basis: 120, align: 1})
+
+        VBox meta = SDL3.createVBox({x: 0, y: 0, w: 420, h: 120, pad_x: 0, pad_y: 6, spacing: 6})
+        meta.add(ui.lblFit(sq.shpName, 21, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
+        string who = if sq.shpNick != "" then sq.shpNick else "某人"
+        meta.add(ui.lbl("分享者：" + who + " · " + _str(sq.shpSongs.len()) + " 首", 11, pl.C_TXT_MID, false),
+                 {grow: 0, shrink: 0, basis: 20, align: 0})
+        meta.add(ui.lblFit(if sq.shpDesc != "" then sq.shpDesc else "这张歌单没有描述", 11, pl.C_TXT_DIM, false),
+                 {grow: 0, shrink: 0, basis: 20, align: 0})
+        Button playAll = SDL3.createButton({text: "播放全部", w: 96, h: 28, radius: 14, font_size: 11.5,
+                                            bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
+                                            text_color: #FFFFFFFF})
+        playAll.on_click(func() {
+            Array[Song] all = shared_song_list()
+            if all.len() > 0 { play_from(all, 0) }
+        })
+        HBox acts = SDL3.createHBox({x: 0, y: 0, w: 420, h: 28, pad_x: 0, pad_y: 0, spacing: 10})
+        acts.add(playAll, {grow: 0, shrink: 0, basis: 96, align: 1})
+        acts.add(ui.lbl("点一行就播（整张会进播放列表）", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        meta.add(acts, {grow: 0, shrink: 0, basis: 28, align: 0})
+        hero.add(meta, {grow: 1, shrink: 1, align: 1})
+        box.add(hero, {grow: 0, shrink: 0, basis: 120, align: 3})
+
+        if sq.shpLoading and songs.len() == 0 {
+            box.add(ui.lbl("正在加载歌单…", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 0})
+            content.add(box, {grow: 0, shrink: 0, basis: 180, align: 3})
+            return
+        }
+        if songs.len() == 0 {
+            box.add(ui.lbl("这张歌单是空的", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 0})
+            content.add(box, {grow: 0, shrink: 0, basis: 180, align: 3})
+            return
+        }
+        for 0 : songs.len() - 1 to i {
+            box.add(shared_song_row(songs, i, fw - 24.0), {grow: 0, shrink: 0, basis: 46, align: 3})
+        }
+        content.add(box, {grow: 0, shrink: 0, basis: _float(120 + 8 + songs.len() * 46 + 30), align: 3})
+    }
+
+    // 分享歌单详情里的一行（Card：hover + 整行点击，与广场其它行同一套 ✓）
+    func shared_song_row(Array[Song] songs, int i, float w): Card {
+        Song sg = songs[i]
+        Card card = SDL3.createCard({x: 0, y: 0, w: w, h: 46, bare: true, radius: 10,
+                                     bg_color: #FFFFFF9E, hover_color: #F9DCE8FF,
+                                     content_pad: 8, content_click_through: true, hover_lift: 0.0})
+        HBox r = SDL3.createHBox({x: 0, y: 0, w: w - 16.0, h: 30, pad_x: 4, pad_y: 0, spacing: 10})
+        Label num = ui.lbl(if i + 1 < 10 then "0" + _str(i + 1) else _str(i + 1), 11.5, pl.C_TXT_DIM, false)
+        r.add(num, {grow: 0, shrink: 0, basis: 26, align: 1})
+        VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 120.0, h: 30, pad_x: 0, pad_y: 0, spacing: 0})
+        txt.add(ui.lblFit(sg.title, 12.5, pl.C_TXT, false), {grow: 0, shrink: 0, basis: 17, align: 0})
+        txt.add(ui.lblFit(sg.artist, 10, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 13, align: 0})
+        r.add(txt, {grow: 1, shrink: 1, align: 1})
+        r.add(SDL3.createImageView({w: 16, h: 16, image_path: ui.ico("play2.png"), bg_color: 0,
+                                    tip: "播放这首"}),
+              {grow: 0, shrink: 0, basis: 16, align: 1})
+        card.set_content(r)
+        int idx = i
+        card.on_click(func() { play_from(songs, idx) })
+        return card
+    }
+
+    // 分享歌单里的歌 → Array[Song]（播放链靠 sid ⇒ 现场拼一份即可 ✓）
+    func shared_song_list(): Array[Song] {
+        Array[Song] out = []
+        for 0 : sq.shpSongs.len() - 1 to i {
+            Array[string] one = sq.shpSongs[i]
+            if one.len() < 2 or one[0] == "" { continue }
+            Song sg = new Song()
+            sg.sid = one[0]
+            sg.title = one[1]
+            if one.len() > 2 { sg.artist = one[2] }
+            out.add(sg)
+        }
+        return out
+    }
+
+    // 按 sid 取封面（只查缓存：有没有下载过由 prefetch 决定，缺了先放音符 ✓）
+    func sq_cover_of(string sid): string {
+        if sid == "" { return ui.ico("music.png") }
+        string p = dirs.join(ui.coverCacheDir(), cover.cache_name(sid, "120"))
+        if files.exists(p) { return p }
+        return ui.ico("music.png")
     }
 
     // 点广场里的一行/一张卡 ⇒ 直接播
@@ -732,6 +903,11 @@ extend pl.Player {
                     sq.downWeek = parse_rank(d.get("topDownloadWeek"))
                     sq.users = parse_users(d.get("users"))
                     sq.feed = parse_feed(d.get("feed"))
+                    // 第二批：广场里的「歌单广场」（同一次回信里带回来的 ✓）
+                    if arrS.len() > 1 {
+                        var larr = arrS[1] as Array[Dict]
+                        if larr != null { sq.shared = parse_shared(larr) }
+                    }
                     sq.hotPage = 0                    // 新数据 ⇒ 热播回到第一组
                     square_prefetch()                 // 封面 / 头像丢给工作线程 ✓
                 } else {
@@ -871,6 +1047,32 @@ extend pl.Player {
             if e == null { continue }
             out.add([_str(e.get("id", "0")), _str(e.get("nickname", "")), _str(e.get("aver", "0")),
                      _str(e.get("plays", "0")), _str(e.get("downloads", "0"))])
+        }
+        return out
+    }
+
+    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
+    //   封面用**第一首歌的 sid**（服务端不存图片，客户端按 sid 取酷我缓存 ✓）
+    func parse_shared(Array[Dict] arr): Array[Array[string]] {
+        Array[Array[string]] out = []
+        for arr to one {
+            out.add([_str(one.get("id", "0")), _str(one.get("name", "")), _str(one.get("desc", "")),
+                     _str(one.get("uid", "0")), _str(one.get("nickname", "")),
+                     _str(one.get("aver", "0")), _str(one.get("count", "0")),
+                     _str(one.get("plays", "0")), _str(one.get("cover_sid", ""))])
+        }
+        return out
+    }
+
+    // 分享歌单详情里的歌曲：[[sid, 歌名, 歌手], …] → 同格式（空行跳过 ✓）
+    func parse_shared_songs(any raw): Array[Array[string]] {
+        Array[Array[string]] out = []
+        var arr = raw as Array
+        if arr == null { return out }
+        for 0 : arr.len() - 1 to i {
+            var one = arr[i] as Array
+            if one == null or one.len() < 2 { continue }
+            out.add([_str(one[0]), _str(one[1]), if one.len() > 2 then _str(one[2]) else ""])
         }
         return out
     }
@@ -1494,6 +1696,8 @@ extend pl.Player {
         }
         // ①b2 广场头像回信（后台线程下载）：按 "uid_aver" 就地贴图
         drain_square_avatars()
+        // ①b3 分享歌单的列表 / 详情回信（更多歌单页 · 歌单详情页）
+        apply_shared_reply()
         // ①b' 封面**不再触发整页重建**（原来 `coverDirty` ⇒ 每 4 拍 rebuild 一次，卡片墙一直闪 ✗）：
         //   收到一张就按 sid 就地 set_image（见上面那个循环）；当前不是卡片页时数据也已写回，
         //   下次进那页自然拿到真封面 ✓
@@ -1564,10 +1768,12 @@ extend pl.Player {
                         if pa.len() >= 4 and pa[3] != "" { j[5] = pa[3].to_upper() }
                         dlJobs[dlCur] = j
                         // ★ P1：下载完成上报（只报 源 / 格式 / 体积，**不传直链** ✓）
+                        //   ⚠ 2026-11-04：源按**任务的第 9 项**判定（`ff` = 小易，空 = 小酷），
+                        //     不能用 `g_source` —— 那是搜索页当前选中项，跟这条下载任务无关 ✗
                         if j[0] != "" and acc.is_logged_in(acc.current()) {
                             acc.queue_push({kind: "download", sid: j[0], title: j[1], artist: j[2],
-                                            source: g_source, quality: "", fmt: j[5],
-                                            size: _int(j[7])})
+                                            source: (if dl.src_of(j) == "ff" then "ff" else "kuwo"),
+                                            quality: "", fmt: j[5], size: _int(j[7])})
                         }
                         dlBusy = false
                         dlCur = -1

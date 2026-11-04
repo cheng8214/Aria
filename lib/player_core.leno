@@ -102,6 +102,8 @@ extend pl.Player {
         sq.dataCh = threads.channel(2)        // 广场数据回信（一次一份 ✓）
         // 广场头像回信：最多 6 个听众 + 8 条动态 ⇒ 容量给 16，免得线程发一条堵一条 ✗
         sq.avaCh = threads.channel(16)
+        // 分享歌单：列表与详情都走这条（容量 4：用户点一次一条 ✓）
+        sq.listCh = threads.channel(4)
         ffPlayCtl = threads.channel(1)        // 试听下载的空控制通道（永不发消息，见字段注释 ✓）
         // 下载队列**落盘历史**：重启后原样恢复（"下载中"已在 load_jobs 里降级成"已暂停"✓）
         dlJobs = dl.load_jobs(ui.cacheRoot())
@@ -627,6 +629,30 @@ extend pl.Player {
         })
     }
 
+    // 分享歌单到广场（★ 2026-11-04 P2）
+    //   · 只分享**在线歌**（本地文件没有 sid，别人拿到也播不了 ⇒ 跳过）
+    //   · 每首带 sid + 歌名 + 歌手：sid 给对方播放、歌名给对方看（细节见 server 的 api_playlist_share）
+    //   · 同步 HTTP：用户主动点一下，最多等 100~300ms（与 open_user 同口径 ✓）
+    func share_playlist_ui(int pi) {
+        if pi < 0 or pi >= myLists.len() { return }
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录才能分享歌单"); return }
+        plist.Playlist p = myLists[pi]
+        Array[Array[string]] rows = []
+        for p.songs to sg {
+            if sg.sid != "" and sg.title != "" { rows.add([sg.sid, sg.title, sg.artist]) }
+        }
+        if rows.len() == 0 { toast("这张歌单里没有可分享的在线歌曲"); return }
+        var d = acc.share_playlist(a, p.id, p.name, p.desc, rows)
+        if d == null {
+            toast("分享失败：检查服务端 / 网络")
+            return
+        }
+        toast("已分享「" + p.name + "」到广场（" + _str(rows.len()) + " 首）")
+        // 广场 / 更多歌单都在缓存里 ⇒ 立刻重拉一次，用户回头就能看到自己刚分享的 ✓
+        if curNav == 6 or curNav == -11 { refresh_square() }
+    }
+
     // 删除歌单（先确认 —— 这是不可恢复操作，别让误点毁掉整张歌单 ✗）
     func delete_playlist(int pi) {
         if pi < 0 or pi >= myLists.len() { return }
@@ -727,6 +753,11 @@ extend pl.Player {
             string sid = sq.down[i][0]
             if sid != "" and not strings.has(join_ids(ids), "\u001F" + sid + "\u001F") { ids.add(sid) }
         }
+        // 分享歌单的封面：取每张歌单第一首的 sid（服务端不存图，见 api_playlist_share ✓）
+        for 0 : sq.shared.len() - 1 to i {
+            string sid = sq.shared[i][8]
+            if sid != "" and not strings.has(join_ids(ids), "\u001F" + sid + "\u001F") { ids.add(sid) }
+        }
         if ids.len() > 0 {
             threads.start(workers.cover_shard, ids, ui.coverCacheDir(), coverCh)
         }
@@ -755,6 +786,75 @@ extend pl.Player {
             seen = seen + key + "\u001F"
             asked = asked + 1
             threads.start(workers.square_avatar, a, uid, aver, ui.cacheRoot(), sq.avaCh)
+        }
+    }
+
+    // ==================== 歌单广场 / 更多歌单（★ 2026-11-04 P2）====================
+    // 进「更多歌单」页：按当前排序拉一页（工作线程 ⇒ UI 不卡 ✓）
+    func enter_more_shared() {
+        if not acc.is_logged_in(acc.current()) { return }
+        if sq.moreLoading { return }
+        sq.moreLoading = true
+        threads.start(workers.shared_lists_fetch, acc.current(),
+                      (if sq.moreSort == 1 then "new" else "hot"), 20, sq.listCh)
+    }
+
+    // 切「最热 / 最新」：清旧数据再重拉（不清的话会先看到旧排序的结果 ⇒ 像"点了没反应" ✗）
+    func set_more_sort(int s) {
+        if s == sq.moreSort { return }
+        sq.moreSort = s
+        sq.more = []
+        sq.moreLoading = false
+        enter_more_shared()
+        rebuild_content()
+    }
+
+    // 打开一张分享歌单（进详情页 curNav = -12）
+    //   先记下名字：详情回来之前页头就有东西显示（不然是一行空白 ✓）
+    func open_shared_playlist(string id, string nm) {
+        if id == "" { return }
+        if not acc.is_logged_in(acc.current()) { toast("先登录才能看分享的歌单"); return }
+        sq.shpId = id
+        sq.shpName = nm
+        sq.shpDesc = ""
+        sq.shpNick = ""
+        sq.shpSongs = []
+        sq.shpLoading = true
+        threads.start(workers.shared_detail_fetch, acc.current(), id, sq.listCh)
+        set_nav(-12)
+    }
+
+    // 分享歌单回信：列表 / 详情两种，靠消息里的类型标记分流 ✓
+    func apply_shared_reply() {
+        if sq.listCh == null { return }
+        while true {
+            var msg = sq.listCh.try_receive()
+            if msg == null { break }
+            var arr = msg as Array
+            if arr == null or arr.len() < 2 { continue }
+            string kind = _str(arr[0])
+            if kind == "list" {
+                sq.moreLoading = false
+                var rows = arr[1] as Array[Dict]
+                if rows != null { sq.more = parse_shared(rows) } else { sq.more = [] }
+                if curNav == -11 { rebuild_content() }
+            } else if kind == "detail" {
+                sq.shpLoading = false
+                var d = arr[1] as Dict
+                if d == null {
+                    toast("这张歌单拉不到了（可能已被取消分享）")
+                    if curNav == -12 { rebuild_content() }
+                    continue
+                }
+                var meta = d.get("playlist") as Dict
+                if meta != null {
+                    sq.shpName = _str(meta.get("name", sq.shpName))
+                    sq.shpDesc = _str(meta.get("desc", ""))
+                    sq.shpNick = _str(meta.get("nickname", ""))
+                }
+                sq.shpSongs = parse_shared_songs(d.get("songs"))
+                if curNav == -12 { rebuild_content() }
+            }
         }
     }
 
@@ -833,6 +933,7 @@ extend pl.Player {
         if idx == 4 { enter_rank() }
         if idx == 5 { enter_discover() }
         if idx == 6 { enter_square() }
+        if idx == -11 { enter_more_shared() }      // ★ P2：更多歌单（别人分享的）
         // 进「我喜欢」时再试一次补全：老数据只有 id、没有歌名，首次启动回填时
         // 排行榜/歌单/搜索那几个数组可能还没加载 ⇒ 到这里通常已经加载过了 ✓
         if idx == 1 { backfill_liked() }

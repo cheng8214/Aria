@@ -677,6 +677,153 @@ func api_user_info(Dict req): Dict {
                       recent: recent})
 }
 
+// ==================== P2：歌单分享（★ 2026-11-04）====================
+// 用户点「分享」⇒ 客户端把歌单（名字 / 描述 / 每首的 sid+歌名+歌手）传上来，
+// 广场里能看到别人分享的歌单，点开可以直接播（客户端用 sid 走自己的播放链路）。
+//   ⚠ 为什么每首歌都要 sid **和**歌名：
+//     · 只存 sid ⇒ 酷我那边下架/改名时，界面只剩一串数字（连"这是什么歌"都不知道 ✗）
+//     · 只存歌名 ⇒ 客户端没法播（它靠 sid 取直链 ✗）
+//   ⚠ 不存封面图：本地封面是用户磁盘上的文件，服务端存不了 ⇒ 展示时用**第一首歌的封面**
+//     （客户端按 sid 从酷我缓存取，零上传成本 ✓）
+
+// POST /api/playlist/share（需鉴权）{"pid","name","desc","songs":[[sid,歌名,歌手],…]}
+//   同一 (uid, pid) 再分享 = **更新**（歌单改了重新分享，不会在广场留下两个重复项 ✓）
+func api_playlist_share(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = body_json(req)
+    string pid = _str(b.get("pid", "")).trim()
+    string pname = _str(b.get("name", "")).trim()
+    string pdesc = _str(b.get("desc", "")).trim()
+    if pid == "" { return err400("缺少歌单 id") }
+    if pname == "" { return err400("歌单名不能为空") }
+    if pname.byte_len() > 80 { return err400("歌单名太长（≤80 字节）") }
+    if pdesc.byte_len() > 200 { return err400("描述太长（≤200 字节）") }
+
+    var u = first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+
+    // 歌曲：只收 [sid, 歌名, 歌手]；最多 200 首（够用，也防有人塞超大负载）
+    Array rows = []
+    var raw = b.get("songs") as Array
+    if raw != null {
+        for 0 : raw.len() - 1 to i {
+            if rows.len() >= 200 { break }
+            var one = raw[i] as Array
+            if one == null or one.len() < 2 { continue }
+            string sid = _str(one[0]).trim()
+            string t = _str(one[1]).trim()
+            if sid == "" or t == "" { continue }
+            string ar = if one.len() > 2 then _str(one[2]) else ""
+            rows.add([sid, t, ar])
+        }
+    }
+    if rows.len() == 0 { return err400("歌单是空的，没什么可分享的") }
+    string songsJson = jsons.encode(rows)
+    int now = nowSec()
+
+    var ex = first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, pid])
+    if ex.len() > 0 {
+        int oid = _int(_str(ex.get("id", "0")))
+        run("UPDATE shared_playlists SET name = ?, desc = ?, songs = ?, updated = ? WHERE id = ?",
+            [pname, pdesc, songsJson, now, oid])
+        print("[share] uid=" + _str(uid) + " 更新歌单「" + pname + "」 " + _str(rows.len()) + " 首")
+        return http.json({ok: true, id: oid, updated: 1, count: rows.len()})
+    }
+    run("INSERT INTO shared_playlists(uid, pid, name, desc, songs, plays, created, updated) "
+        + "VALUES(?, ?, ?, ?, ?, 0, ?, ?)", [uid, pid, pname, pdesc, songsJson, now, now])
+    int nid = GDB.lastInsertRowid()
+    print("[share] uid=" + _str(uid) + " 分享歌单「" + pname + "」 " + _str(rows.len()) + " 首")
+    return http.json({ok: true, id: nid, updated: 0, count: rows.len()})
+}
+
+// 一行的展示形态（列表 / 详情共用）：封面 sid 取第一首，避免传图 ✓
+func shared_row(Dict r): Dict {
+    string songsJson = _str(r.get("songs", "[]"))
+    string coverSid = ""
+    int cnt = 0
+    try {
+        var arr = jsons.decode(songsJson) as Array
+        if arr != null {
+            cnt = arr.len()
+            if cnt > 0 {
+                var one = arr[0] as Array
+                if one != null and one.len() > 0 { coverSid = _str(one[0]) }
+            }
+        }
+    } catch e {
+        print("[share] 解析 songs 失败：" + _str(e))
+    }
+    string nick = _str(r.get("nickname", ""))
+    if nick == "" { nick = _str(r.get("username", "")) }
+    return {id: _int(_str(r.get("id", "0"))), name: _str(r.get("name", "")),
+            desc: _str(r.get("desc", "")), uid: _int(_str(r.get("uid", "0"))),
+            nickname: nick, aver: _int(_str(r.get("aver", "0"))),
+            count: cnt, plays: _int(_str(r.get("plays", "0"))),
+            cover_sid: coverSid, created: _int(_str(r.get("created", "0"))),
+            updated: _int(_str(r.get("updated", "0")))}
+}
+
+// GET /api/playlists?sort=hot|new&limit=N（需登录）→ 全站分享的歌单
+//   hot = 点开次数最多的（"最多播放歌单"）；new = 最近分享/更新的（"最新歌单"）
+func api_playlists(Dict req): Dict {
+    string sort = http.query(req, "sort", "hot")
+    int lim = _int(http.query(req, "limit", "12"))
+    if lim <= 0 or lim > 30 { lim = 12 }
+    // ⚠ 排序串只能是**代码里选定的常量**，绝不拼用户输入（防注入）
+    string order = if sort == "new" then "p.updated DESC, p.id DESC" else "p.plays DESC, p.updated DESC"
+    var rows = all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.created, p.updated, "
+                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
+                   + "JOIN users u ON u.id = p.uid ORDER BY " + order + " LIMIT ?", [lim])
+    Array[Dict] out = []
+    for 0 : rows.len() - 1 to i { out.add(shared_row(rows[i])) }
+    return http.json({ok: true, sort: sort, playlists: out})
+}
+
+// GET /api/playlist/:id（需登录）→ 某张分享歌单的详情（含歌曲列表）
+//   顺带 +1 "点开次数"：这就是"最多播放歌单"的排序依据
+func api_playlist_info(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    int pid = _int(_str(pr.get("id", "0")))
+    if pid <= 0 { return err400("歌单 id 不合法") }
+    var r = first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.created, p.updated, "
+                  + "u.username, u.nickname, u.aver FROM shared_playlists p "
+                  + "JOIN users u ON u.id = p.uid WHERE p.id = ?", [pid])
+    if r.len() == 0 { return http.status(404, "no such playlist") }
+    run("UPDATE shared_playlists SET plays = plays + 1 WHERE id = ?", [pid])
+
+    Array rows = []
+    try {
+        var arr = jsons.decode(_str(r.get("songs", "[]"))) as Array
+        if arr != null {
+            for 0 : arr.len() - 1 to i {
+                var one = arr[i] as Array
+                if one == null or one.len() < 2 { continue }
+                rows.add([_str(one[0]), _str(one[1]),
+                          if one.len() > 2 then _str(one[2]) else ""])
+            }
+        }
+    } catch e {
+        print("[share] 详情解析 songs 失败：" + _str(e))
+    }
+    Dict meta = shared_row(r)
+    meta.set("plays", _int(_str(r.get("plays", "0"))) + 1)   // 返回里的次数与刚才 +1 后的库内值一致 ✓
+    return http.json({ok: true, playlist: meta, songs: rows})
+}
+
+// POST /api/playlist/unshare（需鉴权）{"id"} → 取消分享（只有作者能删）
+func api_playlist_unshare(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = body_json(req)
+    int pid = _int(_str(b.get("id", "0")))
+    if pid <= 0 { return err400("歌单 id 不合法") }
+    var u = first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    run("DELETE FROM shared_playlists WHERE id = ? AND uid = ?", [pid, uid])
+    return http.json({ok: true})
+}
+
 // ==================== 建表 ====================
 // 老库补列：SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS ⇒ 直接执行，列已存在时返回错误码，
 //   这里**故意忽略返回值**（不做异常处理也是因为 exec 本身不抛）。新库由 CREATE 一次建全 ✓
@@ -729,6 +876,21 @@ func init_schema() {
         + "completed INTEGER NOT NULL DEFAULT 0,"
         + "ts INTEGER NOT NULL)")
     GDB.exec("CREATE INDEX IF NOT EXISTS idx_events_uid_kind ON events(uid, kind, ts)")
+    // ★ 2026-11-04 P2：分享到广场的歌单
+    //   `pid` = 客户端本地歌单 id：同一个人重复分享同一张歌单时**更新**而不是堆一堆重复项
+    //   `songs` 存 JSON：[[sid, 歌名, 歌手], …]（**sid 和歌名都要**，理由见 api_playlist_share）
+    GDB.exec("CREATE TABLE IF NOT EXISTS shared_playlists ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "uid INTEGER NOT NULL,"
+        + "pid TEXT NOT NULL,"
+        + "name TEXT NOT NULL,"
+        + "desc TEXT NOT NULL DEFAULT '',"
+        + "songs TEXT NOT NULL DEFAULT '[]',"
+        + "plays INTEGER NOT NULL DEFAULT 0,"
+        + "created INTEGER NOT NULL,"
+        + "updated INTEGER NOT NULL)")
+    GDB.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_spl_plays ON shared_playlists(plays)")
     // WAL：读写不互相阻塞（后面上报接口会频繁写，先开好）
     GDB.exec("PRAGMA journal_mode=WAL")
 }
@@ -769,10 +931,15 @@ main() {
         {method: "POST", path: "/api/report",   handler: api_report, auth: true},   // 听歌/下载上报
         {method: "GET",  path: "/api/stats",    handler: api_stats,  auth: true},   // 个人统计
         {method: "GET",  path: "/api/square",   handler: api_square, auth: true},   // 广场（需登录）
-        {method: "GET",  path: "/api/user/:id", handler: api_user_info, auth: true} // 某用户主页（需登录）
+        {method: "GET",  path: "/api/user/:id", handler: api_user_info, auth: true}, // 某用户主页（需登录）
+        // ★ 2026-11-04 P2：歌单分享（广场里能看到别人分享的歌单）
+        {method: "POST", path: "/api/playlist/share",   handler: api_playlist_share, auth: true},
+        {method: "GET",  path: "/api/playlists",        handler: api_playlists, auth: true},
+        {method: "GET",  path: "/api/playlist/:id",     handler: api_playlist_info, auth: true},
+        {method: "POST", path: "/api/playlist/unshare", handler: api_playlist_unshare, auth: true}
     ])
     print("路由注册：" + _str(n) + " 条")
-    if n != 14 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+    if n != 18 { print("路由注册异常：只成功 " + _str(n) + " 条") }
 
     print("Aria 服务端 v" + VERSION + "  库：" + dbPath)
     print("  监听 http://" + host + ":" + _str(port))

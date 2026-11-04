@@ -68,7 +68,8 @@ extend pl.Player {
         //   不加这一条的话：从侧栏直接进排行榜（set_nav 不入栈）⇒ histPos=0 ⇒ 按钮灰着点不动 ✗
         // 歌单两层（详情 / 我的歌单网格）也必须能退 —— 它们只是 set_nav 切的页，不进历史栈 ✓
         backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == 6
-                            or curNav == -10 or curNav >= navBtns.len())
+                            or curNav == -10 or curNav == -11 or curNav == -12
+                            or curNav >= navBtns.len())
         fwdBtn.set_enabled(histPos >= 0 and histPos < histNav.len() - 1)
         SDL3.markFrameRedraw()
     }
@@ -97,6 +98,17 @@ extend pl.Player {
         }
         if curNav == -10 {
             set_nav(0)
+            nav_update_btns()
+            return
+        }
+        // ★ 2026-11-04 P2：分享歌单两层 —— 详情 → 更多歌单 → 广场
+        if curNav == -12 {
+            set_nav(-11)
+            nav_update_btns()
+            return
+        }
+        if curNav == -11 {
+            set_nav(6)
             nav_update_btns()
             return
         }

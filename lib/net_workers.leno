@@ -649,10 +649,29 @@ export func stats_fetch(acc.Account a, Channel ch) {
     if st == null { ch.send([null]) } else { ch.send([st]) }
 }
 
-// 广场数据（工作线程）：结果回 `[Dict]`，失败回 `[null]`
+// 广场数据（工作线程）：结果回 `[Dict, [分享歌单…]]`，失败回 `[null]`
+//   ★ 2026-11-04：顺带把「歌单广场」要的前 6 张分享歌单也拉回来 —— 同一个线程、同一次往返，
+//     UI 侧不用再开一条 channel（广场页就吃这一份快照 ✓）
 export func square_fetch(acc.Account a, Channel ch) {
     var d = acc.square(a)
-    if d == null { ch.send([null]) } else { ch.send([d]) }
+    if d == null {
+        ch.send([null])
+        return
+    }
+    Array[Dict] lists = acc.shared_playlists(a, "hot", 6)
+    ch.send([d, lists])
+}
+
+// 分享歌单·列表（工作线程）：sort = "hot" | "new" ⇒ 回 `["list", [Dict…]]`
+export func shared_lists_fetch(acc.Account a, string sort, int limit, Channel ch) {
+    Array[Dict] rows = acc.shared_playlists(a, sort, limit)
+    ch.send(["list", rows])
+}
+
+// 分享歌单·详情（工作线程）：回 `["detail", Dict]`（失败回 null）
+export func shared_detail_fetch(acc.Account a, string id, Channel ch) {
+    var d = acc.shared_playlist(a, id)
+    ch.send(["detail", d])
 }
 
 // 广场头像（工作线程）：下载一个用户的头像 → 回 `[key, 本地路径]`

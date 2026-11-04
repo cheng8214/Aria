@@ -660,10 +660,19 @@ extend pl.Player {
         //   · 只报**有 sid 的真歌**（演示数据 sid 为空，没意义）
         //   · 这里只入队（两次文件写），真正 HTTP 在 tick 的线程里发 ⇒ 绝不影响播放手感 ✓
         //   · 未登录不入队（免得攒一堆没人要的数据）
+        //   ⚠ 2026-11-04 修：source 原来取 `g_source`（**搜索页当前选中的音源**），
+        //     而这首歌可能是从另一条源拿到的（在"小易"模式下播小酷的歌）⇒ 记录会错 ✗
+        //     ⇒ 改成按**这首歌自己**的 `src` 判定（见 song_source）✓
         if sg.sid != "" and acc.is_logged_in(acc.current()) {
             acc.queue_push({kind: "play", sid: sg.sid, title: sg.title, artist: sg.artist,
-                            source: g_source, quality: "", completed: 0})
+                            source: song_source(sg), quality: "", completed: 0})
         }
+    }
+
+    // 这首歌实际来自哪条音源：`ff` = 小易，其余一律小酷
+    //   （`Song.src` 只有播放链路才写，界面上显示成「小酷 / 小易」由 source_label 负责 ✓）
+    func song_source(Song sg): string {
+        return if sg.src == "ff" then "ff" else "kuwo"
     }
 
     // 卡片点播放：**有 sid 就走真播放**（推荐 / 最近添加 / 继续收听 里的酷我歌 ✓）

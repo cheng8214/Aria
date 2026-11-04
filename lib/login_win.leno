@@ -37,6 +37,33 @@ const Color OK_BG = #E8F7ECFF
 const Color OK_TX = #2E7D32FF
 const Color BUSY_BG = #F3E6ECFF
 
+// 某个输入框当前是否聚焦（Z 组 Tab 链用）
+func any_focused(Array[Edit] cs): bool {
+    for cs to e {
+        if e.is_focused() { return true }
+    }
+    return false
+}
+
+// 在一组输入框之间挪一格：Tab 往后、Shift+Tab 往前，首尾循环
+//   为什么要它：窗口的焦点链只管"链内控件"，而**鼠标点进输入框**这种路径不会更新链序号
+//   ⇒ 表单自己按"输入框摆放顺序"换焦点最直接，也不会和链打架（链那边看到 focusIdx<0 就放行 ✓）
+func tab_move(Array[Edit] cs, bool back) {
+    int n = cs.len()
+    if n == 0 { return }
+    int cur = -1
+    for 0 : n - 1 to i {
+        if cs[i].is_focused() { cur = i }
+    }
+    int nx = cur + 1
+    if back { nx = cur - 1 }
+    if nx < 0 { nx = n - 1 }
+    if nx >= n { nx = 0 }
+    for 0 : n - 1 to i { cs[i].blur() }
+    cs[nx].focus()
+    SDL3.markFrameRedraw()
+}
+
 // 取首行：卡片里只有一行位置放签名，而签名是多行文本 ⇒ 必须截断，
 //   否则多行 Label 会把卡片撑高、盖住下面的 "ID · 不可修改"（用户截图实测 ✗）
 func first_line(string s): string {
@@ -89,6 +116,10 @@ export func show(func():void onChanged = null) {
     Array[bool] closing = [false]
     Array[string] avatarPath = [curAvatar]     // 当前头像本地路径（"" = 用首字）
     Array[acc.Account] meBox = [cur]
+    // Tab 键的三条焦点链（顺序 = 界面摆放顺序；见 tab_move ✓）
+    Array[Edit] tabLogin = []
+    Array[Edit] tabReg = []
+    Array[Edit] tabReset = []
 
     // 状态条：失败浅红 / 成功浅绿 / 进行中浅粉灰（用户反馈"登录失败太不明显" ✓）
     HBox statusBar = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 28, pad_x: 10, pad_y: 0,
@@ -406,7 +437,9 @@ export func show(func():void onChanged = null) {
         resetPane.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
 
         // ---- 行为 ----
-        loginBtn.on_click(func() {
+        // 登录动作抽成具名局部函数：**按钮点击 与 输入框回车 共用同一段逻辑**
+        //   （原来只有按钮接了 ⇒ 密码框里敲回车没反应，用户实测报的 bug ✗）
+        func do_login() {
             if trim_text(userEdit.get_text()) == "" or passEdit.get_text() == "" {
                 statusBar.set_bg_color(ERR_BG)
                 statusLbl.set_text_color(ERR_TX)
@@ -440,8 +473,15 @@ export func show(func():void onChanged = null) {
                 statusLbl.set_text("登录失败：" + r.msg)
                 SDL3.markFrameRedraw()
             }
-        })
-        regBtn.on_click(func() {
+        }
+        loginBtn.on_click(func() { do_login() })
+        // 回车 = 立即登录（账号 / 密码框都算，表单惯例 ✓）
+        userEdit.on_enter(func() { do_login() })
+        passEdit.on_enter(func() { do_login() })
+        // Tab / Shift+Tab 的跳转不用在这里接线：输入框已进**窗口的焦点链**
+        //   （按控件树顺序 = 账号 → 密码 → 立即登录 → 记住我 → 忘记密码 ✓）
+        // 注册动作（同样按钮 / 回车共用 ✓）
+        func do_register() {
             string u = trim_text(rUser.get_text())
             string p = rPass.get_text()
             string q = trim_text(rQ.get_text())
@@ -485,7 +525,18 @@ export func show(func():void onChanged = null) {
                 statusLbl.set_text("注册失败：" + r.msg)
                 SDL3.markFrameRedraw()
             }
-        })
+        }
+        regBtn.on_click(func() { do_register() })
+        // 最后一个字段（密保答案）回车 = 提交注册；中途字段回车不提交（免得填一半就发请求 ✗）
+        rA.on_enter(func() { do_register() })
+        // Tab 链（账号 → 密码；注册页 5 个；重置页 3 个 ✓）
+        tabLogin.add(userEdit)
+        tabLogin.add(passEdit)
+        tabReg.add(rUser)
+        tabReg.add(rPass)
+        tabReg.add(rPass2)
+        tabReg.add(rQ)
+        tabReg.add(rA)
         forgotBtn.on_click(func() {
             tabs.set_visible(false)
             resetPane.set_visible(true)
@@ -503,7 +554,8 @@ export func show(func():void onChanged = null) {
             statusLbl.set_text("登录后，听歌 / 下载记录会同步到你的账号")
             SDL3.markFrameRedraw()
         })
-        rsBtn.on_click(func() {
+        // 重置密码动作（按钮 / 回车共用 ✓）
+        func do_reset() {
             statusBar.set_bg_color(BUSY_BG)
             statusLbl.set_text_color(TXT_MID)
             statusLbl.set_text("正在重置…")
@@ -525,7 +577,12 @@ export func show(func():void onChanged = null) {
                 statusLbl.set_text("重置失败：" + r.msg)
             }
             SDL3.markFrameRedraw()
-        })
+        }
+        rsBtn.on_click(func() { do_reset() })
+        rsPass.on_enter(func() { do_reset() })
+        tabReset.add(rsUser)
+        tabReset.add(rsAns)
+        tabReset.add(rsPass)
     }
 
     tb.on_close(func() {
@@ -538,6 +595,15 @@ export func show(func():void onChanged = null) {
             if ev.isQuit() { return false }
             if ev.isWindowClose() { closing[0] = true; return false }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
+            //   （窗口的焦点链在 focusIdx<0 时会把 TAB 放行下来，见 sdl_window 的 _focusKey ✓）
+            if ev.isKeyDown() and ev.scancode() == Scancode.TAB {
+                bool back = (ev.keyMod() & 3) != 0
+                if any_focused(tabReset) { tab_move(tabReset, back) }
+                else if any_focused(tabReg) { tab_move(tabReg, back) }
+                else { tab_move(tabLogin, back) }
+                return true
+            }
             if closing[0] { return false }
             return true
         },

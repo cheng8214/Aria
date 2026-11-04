@@ -202,6 +202,21 @@ export struct SquareState {
     Array[string] covSids = []
     Array[ImageView] avaViews = []
     Array[string] avaKeys = []           // "uid_aver"
+    // ----- 歌单分享（★ 2026-11-04 P2）-----
+    //   广场里的"歌单广场"区块 + 「更多歌单」页 + 分享歌单详情，全部走这三份数据：
+    //   shared / more 行格式：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
+    Array[Array[string]] shared = []
+    Array[Array[string]] more = []
+    int moreSort = 0                     // 更多歌单：0=最热（点开最多） 1=最新
+    bool moreLoading = false
+    Channel listCh                       // 歌单列表 / 详情的回信（消息带类型标记 ✓）
+    // 当前打开的分享歌单（curNav = -12 那一页用）
+    string shpId = ""
+    string shpName = ""
+    string shpDesc = ""
+    string shpNick = ""
+    Array[Array[string]] shpSongs = []   // [sid, 歌名, 歌手]
+    bool shpLoading = false
 }
 
 export struct Player {

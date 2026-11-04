@@ -45,6 +45,8 @@ export struct SquareCtx {
     Array[Array[string]] downWeek = []
     Array[Array[string]] users = []
     Array[Array[string]] feed = []
+    // 全站分享的歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
+    Array[Array[string]] shared = []
     int hotPage = 0                    // 实时热播右侧翻到第几组（每组 3 张）
     int downTab = 0                    // 0=全部 1=今天 2=本周
     // ---- 回调（Player 注入；null = 不显示对应按钮，避免"点了没反应" ✗）----
@@ -56,7 +58,11 @@ export struct SquareCtx {
     func(string, string):void onOpenUser = null
     func(ImageView, string):void onTrackCover = null
     func(ImageView, string):void onTrackAvatar = null
+    func(string, string):void onOpenShared = null   // 点分享歌单卡片（id, 名称）
+    func():void onMoreShared = null                 // 「更多歌单」→ 更多歌单页
 }
+
+const float CARD_W_SHARED = 132.0      // 分享歌单卡片的定宽（104 封面 + 文字边距）
 
 const int HOT_PER = 3                  // 实时热播右侧一屏几张
 const int DOWN_ROWS = 5                // 热门下载每列几条（两列共 10）
@@ -91,6 +97,9 @@ export func build_page(SquareCtx c): VBox {
     mid.add(listeners_panel(c, half), {grow: 0, shrink: 0, basis: half, align: 3})
     page.add(mid, {grow: 0, shrink: 0, basis: 268, align: 3})
 
+    // 歌单广场（★ 2026-11-04 P2）：别人分享的歌单，点开就能听
+    page.add(shared_panel(c, w), {grow: 0, shrink: 0, basis: 214, align: 3})
+
     page.add(feed_panel(c, w), {grow: 0, shrink: 0, basis: _float(FEED_H), align: 3})
     return page
 }
@@ -102,7 +111,7 @@ const int FEED_H = 366                 // 面板总高 = pad 28 + 标题 26 + �
 export func page_h(SquareCtx c): float {
     if not c.loggedIn or c.failed { return 240.0 }
     if c.loading and c.hot.len() == 0 { return 240.0 }
-    return 226.0 + 14.0 + 268.0 + 14.0 + _float(FEED_H) + 20.0
+    return 226.0 + 14.0 + 268.0 + 14.0 + 214.0 + 14.0 + _float(FEED_H) + 20.0
 }
 
 // ---------------- 实时热播（大卡 + 3 张小卡 + ‹ ›）----------------
@@ -369,6 +378,102 @@ func user_cell(Array[string] u, float cw, SquareCtx c): VBox {
     return cell
 }
 
+// ---------------- 歌单广场（别人分享的歌单）----------------
+//   数据来自 /api/playlists（服务端只存 sid+歌名+歌手，不存图片）⇒
+//   封面统一按**第一首歌的 sid** 取酷我缓存，没缓存先放音符占位，回信后由 Player 就地贴图 ✓
+func shared_panel(SquareCtx c, float w): VBox {
+    float pw = w - _float(_int(c.pad) * 2)
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: pw, h: 214, pad_x: 18, pad_y: 14, spacing: 8,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    HBox head = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 26, pad_x: 0, pad_y: 0, spacing: 8})
+    head.add(ui.lbl("歌单广场", 15, TXT, true), {grow: 0, shrink: 0, basis: 76, align: 1})
+    head.add(ui.lbl("大家分享的歌单 · 点开就能听", 10.5, TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+    func():void om = c.onMoreShared
+    if om != null {
+        Button more = SDL3.createButton({text: "更多歌单 >", w: 92, h: 24, radius: 12, font_size: 10.5,
+                                         bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                         border_color: LINE, text_color: TXT_MID,
+                                         tip: "最热 / 最新，都是大家分享的"})
+        more.on_click(func() { om() })
+        head.add(more, {grow: 0, shrink: 0, basis: 92, align: 1})
+    }
+    p.add(head, {grow: 0, shrink: 0, basis: 26, align: 3})
+
+    if c.shared.len() == 0 {
+        p.add(ui.lbl("还没有人分享歌单 · 去歌单页点「分享」试试", 12, TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 30, align: 1})
+        p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        return p
+    }
+    // 卡片**定宽**（132 = 104 封面 + 边），数量不足时靠左排 ——
+    //   别按"可用宽 ÷ 张数"撑开：只分享了两张时会变成两个巨无霸卡片（实测很难看 ✗）
+    HBox row = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 146, pad_x: 0, pad_y: 0, spacing: 14})
+    int n = if c.shared.len() < 4 then c.shared.len() else 4
+    for 0 : n - 1 to i {
+        row.add(shared_card(c.shared[i], CARD_W_SHARED, c), {grow: 0, shrink: 0, basis: CARD_W_SHARED, align: 3})
+    }
+    p.add(row, {grow: 0, shrink: 0, basis: 146, align: 3})
+    return p
+}
+
+// 分享歌单**网格**（「更多歌单」页用：4 列，行高 160）
+//   为什么单独导出：广场页只放 4 张（一排），更多页要 4×N —— 卡片本身完全一样，
+//   抽出来两处共用，样式不会漂移 ✓
+export func shared_grid(Array[Array[string]] lists, float w, SquareCtx c): VBox {
+    // 列数按可用宽算（卡片定宽 132），窗口放大就能多放几张 ✓
+    float gap = 14.0
+    int cols = _int((w + gap) / (CARD_W_SHARED + gap))
+    if cols < 1 { cols = 1 }
+    float cw = CARD_W_SHARED
+    VBox box = SDL3.createVBox({x: 0, y: 0, w: w, h: 160, pad_x: 0, pad_y: 0, spacing: gap})
+    int i = 0
+    while i < lists.len() {
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: w, h: 160, pad_x: 0, pad_y: 0, spacing: gap})
+        int k = 0
+        while k < cols and i < lists.len() {
+            row.add(shared_card(lists[i], cw, c), {grow: 0, shrink: 0, basis: cw, align: 3})
+            k = k + 1
+            i = i + 1
+        }
+        while k < cols {
+            row.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: cw, align: 3})
+            k = k + 1
+        }
+        box.add(row, {grow: 0, shrink: 0, basis: 160, align: 3})
+    }
+    return box
+}
+
+// 一张分享歌单卡（竖排：封面 + 名称 + 作者·首数）
+//   `s` = [id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
+func shared_card(Array[string] s, float cw, SquareCtx c): VBox {
+    string pid = s[0]
+    string nm = s[1]
+    string nick = s[4]
+    string cnt = s[6]
+    string coverSid = s[8]
+    float sz = 104.0
+    if sz > cw { sz = cw }
+    VBox card = SDL3.createVBox({x: 0, y: 0, w: cw, h: 146, pad_x: 0, pad_y: 0, spacing: 4})
+    AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: sz, h: sz})
+    ImageView iv = SDL3.createImageView({w: sz, h: sz, radius: 12, bg_color: #EFE3EDFF,
+                                         image_path: cover_path(coverSid), tip: nm})
+    wrap.add(iv, {left: 0, top: 0, w: sz, h: sz})
+    Button hit = SDL3.createButton({w: sz, h: sz, radius: 12, padding: 0.0,
+                                    bg_color: TRANS, hover_color: #FFFFFF33,
+                                    border: false, shadow: false, tip: "打开这张歌单"})
+    func(string, string):void os = c.onOpenShared
+    hit.on_click(func() { if os != null { os(pid, nm) } })
+    wrap.add(hit, {left: 0, top: 0, w: sz, h: sz})
+    func(ImageView, string):void tc = c.onTrackCover
+    if tc != null { tc(iv, coverSid) }
+    card.add(wrap, {grow: 0, shrink: 0, basis: sz, align: 1})
+    card.add(ui.lblFit(nm, 12, TXT, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+    card.add(ui.lblFit(nick + " · " + cnt + " 首", 10, TXT_DIM, false),
+             {grow: 0, shrink: 0, basis: 14, align: 3})
+    return card
+}
+
 // ---------------- 广场动态（谁在听什么）----------------
 func feed_panel(SquareCtx c, float w): VBox {
     int n = c.feed.len()
@@ -498,9 +603,12 @@ func ago(string tsS): string {
 func row_sid(Array[string] r): string { return if r.len() > 0 then r[0] else "" }
 func row_title(Array[string] r): string { return if r.len() > 1 then r[1] else "未知歌曲" }
 func row_artist(Array[string] r): string { return if r.len() > 2 then r[2] else "" }
+// 音源显示名：`kuwo` / `ff` 是内部标识，界面上一律显示「小酷 / 小易」（见 ui.source_label）
+//   ⚠ 别写成 `ui.source_label(if len > 3 then r[3] else "")` —— if 表达式在这个位置
+//     会退化成 any 传进去 ⇒ 分支全不匹配、最后 `else s` 返回 null，界面显示「音源 null」✗
 func row_source(Array[string] r): string {
-    string s = if r.len() > 3 then r[3] else ""
-    if s == "" { return "本地" }
-    return s
+    string s = ""
+    if r.len() > 3 { s = r[3] }
+    return ui.source_label(s)
 }
 func row_n(Array[string] r): string { return if r.len() > 4 then r[4] else "0" }

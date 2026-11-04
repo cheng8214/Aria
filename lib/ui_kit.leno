@@ -39,6 +39,20 @@ export func mi(string label, string id, string icon): Dict {
     return {label: label, id: id, image: ico(icon)}
 }
 
+// 音源内部标识 → 界面名
+//   `kuwo` / `ff` 是代码与上报协议里的**稳定标识**（改它牵一发而动全身 ⇒ 不碰 ✓），
+//   界面一律通过这里换成人话：小酷 / 小易 / 本地（2026-11-04 用户要求：
+//   "记录来源是小酷还是小易，而不是显示酷我"）
+//   ⚠ 必须显式 return：Leno **没有**"函数体最后一行即返回值"那套 ⇒
+//     只写一条 if-else 链的话函数返回 null，界面上就成了「音源 null」（实测踩过 ✗）
+export func source_label(string s): string {
+    if s == "ff" { return "小易" }
+    if s == "kuwo" { return "小酷" }
+    if s == "local" or s == "file" { return "本地" }
+    if s == "" { return "—" }
+    return s
+}
+
 // 造一个标签（可选加粗）—— 全应用只有这一处建标签，样式不会各处漂移 ✓
 export func lbl(string t, float sz, Color c, bool bold): Label {
     Label l = SDL3.createLabel({text: t, font_size: sz, text_color: c})

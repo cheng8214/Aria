@@ -271,6 +271,10 @@ extend pl.Player {
             sub = if acc.is_logged_in(acc.current())
                   then "此刻大家正在听 · " + _str(sq.users.len()) + " 位听众在广场上"
                   else "登录后可以看到其他用户和全站热门"
+        } else if curNav == -11 {
+            sub = "大家分享的歌单 · 点开次数最多 / 最近分享"
+        } else if curNav == -12 {
+            sub = if sq.shpNick != "" then "分享者：" + sq.shpNick else ""
         } else if curNav > 4 {
             sub = "歌单还是空的"
         } else {
@@ -853,6 +857,22 @@ extend pl.Player {
             return
         }
 
+        // ==================== 更多歌单 / 分享歌单详情（★ P2）====================
+        if curNav == -11 {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            build_more_shared_page()
+            return
+        }
+        if curNav == -12 {
+            trackCards = false
+            pageRebuildOnLike = false
+            drop_last_page()
+            build_shared_detail_page()
+            return
+        }
+
         // ==================== 本地歌单页（curNav 落在歌单区）====================
         //   索引 = navBtns.len() + i —— 与 fill_side 里 `new_pl(myLists[i], i + navBtns.len())` 一致 ✓
         if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
@@ -958,6 +978,8 @@ extend pl.Player {
         if idx == -3 { return "歌手" }          // 点卡片上的歌手名进来（见 open_artist ✓）
         if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
         if idx == -10 { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
+        if idx == -11 { return "更多歌单" }     // ★ P2：广场里大家分享的歌单 ✓
+        if idx == -12 { return "分享歌单" }     // ★ P2：某一张分享歌单的详情 ✓
         var m = data.navMain()
         if idx >= 0 and idx < m.len() { return m[idx].name }
         // ★ P0：歌单页的标题就是歌单名（索引 = 主导航数量 + 序号，与 fill_side 一致 ✓）
