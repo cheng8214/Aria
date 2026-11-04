@@ -195,6 +195,7 @@ export struct SquareState {
     int hotPage = 0                      // 实时热播右侧翻到第几组
     int downTab = 0                      // 热门下载：0=全部 1=今天 2=本周
     bool asked = false                   // 本次进入是否已经发起过请求（避免每拍重拉）
+    int lastFetch = 0                    // 上次成功发起拉取的时间戳（秒）⇒ TTL 用 ✓
     bool loading = false
     bool failed = false                  // 拉取失败（服务端没开 / 未登录）⇒ 页面显示提示
     // 封面 / 头像的**就地贴图**登记表（页面每次重建都清空重登 ✓）
@@ -202,6 +203,11 @@ export struct SquareState {
     Array[string] covSids = []
     Array[ImageView] avaViews = []
     Array[string] avaKeys = []           // "uid_aver"
+    // 歌单评论（★ 2026-11-04）：[cid, uid, 昵称, aver, 内容, ts]
+    Array[Array[string]] cmts = []
+    string cmtSid = ""                   // 当前已加载的评论属于哪张分享歌单（防止重复拉 ✓）
+    bool cmtLoading = false
+    bool shpCmtOpen = false              // 评论区是否展开（默认收起：一直铺开会把歌曲表挤没了 ✗）
     // ----- 歌单分享（★ 2026-11-04 P2）-----
     //   广场里的"歌单广场"区块 + 「更多歌单」页 + 分享歌单详情，全部走这三份数据：
     //   shared / more 行格式：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
@@ -215,8 +221,16 @@ export struct SquareState {
     string shpName = ""
     string shpDesc = ""
     string shpNick = ""
-    Array[Array[string]] shpSongs = []   // [sid, 歌名, 歌手]
+    Array[Array[string]] shpSongs = []   // [sid, 歌名, 歌手, 音源, 时长, 格式]
     bool shpLoading = false
+    int shpPlays = 0                     // 详情页显示的"点开次数"
+    int shpLikes = 0                     // 详情页显示的点赞数
+    bool shpLiked = false                // 自己有没有点过赞（决定按钮态 ✓）
+    // 本地歌单页（自己的歌单）：服务端那条的统计 —— 只有**已分享**的才查得到
+    int myPlays = 0
+    int myLikes = 0
+    bool myShared = false
+    string statsPid = ""                 // 已经查过的本地歌单 id（防止每帧重发请求 ✗）
 }
 
 export struct Player {

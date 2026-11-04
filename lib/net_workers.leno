@@ -675,6 +675,18 @@ export func shared_detail_fetch(acc.Account a, string id, Channel ch) {
     ch.send(["detail", d])
 }
 
+// 歌单评论列表（工作线程）：回 `["comments", sid, Array[Dict]]`
+export func comments_fetch(acc.Account a, string sid, Channel ch) {
+    Array[Dict] rows = acc.playlist_comments(a, sid, 50)
+    ch.send(["comments", sid, rows])
+}
+
+// 本地歌单页的分享统计（工作线程）：回 `["stats", pid, Dict]`（Dict = null 表示没分享过/失败）
+export func playlist_stats_fetch(acc.Account a, string pid, Channel ch) {
+    var d = acc.playlist_stats(a, pid)
+    ch.send(["stats", pid, d])
+}
+
 // 广场头像（工作线程）：下载一个用户的头像 → 回 `[key, 本地路径]`
 //   key = "uid_aver"（与页面登记表同口径 ⇒ UI 侧按 key 找到控件就地贴图 ✓）
 //   ⚠ 必须走线程：`avatar_path` 内部是**同步 HTTP**，UI 线程调它会把界面冻住

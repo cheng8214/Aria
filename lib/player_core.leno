@@ -683,8 +683,11 @@ extend pl.Player {
         for p.songs to sg {
             // ★ 2026-11-04：**必须带上 `src`** —— 小易（网易云）的歌用酷我 id 去请求会拿到
             //   "该资源无法播放"（两张源的 id 是两套编号 ✗）。只存 sid 时对方只能按酷我播 ⇒ 必错
+            // [sid, 歌名, 歌手, 音源, 时长, 格式] —— 后三项都是为了让对方那页**和本地页一样**：
+            //   时长 ⇒ 「时长」列；格式 ⇒ 行内「无损」粉标（`rv.song_row` 认 ext=flac ✓）
             if sg.sid != "" and sg.title != "" {
-                rows.add([sg.sid, sg.title, sg.artist, (if sg.src == "ff" then "ff" else "")])
+                rows.add([sg.sid, sg.title, sg.artist, (if sg.src == "ff" then "ff" else ""),
+                          sg.dur, sg.ext])
             }
         }
         if rows.len() == 0 { toast("这张歌单里没有可分享的在线歌曲"); return }
@@ -709,15 +712,14 @@ extend pl.Player {
                 print("[share] 读封面失败：" + _str(e2))
             }
         }
-        print("[share] cvSrc=[" + cvSrc + "] b64len=" + _str(coverB64.byte_len()) +
-              " songs=" + _str(rows.len()))
         var d = acc.share_playlist(a, p.id, p.name, p.desc, rows, coverB64)
         if d == null {
             toast("分享失败：检查服务端 / 网络")
             return
         }
         toast("已分享「" + p.name + "」到广场（" + _str(rows.len()) + " 首）")
-        // 广场 / 更多歌单都在缓存里 ⇒ 立刻重拉一次，用户回头就能看到自己刚分享的 ✓
+        // ★ 数据变了 ⇒ 标脏（保证下次进广场一定重拉）；正停在广场/更多歌单就顺手刷一次 ✓
+        mark_square_dirty()
         if curNav == 6 or curNav == -11 { refresh_square() }
     }
 
@@ -732,6 +734,14 @@ extend pl.Player {
         //   msgBox = 结论行 + 说明 + 主/次按钮，danger 配色（不可撤销操作 ✓）
         SDL3.msgBox("删除歌单", ["确定删除「" + nm + "」？", "这张歌单的曲目记录会被清掉，不能撤销"],
                     "确认删除", "取消", true, func() {
+            // ★ 2026-11-04：**同步取消服务端分享**。只删本地的话，广场里那张还挂着，
+            //   别人点进去看到一张"已经不存在的歌单"（用户实测 ✗）。
+            //   用**本地歌单 id** 去删（客户端没记服务端那条的 id，见 unshare_playlist_by_pid）
+            string lid = myLists[pi].id
+            if lid != "" and acc.is_logged_in(acc.current()) {
+                acc.unshare_playlist_by_pid(acc.current(), lid)
+            }
+            mark_square_dirty()      // 广场里那条已经没了 ⇒ 下次进去必须重拉 ✓
             Array[plist.Playlist] keep = []
             for 0 : myLists.len() - 1 to i {
                 if i == pi { continue }
@@ -787,14 +797,25 @@ extend pl.Player {
             sq.failed = false
             return
         }
-        if sq.asked { return }          // 本次进入已经请求过，别每拍重拉
+        // ★ 2026-11-04 修（"进广场永远是第一份数据"）：原来只要 `asked` 置真就**永不再拉**，
+        //   别人新分享的歌单 / 新播放记录全看不到（除非手动点「实时更新」✗）。
+        //   现在按 **TTL 60 秒**判：60 秒内进出不重复请求（省流量），超时才重拉 ✓
+        int nowTs = _int(times.now())
+        if sq.asked and (nowTs - sq.lastFetch) < 60 { return }
         sq.asked = true
+        sq.lastFetch = nowTs
         sq.loading = true
         sq.failed = false
         threads.start(workers.square_fetch, acc.current(), sq.dataCh)
     }
 
-    // 「实时更新」按钮 / 失败重试：无视 asked 强制再拉一次
+    // 广场数据可能过期了（分享 / 删除 / 点赞之后调用）⇒ 下次进广场**一定**重拉
+    //   只清时间戳不动 asked：`enter_square` 里靠 TTL 判，置 0 就等于"立刻过期" ✓
+    func mark_square_dirty() {
+        sq.lastFetch = 0
+    }
+
+    // 「实时更新」按钮 / 失败重试：无视 TTL 强制再拉一次
     //   旧数据先留着（重建后立刻有东西看），只在拉到新数据时整体替换 ✓
     func refresh_square() {
         if not acc.is_logged_in(acc.current()) {
@@ -802,6 +823,7 @@ extend pl.Player {
             return
         }
         sq.asked = true
+        sq.lastFetch = _int(times.now())
         sq.loading = true
         sq.failed = false
         threads.start(workers.square_fetch, acc.current(), sq.dataCh)
@@ -890,8 +912,86 @@ extend pl.Player {
         sq.shpNick = ""
         sq.shpSongs = []
         sq.shpLoading = true
+        sq.cmts = []             // 评论也要跟着换（不清会看到上一张歌单的评论 ✗）
+        sq.cmtSid = ""
+        sq.cmtLoading = false
+        sq.shpCmtOpen = false    // 每次进详情先收起（想看再点「评论」按钮 ✓）
         threads.start(workers.shared_detail_fetch, acc.current(), id, sq.listCh)
+        load_comments(id)
         set_nav(-12)
+    }
+
+    // ==================== 歌单评论（★ 2026-11-04）====================
+    // 展开 / 收起评论区（默认收起，点「评论」按钮才铺开 —— 一直显示太占地方 ✓）
+    //   展开后自动滚到底：评论在歌曲表下面，不滚用户看不见（"点了没反应"的观感 ✗）
+    func toggle_comments() {
+        sq.shpCmtOpen = not sq.shpCmtOpen
+        if sq.shpCmtOpen and sq.shpId != "" { load_comments(sq.shpId) }
+        if curNav == -12 { rebuild_content() }
+        SDL3.markFrameRedraw()
+        if sq.shpCmtOpen {
+            // 展开后滚到底：**必须延后一帧** —— 刚 rebuild 完布局还没算，
+            //   这时 set_scroll 会被 clampScroll 按"内容高 = 0"夹回顶部（实测点了还停在原地 ✗）
+            win.addTimer(30, func() { sv.set_scroll(0.0, 99999.0) })
+        }
+    }
+
+    // 拉评论（进详情页时调；同一张歌单已加载过就不重复请求 ✓）
+    func load_comments(string sid) {
+        if sid == "" { return }
+        if sq.cmtSid == sid and sq.cmts.len() > 0 { return }
+        sq.cmtSid = sid
+        sq.cmtLoading = true
+        threads.start(workers.comments_fetch, acc.current(), sid, sq.listCh)
+    }
+
+    // 发一条评论：成功后清缓存重拉（服务端按 id 倒序，最新在最上面 ✓）
+    func send_comment(string content) {
+        string ct = content.trim()
+        if ct == "" { toast("先写点什么再发"); return }
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录才能评论"); return }
+        if sq.shpId == "" { return }
+        var d = acc.post_playlist_comment(a, sq.shpId, ct)
+        if d == null { toast("评论失败：检查服务端 / 网络"); return }
+        string okS = _str(d.get("ok", "0"))
+        if okS != "true" and okS != "1" {
+            toast("评论失败：" + _str(d.get("error", "未知原因")))
+            return
+        }
+        sq.cmts = []
+        sq.cmtSid = ""
+        load_comments(sq.shpId)
+        if curNav == -12 { rebuild_content() }
+        SDL3.markFrameRedraw()
+    }
+
+    // 删自己的评论
+    func del_comment(string cid) {
+        if cid == "" { return }
+        var a = acc.current()
+        if not acc.is_logged_in(a) { return }
+        if not acc.del_playlist_comment(a, cid) { toast("删除失败"); return }
+        sq.cmts = []
+        sq.cmtSid = ""
+        load_comments(sq.shpId)
+        if curNav == -12 { rebuild_content() }
+        SDL3.markFrameRedraw()
+    }
+
+    // 给当前打开的分享歌单点赞 / 取消（每人只算一次，服务端靠 playlist_likes 主键去重 ✓）
+    func like_shared_playlist_ui() {
+        if sq.shpId == "" { return }
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录才能点赞"); return }
+        bool on = not sq.shpLiked
+        var d = acc.like_shared_playlist(a, sq.shpId, on)
+        if d == null { toast("点赞失败：检查服务端 / 网络"); return }
+        sq.shpLiked = on
+        sq.shpLikes = _int(_str(d.get("likes", "0")))
+        mark_square_dirty()      // 列表卡片上的「赞 N」也要跟着变 ⇒ 下次进广场重拉 ✓
+        if curNav == -12 { rebuild_content() }
+        SDL3.markFrameRedraw()
     }
 
     // 分享歌单回信：列表 / 详情两种，靠消息里的类型标记分流 ✓
@@ -908,12 +1008,43 @@ extend pl.Player {
                 var rows = arr[1] as Array[Dict]
                 if rows != null { sq.more = parse_shared(rows) } else { sq.more = [] }
                 if curNav == -11 { rebuild_content() }
+            } else if kind == "comments" {
+                // 歌单评论回信：[cid, uid, 昵称, aver, 内容, ts]
+                sq.cmtLoading = false
+                sq.cmtSid = _str(arr[1])
+                var crows = arr[2] as Array[Dict]
+                Array[Array[string]] parsed = []
+                if crows != null {
+                    for crows to one {
+                        parsed.add([_str(one.get("id", "0")), _str(one.get("uid", "0")),
+                                    _str(one.get("nickname", "")), _str(one.get("aver", "0")),
+                                    _str(one.get("content", "")), _str(one.get("ts", "0"))])
+                    }
+                }
+                sq.cmts = parsed
+                if curNav == -12 { rebuild_content() }
+            } else if kind == "stats" {
+                // 本地歌单页：自己分享的那张的播放/点赞（"还没分享过"就保持 0 ✓）
+                sq.statsPid = _str(arr[1])
+                var sd = arr[2] as Dict
+                if sd != null and _str(sd.get("found", "0")) == "1" {
+                    sq.myShared = true
+                    sq.myPlays = _int(_str(sd.get("plays", "0")))
+                    sq.myLikes = _int(_str(sd.get("likes", "0")))
+                } else {
+                    sq.myShared = false
+                    sq.myPlays = 0
+                    sq.myLikes = 0
+                }
+                if curNav >= navBtns.len() and curNav != -1 { rebuild_content() }
             } else if kind == "detail" {
                 sq.shpLoading = false
                 var d = arr[1] as Dict
                 if d == null {
-                    toast("这张歌单拉不到了（可能已被取消分享）")
-                    if curNav == -12 { rebuild_content() }
+                    // ★ 2026-11-04：作者已经把这张歌单删了/取消分享了 ⇒ 明确告诉他，
+                    //   并且**退回「更多歌单」**（别停在一张空白详情页上，用户实测很困惑 ✗）
+                    toast("这张歌单已被作者删除")
+                    if curNav == -12 { set_nav(-11) }
                     continue
                 }
                 var meta = d.get("playlist") as Dict
@@ -921,6 +1052,9 @@ extend pl.Player {
                     sq.shpName = _str(meta.get("name", sq.shpName))
                     sq.shpDesc = _str(meta.get("desc", ""))
                     sq.shpNick = _str(meta.get("nickname", ""))
+                    sq.shpPlays = _int(_str(meta.get("plays", "0")))
+                    sq.shpLikes = _int(_str(meta.get("likes", "0")))
+                    sq.shpLiked = _str(meta.get("liked", "0")) == "1"
                 }
                 sq.shpSongs = parse_shared_songs(d.get("songs"))
                 // 封面：详情页拿**第一首**的图（服务端不存图片）。缓存里没有就丢给工作线程拉，

@@ -112,7 +112,7 @@ const int FEED_H = 366                 // 面板总高 = pad 28 + 标题 26 + �
 export func page_h(SquareCtx c): float {
     if not c.loggedIn or c.failed { return 240.0 }
     if c.loading and c.hot.len() == 0 { return 240.0 }
-    return 226.0 + 14.0 + 268.0 + 14.0 + 214.0 + 14.0 + _float(FEED_H) + 20.0
+    return 226.0 + 14.0 + 268.0 + 14.0 + 228.0 + 14.0 + _float(FEED_H) + 20.0
 }
 
 // ---------------- 实时热播（大卡 + 3 张小卡 + ‹ ›）----------------
@@ -384,7 +384,7 @@ func user_cell(Array[string] u, float cw, SquareCtx c): VBox {
 //   封面统一按**第一首歌的 sid** 取酷我缓存，没缓存先放音符占位，回信后由 Player 就地贴图 ✓
 func shared_panel(SquareCtx c, float w): VBox {
     float pw = w - _float(_int(c.pad) * 2)
-    VBox p = SDL3.createVBox({x: 0, y: 0, w: pw, h: 214, pad_x: 18, pad_y: 14, spacing: 8,
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: pw, h: 228, pad_x: 18, pad_y: 14, spacing: 8,
                               bg_color: PANEL, bg_radius: 18, clip: true})
     HBox head = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 26, pad_x: 0, pad_y: 0, spacing: 8})
     head.add(ui.lbl("歌单广场", 15, TXT, true), {grow: 0, shrink: 0, basis: 76, align: 1})
@@ -408,12 +408,12 @@ func shared_panel(SquareCtx c, float w): VBox {
     }
     // 卡片**定宽**（132 = 104 封面 + 边），数量不足时靠左排 ——
     //   别按"可用宽 ÷ 张数"撑开：只分享了两张时会变成两个巨无霸卡片（实测很难看 ✗）
-    HBox row = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 146, pad_x: 0, pad_y: 0, spacing: 14})
+    HBox row = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 160, pad_x: 0, pad_y: 0, spacing: 14})
     int n = if c.shared.len() < 4 then c.shared.len() else 4
     for 0 : n - 1 to i {
         row.add(shared_card(c.shared[i], CARD_W_SHARED, c), {grow: 0, shrink: 0, basis: CARD_W_SHARED, align: 3})
     }
-    p.add(row, {grow: 0, shrink: 0, basis: 146, align: 3})
+    p.add(row, {grow: 0, shrink: 0, basis: 160, align: 3})
     return p
 }
 
@@ -426,10 +426,10 @@ export func shared_grid(Array[Array[string]] lists, float w, SquareCtx c): VBox 
     int cols = _int((w + gap) / (CARD_W_SHARED + gap))
     if cols < 1 { cols = 1 }
     float cw = CARD_W_SHARED
-    VBox box = SDL3.createVBox({x: 0, y: 0, w: w, h: 160, pad_x: 0, pad_y: 0, spacing: gap})
+    VBox box = SDL3.createVBox({x: 0, y: 0, w: w, h: 174, pad_x: 0, pad_y: 0, spacing: gap})
     int i = 0
     while i < lists.len() {
-        HBox row = SDL3.createHBox({x: 0, y: 0, w: w, h: 160, pad_x: 0, pad_y: 0, spacing: gap})
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: w, h: 174, pad_x: 0, pad_y: 0, spacing: gap})
         int k = 0
         while k < cols and i < lists.len() {
             row.add(shared_card(lists[i], cw, c), {grow: 0, shrink: 0, basis: cw, align: 3})
@@ -440,7 +440,7 @@ export func shared_grid(Array[Array[string]] lists, float w, SquareCtx c): VBox 
             row.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: cw, align: 3})
             k = k + 1
         }
-        box.add(row, {grow: 0, shrink: 0, basis: 160, align: 3})
+        box.add(row, {grow: 0, shrink: 0, basis: 174, align: 3})
     }
     return box
 }
@@ -461,7 +461,7 @@ func shared_card(Array[string] s, float cw, SquareCtx c): VBox {
     if img == "" { img = cover_path(coverSid) }
     float sz = 104.0
     if sz > cw { sz = cw }
-    VBox card = SDL3.createVBox({x: 0, y: 0, w: cw, h: 146, pad_x: 0, pad_y: 0, spacing: 4})
+    VBox card = SDL3.createVBox({x: 0, y: 0, w: cw, h: 160, pad_x: 0, pad_y: 0, spacing: 3})
     AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: sz, h: sz})
     ImageView iv = SDL3.createImageView({w: sz, h: sz, radius: 12, bg_color: #EFE3EDFF,
                                          image_path: img, tip: nm})
@@ -475,9 +475,15 @@ func shared_card(Array[string] s, float cw, SquareCtx c): VBox {
     func(ImageView, string):void tc = c.onTrackCover
     if tc != null { tc(iv, coverSid) }
     card.add(wrap, {grow: 0, shrink: 0, basis: sz, align: 1})
-    card.add(ui.lblFit(nm, 12, TXT, false), {grow: 0, shrink: 0, basis: 18, align: 3})
-    card.add(ui.lblFit(nick + " · " + cnt + " 首", 10, TXT_DIM, false),
-             {grow: 0, shrink: 0, basis: 14, align: 3})
+    card.add(ui.lblFit(nm, 12, TXT, false), {grow: 0, shrink: 0, basis: 17, align: 3})
+    card.add(ui.lblFit(nick + " · " + cnt + " 首", 9.5, TXT_DIM, false),
+             {grow: 0, shrink: 0, basis: 13, align: 3})
+    // 统计行：点开次数 · 点赞数（用户要求封面卡上也要有 ✓）
+    //   ⚠ 用纯文字，别用 ▶ / ♥：界面中文字体没这两个字形 ⇒ 显示成豆腐块 □（实测 ✗）
+    string plays = if s.len() > 7 then s[7] else "0"
+    string likes = if s.len() > 10 then s[10] else "0"
+    card.add(ui.lbl("点开 " + plays + " · 赞 " + likes, 9.5, TXT_DIM, false),
+             {grow: 0, shrink: 0, basis: 13, align: 3})
     return card
 }
 

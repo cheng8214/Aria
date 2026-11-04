@@ -635,9 +635,73 @@ export func shared_playlist(Account a, string id): Dict {
     try { return r.json() } catch e { return null }
 }
 
-// 取消分享（只有作者能删）
+// 取消分享（只有作者能删；id = **服务端**那条的 id）
 export func unshare_playlist(Account a, string id): bool {
     if a.token == "" or id == "" { return false }
     Response r = do_post(a.base, "/api/playlist/unshare", jsons.encode({id: _int(id)}), a.token)
+    return r.ok()
+}
+
+// 点赞 / 取消点赞（同一张歌单每人只算一次，服务端靠 (sid,uid) 主键去重）
+export func like_shared_playlist(Account a, string id, bool on): Dict {
+    if a.token == "" or id == "" { return null }
+    Response r = do_post(a.base, "/api/playlist/like",
+                         jsons.encode({id: _int(id), on: (if on then 1 else 0)}), a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
+}
+
+// 自己分享的那张歌单的统计（播放/点赞）—— 本地歌单页只有本地 id，按 (uid, pid) 查
+//   返回 {found:0} 表示这张歌单还没分享过 ✓
+export func playlist_stats(Account a, string pid): Dict {
+    if a.token == "" or pid == "" { return null }
+    Response r = do_get(a.base, "/api/playliststats?pid=" + pid, a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
+}
+
+// ==================== 歌单评论（★ 2026-11-04）====================
+// 发一条评论（id = **分享歌单在服务端的 id**）
+//   失败时服务端也会回 JSON（带 error 文案）⇒ 这里把整个 body 交回去，调用方读 error ✓
+export func post_playlist_comment(Account a, string id, string content): Dict {
+    if a.token == "" or id == "" or content == "" { return null }
+    Response r = do_post(a.base, "/api/playlist/comment",
+                         jsons.encode({id: _int(id), content: content}), a.token)
+    try { return r.json() } catch e { return null }
+}
+
+// 评论列表（最新在前）：[id, uid, nickname, aver, content, ts]
+export func playlist_comments(Account a, string id, int limit): Array[Dict] {
+    Array[Dict] out = []
+    if a.token == "" or id == "" { return out }
+    Response r = do_get(a.base, "/api/playlist/comments?id=" + id + "&limit=" + _str(limit), a.token)
+    if not r.ok() { return out }
+    try {
+        var d = r.json() as Dict
+        if d == null { return out }
+        var arr = d.get("comments") as Array
+        if arr == null { return out }
+        for arr to one {
+            var od = one as Dict
+            if od != null { out.add(od) }
+        }
+    } catch e {
+        return out
+    }
+    return out
+}
+
+// 删自己的评论
+export func del_playlist_comment(Account a, string cid): bool {
+    if a.token == "" or cid == "" { return false }
+    Response r = do_post(a.base, "/api/playlist/comment/del", jsons.encode({cid: _int(cid)}), a.token)
+    return r.ok()
+}
+
+// 取消分享（按**本地歌单 id**）：删本地歌单时用这个 —— 客户端没记服务端 id
+//   服务端按 (uid, pid) 唯一定位（同一张歌单只可能有一条 ✓）
+export func unshare_playlist_by_pid(Account a, string pid): bool {
+    if a.token == "" or pid == "" { return false }
+    Response r = do_post(a.base, "/api/playlist/unshare", jsons.encode({pid: pid}), a.token)
     return r.ok()
 }

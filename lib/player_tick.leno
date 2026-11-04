@@ -475,7 +475,18 @@ extend pl.Player {
         meta.add(ui.lbl(p.name, 26, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 40, align: 0})
         meta.add(ui.lbl(if p.desc != "" then p.desc else "还没有描述 · 点「编辑」可以补上", 11.5, pl.C_TXT_MID, false),
                  {grow: 0, shrink: 0, basis: 22, align: 0})
-        meta.add(ui.lbl("共 " + _str(p.songs.len()) + " 首 · 双击播放，右击更多", 11, pl.C_TXT_DIM, false),
+        // 已分享的话，这行顺带显示服务端统计（点开次数 / 点赞数）—— 分享者自己看得到 ✓
+        //   数据异步拉（`playlist_stats_fetch`），回来时 `apply_shared_reply` 会 rebuild 本页
+        if acc.is_logged_in(acc.current()) and p.id != "" and sq.statsPid != p.id {
+            sq.statsPid = p.id
+            threads.start(workers.playlist_stats_fetch, acc.current(), p.id, sq.listCh)
+        }
+        string statLine = "共 " + _str(p.songs.len()) + " 首 · 双击播放，右击更多"
+        if sq.myShared and sq.statsPid == p.id {
+            // ⚠ 别用 ▶ / ♥ 这类符号：界面中文字体没有这些字形 ⇒ 渲染成豆腐块 □（实测 ✗）
+            statLine = statLine + "　·　已分享：点开 " + _str(sq.myPlays) + " 次 · 赞 " + _str(sq.myLikes)
+        }
+        meta.add(ui.lbl(statLine, 11, pl.C_TXT_DIM, false),
                  {grow: 0, shrink: 0, basis: 20, align: 0})
         hero.add(meta, {grow: 1, shrink: 1, align: 1})
 
@@ -726,7 +737,7 @@ extend pl.Player {
             sq.covSids.add(sid)
         }
         int rows = (sq.more.len() + 3) / 4
-        float gh = _float(rows) * 160.0 + _float(rows - 1) * 14.0
+        float gh = _float(rows) * 174.0 + _float(rows - 1) * 14.0
         box.add(page_square.shared_grid(sq.more, fw, c), {grow: 0, shrink: 0, basis: gh, align: 3})
         content.add(box, {grow: 0, shrink: 0, basis: gh + 60.0, align: 3})
     }
@@ -785,7 +796,9 @@ extend pl.Player {
         VBox meta = SDL3.createVBox({x: 0, y: 0, w: 420, h: 132, pad_x: 0, pad_y: 4, spacing: 5})
         meta.add(ui.lblFit(sq.shpName, 21, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
         string who = if sq.shpNick != "" then sq.shpNick else "某人"
-        meta.add(ui.lbl("分享者：" + who + " · " + _str(sq.shpSongs.len()) + " 首", 11, pl.C_TXT_MID, false),
+        meta.add(ui.lbl("分享者：" + who + " · " + _str(sq.shpSongs.len()) + " 首" +
+                        "　·　点开 " + _str(sq.shpPlays) + " 次 · 赞 " + _str(sq.shpLikes),
+                        11, pl.C_TXT_MID, false),
                  {grow: 0, shrink: 0, basis: 20, align: 0})
         meta.add(ui.lblFit(if sq.shpDesc != "" then sq.shpDesc else "这张歌单没有描述", 11, pl.C_TXT_DIM, false),
                  {grow: 0, shrink: 0, basis: 20, align: 0})
@@ -798,7 +811,29 @@ extend pl.Player {
         })
         HBox acts = SDL3.createHBox({x: 0, y: 0, w: 420, h: 28, pad_x: 0, pad_y: 0, spacing: 10})
         acts.add(playAll, {grow: 0, shrink: 0, basis: 96, align: 1})
-        acts.add(ui.lbl("点一行就播（整张会进播放列表）", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        // 点赞（图标 images/icons/like.png；每人只算一次，再点 = 取消 ✓）
+        Button likeB = SDL3.createButton({text: " " + _str(sq.shpLikes), font_size: 11,
+                                          image_path: ui.ico("like.png"), image_size: 14, image_gap: 4,
+                                          image_pos: "left", align: "center",
+                                          w: 76, h: 28, radius: 14,
+                                          bg_color: if sq.shpLiked then pl.C_ACC_SOFT else #FFFFFFC8,
+                                          hover_color: #FFFFFFFF, border_color: pl.C_LINE,
+                                          text_color: pl.C_ACCENT,
+                                          tip: if sq.shpLiked then "取消点赞" else "给这张歌单点赞"})
+        likeB.on_click(func() { like_shared_playlist_ui() })
+        acts.add(likeB, {grow: 0, shrink: 0, basis: 76, align: 1})
+        // 评论按钮：**点了才展开**评论区（默认收起，不然一直铺开把歌曲表挤没了 ✗）
+        Button cmtB = SDL3.createButton({text: "评论 " + _str(sq.cmts.len()), font_size: 11,
+                                          image_path: ui.ico("list.png"), image_size: 14, image_gap: 4,
+                                          image_pos: "left", align: "center",
+                                          w: 84, h: 28, radius: 14,
+                                          bg_color: if sq.shpCmtOpen then pl.C_ACC_SOFT else #FFFFFFC8,
+                                          hover_color: #FFFFFFFF, border_color: pl.C_LINE,
+                                          text_color: pl.C_TXT_MID,
+                                          tip: if sq.shpCmtOpen then "收起评论" else "看看大家怎么说"})
+        cmtB.on_click(func() { toggle_comments() })
+        acts.add(cmtB, {grow: 0, shrink: 0, basis: 84, align: 1})
+        acts.add(ui.lbl("点一行就播", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
         meta.add(acts, {grow: 0, shrink: 0, basis: 28, align: 0})
         hero.add(meta, {grow: 1, shrink: 1, align: 1})
         box.add(hero, {grow: 0, shrink: 0, basis: 132, align: 3})
@@ -832,44 +867,22 @@ extend pl.Player {
         hk.showCover = false            // 分享歌单没给每首封面 ⇒ 别留占位音符 ✓
         for 0 : songs.len() - 1 to i {
             Song si = songs[i]
-            HBox nb = SDL3.createHBox({x: 0, y: 0, w: 60, h: _float(rowH),
-                                       pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
-            nb.add(ui.lbl(if i + 1 < 10 then "0" + _str(i + 1) else _str(i + 1), 12.5, pl.C_TXT_DIM, false),
-                   {grow: 0, shrink: 0, basis: 20, align: 1})
-            numL.add(nb)
-            Canvas pv = SDL3.createCanvas({x: 0, y: 0, w: 26, h: 26, pad: 0,
-                                           bg_color: pl.C_TRANS, border: false})
+            // 序号 / 播放三角：直接复用本地歌单页那个 `pw.number_cell`（同一套样式 ✓）
             int ri = i
-            pv.on_draw(func(Renderer rr, float ox, float oy, float cw2, float ch2) {
-                float d = 26.0
-                if d > cw2 { d = cw2 }
-                if d > ch2 { d = ch2 }
-                float bx0 = ox + (cw2 - d) / 2.0
-                float by0 = oy + (ch2 - d) / 2.0
-                rr.setColor(#DCCBF2FF)
-                rr.fillRoundedRect(bx0, by0, d, d, d / 2.0)
-                rr.setColor(pl.C_ACCENT)
-                float s3 = d * 0.30
-                float px0 = bx0 + d / 2.0 - s3 * 0.38
-                float py0 = by0 + d / 2.0 - s3 * 0.72
-                rr.drawLine(px0, py0, px0, py0 + s3 * 1.44)
-                rr.drawLine(px0, py0, px0 + s3 * 1.24, py0 + s3 * 0.72)
-                rr.drawLine(px0, py0 + s3 * 1.44, px0 + s3 * 1.24, py0 + s3 * 0.72)
-            })
-            pv.on_click(func(float cx2, float cy2, int btn2) {
-                if btn2 == 1 and ri < songs.len() { play_from(songs, ri) }
-            })
-            numI.add(pv)
+            Array[Widget] nc = pw.number_cell(i, rowH, func() { play_from(songs, ri) })
+            numL.add(nc[0] as HBox)
+            numI.add(nc[1] as Canvas)
             rowV.add(rv.song_row(si, _float(rowH), hk))
-            string srcTxt = ui.source_label(if si.src == "ff" then "ff" else "kuwo")
-            trs.add(["", "", "", srcTxt, si.dur])
+            // 列值与**本地歌单页完全一致**：序号 / 歌名 / 歌手 / 时长
+            //   （本地那页的「专辑」列填的其实是 `sg.artist`，这里照同一口径 ⇒ 两页看着一样 ✓）
+            trs.add([_str(i + 1), si.title, si.artist, si.dur])
         }
         Table bt = SDL3.createTable({x: 0, y: 0, w: tw, h: _float(songs.len() * rowH + 32),
                                      item_h: rowH, header_h: 32, font_size: 13,
-                                     headers: ["", "歌曲", "专辑", "音源", "时长"],
+                                     headers: ["", "歌曲", "专辑", "时长"],
                                      row_numbers: false,
-                                     col_ratios: [0.06, 0.50, 0.20, 0.12, 0.10],
-                                     aligns: [1, 0, 0, 1, 1], header_aligns: [1, 0, 0, 1, 1],
+                                     col_ratios: [0.06, 0.58, 0.24, 0.12],
+                                     aligns: [1, 0, 0, 1], header_aligns: [1, 0, 0, 1],
                                      sortable: false, zebra: false, resizable: false,
                                      text_color: pl.C_TXT,
                                      bg_color: pl.C_TRANS, header_color: pl.C_TRANS,
@@ -896,8 +909,99 @@ extend pl.Player {
             if row >= 0 and row < songs.len() { play_from(songs, row) }
         })
         box.add(bt, {grow: 0, shrink: 0, basis: _float(songs.len() * rowH + 32), align: 3})
+        // 评论区（★ 2026-11-04）：**点「评论」按钮才展开**（默认不占位置 ✓）
+        float cmtH = 0.0
+        if sq.shpCmtOpen { cmtH = build_comments(box, fw) }
         content.add(box, {grow: 0, shrink: 0,
-                          basis: _float(132 + 8 + songs.len() * rowH + 32 + 30), align: 3})
+                          basis: _float(132 + 8 + songs.len() * rowH + 32 + 30) + cmtH, align: 3})
+    }
+
+    // ---------------- 歌单评论区 ----------------
+    //   返回整块高度（调用方要把它加进 content 的 basis，否则滚到底看不到 ✓）
+    func build_comments(VBox box, float fw): float {
+        float w = fw - 24.0
+        VBox cb = SDL3.createVBox({x: 0, y: 0, w: w, h: 30, pad_x: 0, pad_y: 0, spacing: 6})
+        HBox head = SDL3.createHBox({x: 0, y: 0, w: w, h: 26, pad_x: 0, pad_y: 0, spacing: 8})
+        head.add(ui.lbl("评论（" + _str(sq.cmts.len()) + "）", 13, pl.C_TXT, true),
+                 {grow: 0, shrink: 0, basis: 100, align: 1})
+        head.add(ui.lbl("说说这张歌单", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        cb.add(head, {grow: 0, shrink: 0, basis: 26, align: 3})
+
+        // 输入行：Edit **必须包在 AnchorBox 里** —— 直接塞 HBox 会被交叉轴按"自然高"压成 0
+        //   （Edit 没有自然高，见 login_win 里那条踩坑记录 ✗）
+        HBox ir = SDL3.createHBox({x: 0, y: 0, w: w, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
+        float ew = w - 72.0
+        AnchorBox ewrap = SDL3.createAnchorBox({x: 0, y: 0, w: ew, h: 34})
+        Edit ce = SDL3.createEdit({w: ew, h: 34, font_size: 12, placeholder: "写一句…（回车发送）"})
+        ewrap.add(ce, {left: 0, top: 0, w: ew, h: 34})
+        ir.add(ewrap, {grow: 1, shrink: 1, align: 1})
+        Button sendB = SDL3.createButton({text: "发送", w: 64, h: 30, radius: 15, font_size: 11.5,
+                                          bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
+                                          text_color: #FFFFFFFF, border: false, shadow: false})
+        sendB.on_click(func() {
+            string txt = ce.get_text()
+            ce.set_text("")
+            send_comment(txt)
+        })
+        // 回车也能发（窗口层把 RETURN 交给 Edit.activate ⇒ onEnter ✓）
+        ce.on_enter(func() {
+            string txt = ce.get_text()
+            ce.set_text("")
+            send_comment(txt)
+        })
+        ir.add(sendB, {grow: 0, shrink: 0, basis: 64, align: 1})
+        cb.add(ir, {grow: 0, shrink: 0, basis: 34, align: 3})
+
+        float h = 26.0 + 6.0 + 34.0 + 6.0
+        if sq.cmts.len() == 0 {
+            cb.add(ui.lbl(if sq.cmtLoading then "正在加载评论…" else "还没有评论 · 来抢个沙发",
+                          11, pl.C_TXT_DIM, false),
+                   {grow: 0, shrink: 0, basis: 26, align: 0})
+            h = h + 26.0 + 6.0
+        } else {
+            int shown = if sq.cmts.len() > 20 then 20 else sq.cmts.len()
+            for 0 : shown - 1 to i {
+                cb.add(comment_row(sq.cmts[i], w), {grow: 0, shrink: 0, basis: 46, align: 3})
+                h = h + 46.0 + 6.0
+            }
+        }
+        box.add(cb, {grow: 0, shrink: 0, basis: h, align: 3})
+        return h
+    }
+
+    // 一条评论：首字圆 + 昵称/时间 + 内容
+    func comment_row(Array[string] cm, float w): HBox {
+        string nick = if cm.len() > 2 then cm[2] else ""
+        string ct = if cm.len() > 4 then cm[4] else ""
+        string tsS = if cm.len() > 5 then cm[5] else "0"
+        HBox r = SDL3.createHBox({x: 0, y: 0, w: w, h: 46, pad_x: 0, pad_y: 0, spacing: 10})
+        Button av = SDL3.createButton({text: if nick != "" then nick.slice(0, 0) else "?",
+                                       w: 32, h: 32, radius: 16, font_size: 13,
+                                       bg_color: pl.C_ACCENT, hover_color: pl.C_ACCENT,
+                                       text_color: #FFFFFFFF, padding: 0.0,
+                                       border: false, shadow: false})
+        r.add(av, {grow: 0, shrink: 0, basis: 32, align: 1})
+        VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 42.0, h: 40, pad_x: 0, pad_y: 2, spacing: 2})
+        HBox top = SDL3.createHBox({x: 0, y: 0, w: w - 42.0, h: 18, pad_x: 0, pad_y: 0, spacing: 8})
+        top.add(ui.lblFit(nick, 11.5, pl.C_TXT, true), {grow: 1, shrink: 1, align: 1})
+        Label ag = ui.lbl(cmt_ago(tsS), 9.5, pl.C_TXT_DIM, false)
+        ag.set_align(2)
+        top.add(ag, {grow: 0, shrink: 0, basis: 64, align: 1})
+        txt.add(top, {grow: 0, shrink: 0, basis: 18, align: 0})
+        txt.add(ui.lblFit(ct, 11.5, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 18, align: 0})
+        r.add(txt, {grow: 1, shrink: 1, align: 1})
+        return r
+    }
+
+    // 相对时间（"刚刚 / 3 分钟前 / 2 小时前 / 5 天前"）
+    func cmt_ago(string tsS): string {
+        int t = _int(tsS)
+        if t <= 0 { return "" }
+        int d = _int(times.now()) - t
+        if d < 60 { return "刚刚" }
+        if d < 3600 { return _str(d / 60) + " 分钟前" }
+        if d < 86400 { return _str(d / 3600) + " 小时前" }
+        return _str(d / 86400) + " 天前"
     }
 
     // 分享歌单里的歌 → Array[Song]
@@ -912,6 +1016,8 @@ extend pl.Player {
             sg.title = one[1]
             if one.len() > 2 { sg.artist = one[2] }
             if one.len() > 3 and one[3] == "ff" { sg.src = "ff" }
+            if one.len() > 4 { sg.dur = one[4] }
+            if one.len() > 5 { sg.ext = one[5] }     // flac ⇒ 行控件画「无损」标 ✓
             out.add(sg)
         }
         return out
@@ -1133,9 +1239,10 @@ extend pl.Player {
         return out
     }
 
-    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid, has_cover]
+    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid, has_cover, 点赞数]
     //   封面两种来源：① 作者分享时上传的自选封面（has_cover=1，走 /api/playlist/:id/cover）
     //                ② 没传过 ⇒ 用**第一首歌的 sid** 取酷我缓存 ✓
+    //   ★ 2026-11-04：末尾加**点赞数**（卡片/详情都要显示 ▶N ♥M，用户要求 ✓）
     func parse_shared(Array[Dict] arr): Array[Array[string]] {
         Array[Array[string]] out = []
         for arr to one {
@@ -1143,7 +1250,7 @@ extend pl.Player {
                      _str(one.get("uid", "0")), _str(one.get("nickname", "")),
                      _str(one.get("aver", "0")), _str(one.get("count", "0")),
                      _str(one.get("plays", "0")), _str(one.get("cover_sid", "")),
-                     _str(one.get("has_cover", "0"))])
+                     _str(one.get("has_cover", "0")), _str(one.get("likes", "0"))])
         }
         return out
     }
@@ -1159,7 +1266,9 @@ extend pl.Player {
             if one == null or one.len() < 2 { continue }
             out.add([_str(one[0]), _str(one[1]),
                      if one.len() > 2 then _str(one[2]) else "",
-                     if one.len() > 3 then _str(one[3]) else ""])
+                     if one.len() > 3 then _str(one[3]) else "",
+                     if one.len() > 4 then _str(one[4]) else "",
+                     if one.len() > 5 then _str(one[5]) else ""])
         }
         return out
     }
@@ -2149,14 +2258,32 @@ extend pl.Player {
             sq.shpName = "深夜循环"
             sq.shpNick = "cheng8214"
             sq.shpDesc = "第 1 个歌单"
+            // ARIA_SHARED_N 控制歌曲数（默认 12 首，用来看"十几首时评论区在哪"）
+            int dn = _int(_env("ARIA_SHARED_N"))
+            if dn <= 0 { dn = 12 }
             Array[Array[string]] demo = []
-            demo.add(["2668005064", "童话镇", "梁玖希", "ff"])
-            demo.add(["1033391", "晴天", "周杰伦", ""])
-            demo.add(["1044318", "告白气球", "周杰伦", ""])
+            for 0 : dn - 1 to k {
+                string no = if k + 1 < 10 then "0" + _str(k + 1) else _str(k + 1)
+                demo.add(["1033" + _str(k), "测试歌曲 " + no, "歌手 " + no,
+                          "", "3:" + (if k < 10 then "0" + _str(k) else _str(k)),
+                          (if k % 2 == 0 then "flac" else "")])
+            }
             sq.shpSongs = demo
             sq.shpLoading = false
+            sq.shpPlays = 12
+            sq.shpLikes = 3
+            // 几条假评论：看多条评论时的高度与排版
+            Array[Array[string]] fc = []
+            for 0 : 4 to k {
+                fc.add([_str(k + 1), "2", "听众 " + _str(k + 1), "0",
+                        "第 " + _str(k + 1) + " 条评论：这张歌单的排版看着不错", "1793797000"])
+            }
+            sq.cmts = fc
+            sq.cmtSid = "1"
+            if _env("ARIA_CMT_OPEN") == "1" { sq.shpCmtOpen = true }
             set_nav(-12)
-            print("[probe] shared demo ⇒ curNav=" + _str(curNav))
+            if sq.shpCmtOpen { win.addTimer(30, func() { sv.set_scroll(0.0, 99999.0) }) }
+            print("[probe] shared demo ⇒ curNav=" + _str(curNav) + " 歌曲=" + _str(dn) + " 评论=" + _str(sq.cmts.len()))
         }
 
         // [自测] ARIA_DUP_TEST=1：验证"同名不同版本"不会被误判成"歌单里已有"

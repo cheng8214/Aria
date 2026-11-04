@@ -279,7 +279,8 @@ extend pl.Player {
         } else if curNav == -11 {
             sub = "大家分享的歌单 · 点开次数最多 / 最近分享"
         } else if curNav == -12 {
-            sub = if sq.shpNick != "" then "分享者：" + sq.shpNick else ""
+            // 副标题留空：分享者/首数已经写在封面卡片里（与本地歌单页的版式对齐 ✓）
+            sub = ""
         } else if curNav > 4 {
             sub = "歌单还是空的"
         } else {
@@ -987,7 +988,9 @@ extend pl.Player {
         if idx == -7 { return if plTitle != "" then plTitle else "歌单" }   // 在线歌单详情（发现 / 排行榜卡片点进来）
         if idx == -10 { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
         if idx == -11 { return "更多歌单" }     // ★ P2：广场里大家分享的歌单 ✓
-        if idx == -12 { return "分享歌单" }     // ★ P2：某一张分享歌单的详情 ✓
+        // ★ P2：某一张分享歌单的详情 —— 标题就用**歌单名**（与本地歌单页一致；
+        //   原来写死"分享歌单"，页面顶上多出一整行、看着和本地歌单页对不上 ✗）
+        if idx == -12 { return if sq.shpName != "" then sq.shpName else "分享歌单" }
         var m = data.navMain()
         if idx >= 0 and idx < m.len() { return m[idx].name }
         // ★ P0：歌单页的标题就是歌单名（索引 = 主导航数量 + 序号，与 fill_side 一致 ✓）
