@@ -604,7 +604,12 @@ extend pl.Player {
             Song sg = new Song()
             sg.title = r[0]
             sg.artist = r[1]
+            // ★ 2026-11-04 修（用户实测：从首页推荐卡片加进歌单，没有音质/专辑 ✗）：
+            //   回信布局是 [名, 歌手, 专辑, 秒, ext, 体积, id] —— 原来只读了 0/1/3/6 和 r[4] 的 tag，
+            //   **`ext` 和 `album` 根本没赋值** ⇒ 卡片上的 Song 是残缺的，加进歌单自然缺斤少两
+            sg.album = r[2]
             sg.dur = kuwo.formatduration(_int(r[3]))
+            sg.ext = r[4].to_lower()
             sg.sid = r[6]
             int n = 1 + ((rec.len() + nw.len()) % 16)
             sg.cover = if n < 10 then "cover0" + _str(n) + ".png" else "cover" + _str(n) + ".png"

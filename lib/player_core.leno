@@ -52,6 +52,7 @@ import "./library.leno" as lib
 import "./row_view.leno" as rv
 use rv.RowHooks
 import "./cards.leno" as cards
+import "./avatar_util.leno" as avu        // 缩图（头像那套，借隐藏窗口的渲染器缩放 ✓）
 use cards.(CardSize, CardHooks)
 import files
 import "./page_widgets.leno" as pw
@@ -567,6 +568,20 @@ extend pl.Player {
             }
             if coverSrc == "" { return "" }
             dirs.mkdir_p(dir)
+            // ★ 2026-11-04：**存之前先缩图**（用户实测：随手一张手机照片 474 KB，
+            //   歌单里最大只显示 120px ⇒ 存原图纯浪费；上传时还会卡体积上限 ✗）
+            //   复用头像那套 `avu.shrink`：借隐藏窗口的渲染器缩放 + JPEG 质量 88，通常 20~40 KB ✓
+            string small = avu.shrink(coverSrc, 256)
+            if small != "" {
+                string fn2 = "pl_" + pid + "_" + _str(_int(times.ms())) + ".jpg"
+                string dst2 = dirs.join(dir, fn2)
+                files.write(dst2, files.read(small))
+                try { files.delete(small) }
+                catch e9 { print("[playlist] 删临时缩图失败：" + _str(e9)) }
+                return dst2
+            }
+            // 缩图失败（不是图片 / 解码不了）⇒ 退回原样拷贝，至少还能用
+            print("[playlist] 缩图失败，按原图保存")
             string fn = "pl_" + pid + "_" + _str(_int(times.ms())) +
                         (if coverSrc.to_lower().has(".png") then ".png" else ".jpg")
             string dst = dirs.join(dir, fn)
@@ -594,9 +609,43 @@ extend pl.Player {
         })
     }
 
+    // 从别的列表里借一份更完整的字段（同 sid，或歌名+歌手相同）
+    //   为什么要它：不同数据源给的字段完整度不一样（首页分区只给 sid/名/歌手、演示数据更少），
+    //   而歌单里要显示 时长 / 无损标 / 专辑 ⇒ 加歌那一刻从现有列表补齐最省事 ✓
+    func borrow_meta(data.Song sg, Array[Song] pool): data.Song {
+        for pool to o {
+            bool same = false
+            if sg.sid != "" and o.sid == sg.sid { same = true }
+            if not same and o.title == sg.title and o.artist == sg.artist { same = true }
+            if not same { continue }
+            data.Song r = sg
+            if r.dur == "" { r.dur = o.dur }
+            if r.ext == "" { r.ext = o.ext }
+            if r.album == "" { r.album = o.album }
+            if r.tag == "" { r.tag = o.tag }
+            if r.cover == "" { r.cover = o.cover }
+            return r
+        }
+        return sg
+    }
+
+    // 补齐一首歌的展示字段（缺什么补什么，够全就直接返回）
+    func fill_song_meta(data.Song sg): data.Song {
+        if sg.dur != "" and sg.ext != "" and sg.album != "" { return sg }
+        data.Song r = sg
+        r = borrow_meta(r, netSongs)      // 搜索结果
+        r = borrow_meta(r, recSongs)      // 为你推荐
+        r = borrow_meta(r, newSongs)      // 最近添加
+        r = borrow_meta(r, recentSongs)   // 最近播放
+        r = borrow_meta(r, queue)         // 播放队列
+        return r
+    }
+
     // 把一首歌加进某个歌单（弹选择框；同一 sid 已在里面就不重复加 ✓）
-    //   入口：搜索结果 / 相关歌曲的右击菜单「添加到歌单」
-    func add_to_playlist(data.Song sgIn) {
+    //   入口：搜索结果 / 首页卡片 / 播放条 / 歌单页 的「添加到歌单」
+    //   ★ 进来先过一遍 `fill_song_meta`：**所有入口一视同仁**，缺的字段在这里补齐 ✓
+    func add_to_playlist(data.Song sgRaw) {
+        data.Song sgIn = fill_song_meta(sgRaw)
         if myLists.len() == 0 {
             toast("还没有歌单：点侧栏「创建的歌单」右边的 + 新建一个")
             return
@@ -606,9 +655,9 @@ extend pl.Player {
             return
         }
         // [诊断] 定位"加错歌"：打印传进来的到底是哪首 + 当前页面 / 搜索结果条数
-        print("[addpl] 传入: " + sgIn.title + " / " + sgIn.artist + "  sid=" + sgIn.sid +
-              "  curNav=" + _str(curNav) + "  netSongs=" + _str(netSongs.len()) +
-              "  netRows=" + _str(netRows.len()))
+        dbg_log("[addpl] 传入: " + sgIn.title + " / " + sgIn.artist + "  sid=" + sgIn.sid +
+                "  curNav=" + _str(curNav) + "  netSongs=" + _str(netSongs.len()) +
+                "  netRows=" + _str(netRows.len()))
         // ★★ 2026-11-04 关键修复（用户实测：搜索里给「后来」点"添加到歌单"，
         //   歌单里出现的却是「晴天/周杰伦」✗）：
         //   下面 `pick_list` 的回调是**异步**的（等用户在弹窗里点某一行才跑），
@@ -628,8 +677,8 @@ extend pl.Player {
             if idx < 0 or idx >= myLists.len() { return }
             // 从盒子里取（**不要**直接读函数参数 sgIn，见上面的说明 ✗）
             data.Song sg = box[0]
-            print("[addpl] 实际写入: " + sg.title + " / " + sg.artist + "  sid=" + sg.sid +
-                  "  -> 歌单[" + _str(idx) + "] " + myLists[idx].name)
+            dbg_log("[addpl] 实际写入: " + sg.title + " / " + sg.artist + "  sid=" + sg.sid +
+                    "  -> 歌单[" + _str(idx) + "] " + myLists[idx].name)
             // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
             plist.Playlist p = myLists[idx]
             if is_in_playlist(p, sg) {
@@ -646,6 +695,19 @@ extend pl.Player {
             toast("已添加到「" + p.name + "」")
             if curNav >= navBtns.len() { rebuild_content() }    // 正停在这个歌单页 ⇒ 立刻看到 ✓
         })
+    }
+
+    // [诊断·临时] 写一行到 <缓存根>/debug.log
+    //   为什么不直接 print：stdout 重定向到文件时是**全缓冲**的，进程里看不到、被强杀还会丢 ✗
+    func dbg_log(string s) {
+        try {
+            string p = dirs.join(ui.cacheRoot(), "debug.log")
+            var f = files.open(p, "a")
+            f.writeln("[" + times.format(times.now(), "%H:%M:%S") + "] " + s)
+            f.close()
+        } catch e {
+            print("[dbg] 写日志失败：" + _str(e))
+        }
     }
 
     // ==================== 已分享歌单的内容同步（★ 2026-11-04）====================
@@ -680,9 +742,32 @@ extend pl.Player {
         }
         if cvSrc == "" or not files.exists(cvSrc) { return "" }
         try {
-            string cbytes = files.read(cvSrc)
-            if cbytes.byte_len() >= 64 and cbytes.byte_len() <= 450000 {
+            // 本地已经是小图（<200KB）就不重复缩，省一次隐藏窗口创建 ✓
+            int sz0 = 0
+            try {
+                var f0 = files.open(cvSrc, "r")
+                sz0 = f0.len()
+                f0.close()
+            } catch e0 {
+                sz0 = 0
+            }
+            // ⚠ 变量名别叫 `use`（保留字）
+            string pick = cvSrc
+            if sz0 == 0 or sz0 > 200000 {
+                string small = avu.shrink(cvSrc, 256)
+                if small != "" { pick = small }
+            }
+            string cbytes = files.read(pick)
+            if pick != cvSrc {
+                try { files.delete(pick) }
+                catch e9 { print("[share] 删临时缩图失败：" + _str(e9)) }
+            }
+            // 缩过之后一般 20~40KB；这里留 700KB 只是给"缩图失败退回原图"兜底 ✓
+            if cbytes.byte_len() >= 64 and cbytes.byte_len() <= 700000 {
                 return strings.to_base64(cbytes)
+            }
+            if cbytes.byte_len() > 700000 {
+                print("[share] 封面太大（" + _str(cbytes.byte_len() / 1024) + " KB > 700 KB）⇒ 没上传")
             }
         } catch e {
             print("[share] 读封面失败：" + _str(e))
@@ -785,10 +870,21 @@ extend pl.Player {
         if rows.len() == 0 { toast("这张歌单里没有可分享的在线歌曲"); return }
         // 封面：对方机器上没有你的本地文件 ⇒ 必须一起上传（见 pl_cover_b64 ✓）
         string coverB64 = pl_cover_b64(p)
+        // 设了封面却没传上去（太大 / 文件丢了）⇒ **明确告诉用户**，别静默跳过
+        if p.cover != "" and coverB64 == "" {
+            toast("封面太大（>700KB），没上传；对方看到的是首曲封面")
+        }
         var d = acc.share_playlist(a, p.id, p.name, p.desc, rows, coverB64)
         if d == null {
             toast("分享失败：检查服务端 / 网络")
             return
+        }
+        // 换了封面 ⇒ 客户端那份缓存（playlist_covers/shared_<服务端id>.png）必须删掉，
+        //   否则广场卡片永远显示老图（`playlist_cover_path` 见文件就直用，不会重下 ✗）
+        string nid = _str(d.get("id", ""))
+        if nid != "" {
+            string cvCache = dirs.join(dirs.join(ui.cacheRoot(), "playlist_covers"), "shared_" + nid + ".png")
+            if files.exists(cvCache) { files.delete(cvCache) }
         }
         // ★ 记下"这张歌单已分享"：之后加歌 / 删歌 / 改名才会自动重传给服务端
         myLists[pi].shared = true

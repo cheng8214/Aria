@@ -466,6 +466,10 @@ extend pl.Player {
                                                  return
                                              }
                                              int i = tbSearch.source_row(row)
+                                             // [诊断] 右键点的是第几行、映射到第几条、取到哪首（定位"加错歌" ✓）
+                                             dbg_log("[ctx] 右键 row=" + _str(row) + " -> i=" + _str(i) +
+                                                     "  netN=" + _str(netSongs.len()) + "  netR=" + _str(netRows.len()) +
+                                                     "  取=" + (if i >= 0 and i < netSongs.len() then netSongs[i].title + " / " + netSongs[i].artist else "-"))
                                              if i < 0 or i >= netSongs.len() { return }
                                              if id == "play" { play_net_song(i) }
                                              else if id == "topl" { add_to_playlist(netSongs[i]) }

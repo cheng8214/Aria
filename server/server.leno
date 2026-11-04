@@ -904,7 +904,8 @@ func api_playlist_share(Dict req): Dict {
 // 把客户端传来的 base64 封面写进 data/plcovers/；返回文件名（失败/空 ⇒ ""）
 func save_pl_cover(int lid, string b64): string {
     if b64 == "" { return "" }
-    if b64.byte_len() > 600000 { print("[share] 封面太大（base64 > 600KB）⇒ 忽略"); return "" }
+    // base64 上限放到 1.2MB（原图约 900KB）—— 之前 600KB 会把客户端 474KB 的原图挡掉 ✗
+    if b64.byte_len() > 1200000 { print("[share] 封面太大（base64 > 1.2MB）⇒ 忽略"); return "" }
     try {
         string bytes = strings.from_base64(b64)
         if bytes.byte_len() < 64 { return "" }

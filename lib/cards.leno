@@ -97,12 +97,20 @@ export struct CardHooks {
 }
 
 // ==================== 竖版卡片：方图 + 歌名 + 歌手（无卡片底色）====================
+// 卡片副标题：**歌手 · 专辑**（没有专辑就只显示歌手）
+//   ★ 2026-11-04 用户实测：首页「继续收听」卡片只有歌手，而播放页/列表里明明有专辑 ✗
+//     ⇒ 专辑名跟着 `Song.album` 一起传下来，卡片这里拼一行就够（不加高、不占位置 ✓）
+export func sub_of(Song sg): string {
+    if sg.album != "" { return sg.artist + " · " + sg.album }
+    return sg.artist
+}
+
 export func song_card(Song sg, CardHooks h): Card {
     Card c = SDL3.createCard({x: 0, y: 0, w: CARD_W, h: CARD_H,
                               image_path: ui.coverPath(sg.cover), image_aspect: CARD_ASPECT,
                               image_radius: 14, radius: 16,
                               bg_color: C_TRANS,
-                              title: sg.title, subtitle: sg.artist,
+                              title: sg.title, subtitle: sub_of(sg),
                               title_size: 13.5, subtitle_size: 11,
                               title_bold: true,
                               text_color: C_TXT, subtitle_color: C_TXT_DIM,
@@ -185,8 +193,9 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
         nameRow.add(tagBox, {grow: 0, shrink: 0, basis: 30, align: 1})
     }
     tv.add(nameRow, {grow: 0, shrink: 0, basis: 20, align: 3})
-    Label al = SDL3.createLabel({text: sg.artist, font_size: 10.5, text_color: C_TXT_DIM,
-                                 max_w: _float(tw), truncate: 1, tip: "查看歌手：" + sg.artist,
+    Label al = SDL3.createLabel({text: sub_of(sg), font_size: 10.5, text_color: C_TXT_DIM,
+                                 max_w: _float(tw), truncate: 1,
+                                 tip: "歌手：" + sg.artist + (if sg.album != "" then "　专辑：" + sg.album else ""),
                                  hover_color: C_ACCENT, cursor: SDL3.SystemCursor.POINTER})
     if h.onOpen != null {
         Song s3 = sg

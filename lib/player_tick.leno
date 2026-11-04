@@ -2298,6 +2298,29 @@ extend pl.Player {
             print("[probe] shared demo ⇒ curNav=" + _str(curNav) + " 歌曲=" + _str(dn) + " 评论=" + _str(sq.cmts.len()))
         }
 
+        // [自测] ARIA_META_TEST=1：验证"残缺的歌"能被 borrow_meta 补齐（加歌时统一走这里 ✓）
+        if _env("ARIA_META_TEST") == "1" {
+            Song poor = new Song()
+            poor.title = "美丽的神话"
+            poor.artist = "韩红&孙楠"
+            poor.sid = "1033391"
+            Song rich = new Song()
+            rich.title = "美丽的神话"
+            rich.artist = "韩红&孙楠"
+            rich.sid = "1033391"
+            rich.dur = "3:58"
+            rich.ext = "flac"
+            rich.album = "神话"
+            Array[Song] pool = [rich]
+            // 先打"补前"（放到 borrow 之后打会被改写 —— struct 赋值是引用语义）
+            string beforeD = poor.dur
+            string beforeE = poor.ext
+            string beforeA = poor.album
+            print("[meta] 补前: dur=[" + beforeD + "] ext=[" + beforeE + "] album=[" + beforeA + "]")
+            Song got = borrow_meta(poor, pool)
+            print("[meta] 补后: dur=[" + got.dur + "] ext=[" + got.ext + "] album=[" + got.album + "]")
+        }
+
         // [自测] ARIA_DUP_TEST=1：验证"同名不同版本"不会被误判成"歌单里已有"
         //   不点 UI、不碰鼠标 —— 直接调判重函数，跑一遍就知道规则对不对 ✓
         if _env("ARIA_DUP_TEST") == "1" and myLists.len() > 0 {

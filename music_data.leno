@@ -10,6 +10,9 @@
 export struct Song {
     string title = ""
     string artist = ""
+    // ★ 2026-11-04：专辑名（酷我搜索/歌单接口都给了，原来只进表格行、没进 Song
+    //   ⇒ 首页卡片、继续收听这些地方根本拿不到，只能显示歌手 ✗）
+    string album = ""
     string dur = ""
     string cover = ""     // images/ 下的文件名，或酷我封面缓存**绝对路径**
     string tag = ""       // 角标：新 / HQ / 无损（空 = 无）

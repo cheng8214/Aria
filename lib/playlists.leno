@@ -63,6 +63,7 @@ export func load(string root): Array[Playlist] {
                     if row.len() > 3 { sg.dur = _str(row[3]) }
                     if row.len() > 4 { sg.cover = _str(row[4]) }
                     if row.len() > 5 { sg.tag = _str(row[5]) }
+                    if row.len() > 6 { sg.album = _str(row[6]) }     // 老数据没有这列 ⇒ 空，无害 ✓
                     p.songs.add(sg)
                 }
             }
@@ -84,7 +85,8 @@ export func save(string root, Array[Playlist] lists): bool {
             Array ss = []
             for 0 : p.songs.len() - 1 to j {
                 Song sg = p.songs[j]
-                ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag])
+                // 第 7 项 = 专辑（从歌单里播放后进「继续收听」，卡片副标题要显示「歌手 · 专辑」✓）
+                ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag, sg.album])
             }
             rows.add({id: p.id, name: p.name, desc: p.desc, cover: p.cover,
                        updated: p.updated, shared: (if p.shared then 1 else 0), songs: ss})

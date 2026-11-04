@@ -266,6 +266,11 @@ extend pl.Player {
                 }
             }
         }
+        // ★★ 2026-11-04 关键修复（用户实测：播放条点「添加到歌单」，加进去的是上一首 ✗）：
+        //   这条路径原来**没设 `nowSong`**（只有 `play_song` / `play_url_song` 设），
+        //   而底栏的「添加到歌单」按钮和 ♥ 图标都按 `nowSong` 取值
+        //   ⇒ 一直拿到上一次 `play_song` 留下的那首（换歌后底栏文字变了、数据没变 ✗）
+        nowSong = sg
         push_recent(sg)              // 记进「继续收听」（最近播放倒序 ✓）
         nowTitle.set_text(sg.title)
         nowArtist.set_text(sg.artist)
@@ -839,6 +844,7 @@ extend pl.Player {
         Song sg = new Song()
         sg.title = r[0]
         sg.artist = r[1]
+        sg.album = r[2]                 // 小易的布局：[名, 歌手, 专辑, 秒, ext, size, id, …] ✓
         sg.dur = kuwo.formatduration(_int(r[3]))
         sg.ext = r[4]                       // flac / mp3（音质标签靠它 ✓）
         sg.sizeBytes = fsz
@@ -888,6 +894,7 @@ extend pl.Player {
             // ★ 2026-10-26 修：`sg.sid` 原来**没赋值**（只进了 netIds 数组）⇒ 搜索结果里的歌
             //   sid 全是 ""，相关歌曲按 sid 去重时会当成同一首、只剩 1 条（看着像"只有 14 首"✗）
             sg.sid = r[6]
+            sg.album = r[2]                 // 专辑（卡片副标题 / 歌曲页都要 ✓）
             sg.dur = kuwo.formatduration(_int(r[3]))
             // 内置封面（酷我搜索不带图）—— ⚠ 必须带 .png，`ui.img()` 只拼目录不补扩展名 ✗
             int n = 1 + (got.len() % 16)
@@ -1000,6 +1007,7 @@ extend pl.Player {
             sg.sid = r[0]
             sg.title = r[1]
             sg.artist = r[2]
+            sg.album = r[3]                 // 歌手页的回信：[sid, 名, 歌手, 专辑, 秒, …] ✓
             if r.len() > 6 and r[6] != "" {
                 sg.ext = r[6]
                 if r[6] == "flac" { sg.tag = "无损" }
