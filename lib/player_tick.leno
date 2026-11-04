@@ -813,35 +813,91 @@ extend pl.Player {
             content.add(box, {grow: 0, shrink: 0, basis: 180, align: 3})
             return
         }
+        // ---- 歌曲表格（与「在线歌单详情 / 排行榜」同一套列与行控件 ✓）----
+        //   ★ 2026-11-04 用户要求：原来每首一张 Card 行（只有歌名/歌手/音源），太简陋
+        //     ⇒ 换成排行榜那种表格：序号 / 歌曲（歌手 + 无损标 + ♥ ⬇）/ 专辑 / 音源 / 时长
+        int rowH = 58
+        float tw = fw - 12.0
+        Array[HBox] rowV = []
+        Array[HBox] numL = []
+        Array[Canvas] numI = []
+        Array[Array[string]] trs = []
+        RowHooks hk = new RowHooks()
+        hk.isLiked = func(Song s2): bool { return is_liked(ui.like_key(s2)) }
+        hk.onLike = func(Song s2) { toggle_song_like(s2) }
+        hk.onTrack = func(Song s2, Button b) { track_row_like(s2, b) }
+        hk.revealIcon = "download.png"
+        hk.revealTip = "下载到本地"
+        hk.onReveal = func(Song s2) { queue_song(s2) }
+        hk.showCover = false            // 分享歌单没给每首封面 ⇒ 别留占位音符 ✓
         for 0 : songs.len() - 1 to i {
-            box.add(shared_song_row(songs, i, fw - 24.0), {grow: 0, shrink: 0, basis: 46, align: 3})
+            Song si = songs[i]
+            HBox nb = SDL3.createHBox({x: 0, y: 0, w: 60, h: _float(rowH),
+                                       pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
+            nb.add(ui.lbl(if i + 1 < 10 then "0" + _str(i + 1) else _str(i + 1), 12.5, pl.C_TXT_DIM, false),
+                   {grow: 0, shrink: 0, basis: 20, align: 1})
+            numL.add(nb)
+            Canvas pv = SDL3.createCanvas({x: 0, y: 0, w: 26, h: 26, pad: 0,
+                                           bg_color: pl.C_TRANS, border: false})
+            int ri = i
+            pv.on_draw(func(Renderer rr, float ox, float oy, float cw2, float ch2) {
+                float d = 26.0
+                if d > cw2 { d = cw2 }
+                if d > ch2 { d = ch2 }
+                float bx0 = ox + (cw2 - d) / 2.0
+                float by0 = oy + (ch2 - d) / 2.0
+                rr.setColor(#DCCBF2FF)
+                rr.fillRoundedRect(bx0, by0, d, d, d / 2.0)
+                rr.setColor(pl.C_ACCENT)
+                float s3 = d * 0.30
+                float px0 = bx0 + d / 2.0 - s3 * 0.38
+                float py0 = by0 + d / 2.0 - s3 * 0.72
+                rr.drawLine(px0, py0, px0, py0 + s3 * 1.44)
+                rr.drawLine(px0, py0, px0 + s3 * 1.24, py0 + s3 * 0.72)
+                rr.drawLine(px0, py0 + s3 * 1.44, px0 + s3 * 1.24, py0 + s3 * 0.72)
+            })
+            pv.on_click(func(float cx2, float cy2, int btn2) {
+                if btn2 == 1 and ri < songs.len() { play_from(songs, ri) }
+            })
+            numI.add(pv)
+            rowV.add(rv.song_row(si, _float(rowH), hk))
+            string srcTxt = ui.source_label(if si.src == "ff" then "ff" else "kuwo")
+            trs.add(["", "", "", srcTxt, si.dur])
         }
-        content.add(box, {grow: 0, shrink: 0, basis: _float(132 + 8 + songs.len() * 46 + 30), align: 3})
-    }
-
-    // 分享歌单详情里的一行（Card：hover + 整行点击，与广场其它行同一套 ✓）
-    func shared_song_row(Array[Song] songs, int i, float w): Card {
-        Song sg = songs[i]
-        Card card = SDL3.createCard({x: 0, y: 0, w: w, h: 46, bare: true, radius: 10,
-                                     bg_color: #FFFFFF9E, hover_color: #F9DCE8FF,
-                                     content_pad: 8, content_click_through: true, hover_lift: 0.0})
-        HBox r = SDL3.createHBox({x: 0, y: 0, w: w - 16.0, h: 30, pad_x: 4, pad_y: 0, spacing: 10})
-        Label num = ui.lbl(if i + 1 < 10 then "0" + _str(i + 1) else _str(i + 1), 11.5, pl.C_TXT_DIM, false)
-        r.add(num, {grow: 0, shrink: 0, basis: 26, align: 1})
-        VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 120.0, h: 30, pad_x: 0, pad_y: 0, spacing: 0})
-        txt.add(ui.lblFit(sg.title, 12.5, pl.C_TXT, false), {grow: 0, shrink: 0, basis: 17, align: 0})
-        txt.add(ui.lblFit(sg.artist, 10, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 13, align: 0})
-        r.add(txt, {grow: 1, shrink: 1, align: 1})
-        // 音源小标：小易的歌走的是另一套 id，标出来一眼就知道（也方便判断"播不了"是谁的问题 ✓）
-        r.add(ui.lbl(ui.source_label(if sg.src == "ff" then "ff" else "kuwo"), 9.5, pl.C_TXT_DIM, false),
-              {grow: 0, shrink: 0, basis: 34, align: 1})
-        r.add(SDL3.createImageView({w: 16, h: 16, image_path: ui.ico("play2.png"), bg_color: 0,
-                                    tip: "播放这首"}),
-              {grow: 0, shrink: 0, basis: 16, align: 1})
-        card.set_content(r)
-        int idx = i
-        card.on_click(func() { play_from(songs, idx) })
-        return card
+        Table bt = SDL3.createTable({x: 0, y: 0, w: tw, h: _float(songs.len() * rowH + 32),
+                                     item_h: rowH, header_h: 32, font_size: 13,
+                                     headers: ["", "歌曲", "专辑", "音源", "时长"],
+                                     row_numbers: false,
+                                     col_ratios: [0.06, 0.50, 0.20, 0.12, 0.10],
+                                     aligns: [1, 0, 0, 1, 1], header_aligns: [1, 0, 0, 1, 1],
+                                     sortable: false, zebra: false, resizable: false,
+                                     text_color: pl.C_TXT,
+                                     bg_color: pl.C_TRANS, header_color: pl.C_TRANS,
+                                     row_radius: 12, row_pad_x: 10,
+                                     sel_color: #E6DCF7CC, hover_color: #EDE7FBD9, solid_sel: false,
+                                     sep_color: pl.C_TRANS, border: false,
+                                     empty_text: "这张歌单还没有歌"})
+        bt.set_rows(trs)
+        bt.set_cell_builder(func(int row, int col, float cw, float ch, bool hovered): Widget? {
+            if row < 0 or row >= rowV.len() { return null }
+            if col == 0 {
+                Widget? nw = null
+                if beatCv != null and row < songs.len() and is_now_playing(songs[row]) {
+                    nw = beatCv
+                } else if hovered { nw = numI[row] }
+                else { nw = numL[row] }
+                return nw
+            }
+            if col == 1 { return rowV[row] }
+            return null
+        })
+        bt.set_cell_interactive(true)
+        bt.on_dbl_click(func(int row, int col) {
+            if row >= 0 and row < songs.len() { play_from(songs, row) }
+        })
+        box.add(bt, {grow: 0, shrink: 0, basis: _float(songs.len() * rowH + 32), align: 3})
+        content.add(box, {grow: 0, shrink: 0,
+                          basis: _float(132 + 8 + songs.len() * rowH + 32 + 30), align: 3})
     }
 
     // 分享歌单里的歌 → Array[Song]
@@ -2084,6 +2140,23 @@ extend pl.Player {
         if plEnv != null and _str(plEnv) != "" {
             open_playlist(_str(plEnv), "自测歌单", "")
             print("[probe] open_playlist ⇒ curNav=" + _str(curNav) + "  标题=" + page_name(curNav))
+        }
+
+        // [自测] ARIA_SHARED_DEMO=1：塞两首假数据，直接看「分享歌单详情」的表格样式
+        //   （服务端库是空的，正常路径拉不到分享歌单 ⇒ 探针自填，验 UI 用 ✓）
+        if _env("ARIA_SHARED_DEMO") == "1" {
+            sq.shpId = "1"
+            sq.shpName = "深夜循环"
+            sq.shpNick = "cheng8214"
+            sq.shpDesc = "第 1 个歌单"
+            Array[Array[string]] demo = []
+            demo.add(["2668005064", "童话镇", "梁玖希", "ff"])
+            demo.add(["1033391", "晴天", "周杰伦", ""])
+            demo.add(["1044318", "告白气球", "周杰伦", ""])
+            sq.shpSongs = demo
+            sq.shpLoading = false
+            set_nav(-12)
+            print("[probe] shared demo ⇒ curNav=" + _str(curNav))
         }
 
         // [自测] ARIA_DUP_TEST=1：验证"同名不同版本"不会被误判成"歌单里已有"

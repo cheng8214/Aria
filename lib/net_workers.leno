@@ -401,7 +401,8 @@ export func playlistsongs(string pid, int n, Channel ch) {
         plq.prepare(c)
         var songs = plq.songs(c, pid, n)
         for songs to s {
-            out.add([s.id, s.name, s.artist, s.album, _str(s.duration)])
+            // 第 6 项 = 格式（flac / mp3）—— 歌单页要显示「格式」列与行内「无损」标 ✓
+            out.add([s.id, s.name, s.artist, s.album, _str(s.duration), s.ext])
         }
         c.close()
     } catch e {
