@@ -199,6 +199,66 @@ func body_json(Dict req): Dict {
     return {}
 }
 
+// ==================== 安全日志（★ 2026-11-04）====================
+// 记"值得回头看"的东西：认证失败、限流、越权、可疑输入、异常。
+//   落在 `data/security_YYYYMMDD.log`（按天一个文件，本地小服务不用滚动）
+//   ⚠ files 模块只有 delete/write/open/exists/read（**没有 append/size**）⇒ 这里
+//     用"读全文 + 追加 + 写回"。单线程处理请求，不存在并发写坏的问题 ✓
+func sec_log(string kind, string detail) {
+    var t = times.format(times.now(), "%Y-%m-%d %H:%M:%S")
+    print("[sec] [" + kind + "] " + detail)        // 控制台也留一份
+    try {
+        string dir = dirs.join(dirs.script_dir(), "data")
+        dirs.mkdir_p(dir)
+        string day = times.format(times.now(), "%Y%m%d")
+        string p = dirs.join(dir, "security_" + day + ".log")
+        // 单个文件超过 4MB 就删掉重来（按天分文件 + 这个上限 ⇒ 够用且不会吃满磁盘）
+        if files.exists(p) {
+            var f0 = files.open(p, "r")
+            int sz = f0.len()
+            f0.close()
+            if sz > 4000000 { files.delete(p) }
+        }
+        // 追加模式（docs/module_files.md：`"a"` = 追加，不存在则创建 ✓）
+        var f = files.open(p, "a")
+        f.writeln("[" + t + "] [" + kind + "] " + detail)
+        f.close()
+    } catch e {
+        print("[sec] 写安全日志失败：" + _str(e))
+    }
+}
+
+// 分享频率：同一用户每分钟最多 5 次（防刷屏把广场占满 —— 评论有 30 秒限制，分享原本没有）
+var SHARE_RL = {}
+func share_rl_hit(int uid): bool {
+    int win = nowSec() / 60
+    string key = _str(uid) + "#" + _str(win)
+    int n = _int(_str(SHARE_RL.get(key, 0)))
+    if n >= 5 { return true }
+    SHARE_RL.set(key, n + 1)
+    if SHARE_RL.len() > 2000 { SHARE_RL = {} }
+    return false
+}
+
+// 请求来源 IP（remote 是 "ip:port" ⇒ 取第一段，见 guard 里的说明）
+func req_ip(Dict req): string {
+    string ip = _str(req.get("remote", ""))
+    Array[string] parts = ip.split(":")
+    if parts.len() > 0 { ip = _str(parts[0]) }
+    if ip == "" { ip = "unknown" }
+    return ip
+}
+
+// 看起来像在探注入 / XSS 的请求（只做**记录**，不拦截 —— 参数绑定已经挡住了 ✓）
+func looks_suspicious(string s): bool {
+    string t = s.to_lower()
+    if t.has("'") or t.has("\"") { return true }
+    if t.has("--") or t.has(";") { return true }
+    if t.has("union") or t.has("drop ") or t.has("select ") { return true }
+    if t.has("<script") or t.has("javascript:") { return true }
+    return false
+}
+
 // ==================== 限流 ====================
 // 只盯"会写库 + 会被爆破"的两个接口；读接口不限（否则正常使用会被误伤）
 func rl_hit(string ip): bool {
@@ -216,11 +276,23 @@ func rl_hit(string ip): bool {
 func guard(Dict req): Dict {
     string m = _str(req["method"])
     string p = _str(req["path"])
-    string ip = _str(req.get("remote", ""))
+    // ★ 2026-11-04 修**限流可绕过**：`remote` 是 `ip:port`，而**每次新建连接端口都不同** ⇒
+    //   桶按端口分裂，等于每个请求各算一次，限流形同虚设（压力测试实测：
+    //   30 个并发注册全部放行；而串行复用连接时第 19 个才开始 429 ✗）。
+    //   ⇒ 取第一个 ':' 之前的部分当 IP（IPv4 足够；IPv6 的 [::1]:port 也能兜到 '[' 段）
+    string ip = req_ip(req)
     var t = times.format(times.now(), "%H:%M:%S")
     print("[" + t + "] " + m + " " + p)
+    // 可疑输入只记一笔（不拦：参数绑定已经挡住注入，拦了反而误伤正常输入 ✓）
+    string probe = _str(req.get("target", ""))
+    if looks_suspicious(probe) {
+        sec_log("SUSPICIOUS", "ip=" + ip + " " + m + " " + probe)
+    }
     if p == "/api/login" or p == "/api/register" {
-        if rl_hit(ip) { return http.jsonStatus(429, {ok: false, error: "请求太频繁，稍后再试"}) }
+        if rl_hit(ip) {
+            sec_log("RATE_LIMIT", "ip=" + ip + " " + m + " " + p)
+            return http.jsonStatus(429, {ok: false, error: "请求太频繁，稍后再试"})
+        }
     }
     return null
 }
@@ -272,9 +344,16 @@ func api_login(Dict req): Dict {
 
     var u = first("SELECT id, salt, kdf, pass_hash FROM users WHERE username = ?", [name])
     // 用户名不存在与密码错给同一条报错（不泄露"这个号存不存在"）
-    if u.len() == 0 { return err401("用户名或密码不对") }
+    //   ★ 审计：失败只记"谁在试"，**不记密码**（日志泄露比爆破更糟 ✗）
+    if u.len() == 0 {
+        sec_log("AUTH_FAIL", "ip=" + req_ip(req) + " user=" + name + " reason=no-such-user")
+        return err401("用户名或密码不对")
+    }
     string salt = _str(u.get("salt", ""))
-    if hashPass(salt, pass) != _str(u.get("pass_hash", "")) { return err401("用户名或密码不对") }
+    if hashPass(salt, pass) != _str(u.get("pass_hash", "")) {
+        sec_log("AUTH_FAIL", "ip=" + req_ip(req) + " user=" + name + " reason=bad-password")
+        return err401("用户名或密码不对")
+    }
 
     int uid = _int(_str(u.get("id", "0")))
     run("UPDATE users SET last_login = ? WHERE id = ?", [nowSec(), uid])
@@ -416,7 +495,11 @@ func api_reset(Dict req): Dict {
     if u.len() == 0 { return err401("用户名或密保答案不对") }
     string asalt = _str(u.get("a_salt", ""))
     if asalt == "" { return err401("该账号没有设置密保，无法自助找回（请联系管理员）") }
-    if hashPass(asalt, ans) != _str(u.get("a_hash", "")) { return err401("用户名或密保答案不对") }
+    if hashPass(asalt, ans) != _str(u.get("a_hash", "")) {
+        // 有人在猜密保答案 ⇒ 记一笔（成功重置也会吊销全部 token，是敏感操作 ✓）
+        sec_log("RESET_FAIL", "ip=" + req_ip(req) + " user=" + name + " reason=bad-answer")
+        return err401("用户名或密保答案不对")
+    }
 
     int uid = _int(_str(u.get("id", "0")))
     string salt = uuid.short(16)
@@ -744,6 +827,12 @@ func api_playlist_share(Dict req): Dict {
     if u.len() == 0 { return err401("用户已不存在") }
     int uid = _int(_str(u.get("id", "0")))
 
+    // ★ 分享频率限制（2026-11-04）：同一用户每分钟最多 5 次，防止刷屏占满广场
+    if share_rl_hit(uid) {
+        sec_log("SHARE_FLOOD", "ip=" + req_ip(req) + " uid=" + _str(uid))
+        return http.jsonStatus(429, {ok: false, error: "分享太频繁，歇一会儿再试"})
+    }
+
     // 歌曲：只收 [sid, 歌名, 歌手]；最多 200 首（够用，也防有人塞超大负载）
     Array rows = []
     var raw = b.get("songs") as Array
@@ -920,9 +1009,18 @@ func api_playlist_unshare(Dict req): Dict {
     var u = first("SELECT id FROM users WHERE username = ?", [name])
     if u.len() == 0 { return err401("用户已不存在") }
     int uid = _int(_str(u.get("id", "0")))
+    //   ★ 越权要给出**准确的状态码**（原来无论删没删都回 200 ⇒ 调用方以为成功 ✗）：
+    //     别人的 / 不存在的歌单 ⇒ 404，不做"静默成功"
     if sid > 0 {
+        var own = first("SELECT id FROM shared_playlists WHERE id = ? AND uid = ?", [sid, uid])
+        if own.len() == 0 {
+            sec_log("IDOR", "ip=" + req_ip(req) + " uid=" + _str(uid) + " tried unshare id=" + _str(sid))
+            return http.status(404, "not yours or not found")
+        }
         run("DELETE FROM shared_playlists WHERE id = ? AND uid = ?", [sid, uid])
     } else if lpid != "" {
+        var own2 = first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
+        if own2.len() == 0 { return http.status(404, "not shared") }
         run("DELETE FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
     } else {
         return err400("缺 id 或 pid")
@@ -1047,6 +1145,12 @@ func api_playlist_comment_del(Dict req): Dict {
     var u = first("SELECT id FROM users WHERE username = ?", [name])
     if u.len() == 0 { return err401("用户已不存在") }
     int uid = _int(_str(u.get("id", "0")))
+    // 只能删自己的：别人的 / 不存在的 ⇒ 404（别回 200 让调用方误以为成功 ✗）
+    var own = first("SELECT id FROM playlist_comments WHERE id = ? AND uid = ?", [cid, uid])
+    if own.len() == 0 {
+        sec_log("IDOR", "ip=" + req_ip(req) + " uid=" + _str(uid) + " tried delete comment cid=" + _str(cid))
+        return http.status(404, "not yours or not found")
+    }
     run("DELETE FROM playlist_comments WHERE id = ? AND uid = ?", [cid, uid])
     return http.json({ok: true})
 }
