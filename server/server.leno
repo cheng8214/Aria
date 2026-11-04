@@ -137,7 +137,48 @@ func be32(Array[int] b, int off): int {
 
 // 头像目录：data/avatars/<uid>_<ver>.<png|jpg>
 //   文件名带版本号 ⇒ 换头像 URL 就变，客户端可以放心长缓存（见 api_avatar_get 的 Cache-Control ✓）
+// 启动时给数据库做一份备份（保留最近 10 份）
+//   ★ 2026-11-04 为什么加：一次误操作把 aria.db 清空，用户 / 歌单 / 听歌记录全没了，
+//     而且**没有第二份可恢复**（git 不跟踪 db、系统卷影也没开）⇒ 数据毁一次就是永久损失。
+//     这里在"打开数据库之前"复制，备份的是上一次运行结束时的完整状态 ✓
+func backup_db(string dbPath) {
+    if not files.exists(dbPath) { return }
+    string dir = dirs.join(dirs.join(dirs.script_dir(), "data"), "backups")
+    try {
+        dirs.mkdir_p(dir)
+        string stamp = _str(nowSec())
+        files.write(dirs.join(dir, "aria_" + stamp + ".db"), files.read(dbPath))
+        // 只留最近 10 份（文件名里的时间戳按字典序就能排出先后 ✓）
+        Array[string] olds = []
+        for dirs.listdir(dir) to nm {
+            string s = _str(nm)
+            if s.has(".db") { olds.add(s) }
+        }
+        for 0 : olds.len() - 1 to i {
+            for i + 1 : olds.len() - 1 to j {
+                if olds[j] < olds[i] {
+                    string t = olds[i]
+                    olds[i] = olds[j]
+                    olds[j] = t
+                }
+            }
+        }
+        while olds.len() > 10 {
+            try { files.delete(dirs.join(dir, olds[0])) }
+            catch e2 { print("[backup] 删旧备份失败：" + _str(e2)) }
+            Array[string] keep = []
+            for 1 : olds.len() - 1 to k { keep.add(olds[k]) }
+            olds = keep
+        }
+        print("[backup] 已备份数据库 → data/backups/aria_" + stamp + ".db")
+    } catch e {
+        print("[backup] 备份失败：" + _str(e))
+    }
+}
+
 func avatar_dir(): string { return dirs.join(dirs.join(dirs.script_dir(), "data"), "avatars") }
+// 分享歌单的封面图目录（客户端上传的自选封面；没有就按第一首歌的酷我封面显示 ✓）
+func plcover_dir(): string { return dirs.join(dirs.join(dirs.script_dir(), "data"), "plcovers") }
 
 // ==================== 响应助手 ====================
 func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
@@ -715,26 +756,71 @@ func api_playlist_share(Dict req): Dict {
             string t = _str(one[1]).trim()
             if sid == "" or t == "" { continue }
             string ar = if one.len() > 2 then _str(one[2]) else ""
-            rows.add([sid, t, ar])
+            // 第 4 项 = 音源（"ff" = 小易 / "" = 小酷）。**必须存**：两张源的 id 是两套编号，
+            //   丢了这一项对方就会拿网易云 id 去请求酷我 ⇒ "该资源无法播放"（实测 ✗）
+            string srcS = if one.len() > 3 then _str(one[3]) else ""
+            rows.add([sid, t, ar, srcS])
         }
     }
     if rows.len() == 0 { return err400("歌单是空的，没什么可分享的") }
     string songsJson = jsons.encode(rows)
     int now = nowSec()
 
+    // 自选封面（可选）：客户端把歌单封面图转 base64 传上来
+    //   约定：**没传** = 保留原封面；传 "" = 清除；传图 = 覆盖 ✓（用 has 区分，get 分不出这两者）
+    //   ⚠ 用"取出来非空"判断，别用 `Dict.has`：实测 `has("cover")` 对刚 set 进去的键回了 false，
+    //     导致封面一直没存（库里 has_cover 永远 0 ✗）—— 空串就当没传，语义上也够用 ✓
+    string coverB64 = _str(b.get("cover", ""))
+    bool coverGiven = coverB64 != ""
+
     var ex = first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, pid])
+    int oid = 0
+    bool isUpd = false
     if ex.len() > 0 {
-        int oid = _int(_str(ex.get("id", "0")))
+        oid = _int(_str(ex.get("id", "0")))
+        isUpd = true
         run("UPDATE shared_playlists SET name = ?, desc = ?, songs = ?, updated = ? WHERE id = ?",
             [pname, pdesc, songsJson, now, oid])
         print("[share] uid=" + _str(uid) + " 更新歌单「" + pname + "」 " + _str(rows.len()) + " 首")
-        return http.json({ok: true, id: oid, updated: 1, count: rows.len()})
+    } else {
+        run("INSERT INTO shared_playlists(uid, pid, name, desc, songs, plays, created, updated) "
+            + "VALUES(?, ?, ?, ?, ?, 0, ?, ?)", [uid, pid, pname, pdesc, songsJson, now, now])
+        oid = GDB.lastInsertRowid()
+        print("[share] uid=" + _str(uid) + " 分享歌单「" + pname + "」 " + _str(rows.len()) + " 首")
     }
-    run("INSERT INTO shared_playlists(uid, pid, name, desc, songs, plays, created, updated) "
-        + "VALUES(?, ?, ?, ?, ?, 0, ?, ?)", [uid, pid, pname, pdesc, songsJson, now, now])
-    int nid = GDB.lastInsertRowid()
-    print("[share] uid=" + _str(uid) + " 分享歌单「" + pname + "」 " + _str(rows.len()) + " 首")
-    return http.json({ok: true, id: nid, updated: 0, count: rows.len()})
+    // 封面：跟着 id 落盘（文件名带 id ⇒ 换封面直接覆盖同一个文件 ✓）
+    string cvName = ""
+    if coverGiven {
+        cvName = save_pl_cover(oid, coverB64)
+        run("UPDATE shared_playlists SET cover = ? WHERE id = ?", [cvName, oid])
+    }
+    bool hasCv = false
+    if coverGiven {
+        hasCv = cvName != ""
+    } else {
+        var cr = first("SELECT cover FROM shared_playlists WHERE id = ?", [oid])
+        hasCv = _str(cr.get("cover", "")) != ""
+    }
+    return http.json({ok: true, id: oid, updated: (if isUpd then 1 else 0),
+                      count: rows.len(), has_cover: (if hasCv then 1 else 0)})
+}
+
+// 把客户端传来的 base64 封面写进 data/plcovers/；返回文件名（失败/空 ⇒ ""）
+func save_pl_cover(int lid, string b64): string {
+    if b64 == "" { return "" }
+    if b64.byte_len() > 600000 { print("[share] 封面太大（base64 > 600KB）⇒ 忽略"); return "" }
+    try {
+        string bytes = strings.from_base64(b64)
+        if bytes.byte_len() < 64 { return "" }
+        string dir = plcover_dir()
+        dirs.mkdir_p(dir)
+        string fn = "pl_" + _str(lid) + ".png"
+        files.write(dirs.join(dir, fn), bytes)
+        return fn
+    } catch e {
+        print("[share] 写歌单封面失败：" + _str(e))
+        return ""
+    }
 }
 
 // 一行的展示形态（列表 / 详情共用）：封面 sid 取第一首，避免传图 ✓
@@ -756,11 +842,14 @@ func shared_row(Dict r): Dict {
     }
     string nick = _str(r.get("nickname", ""))
     if nick == "" { nick = _str(r.get("username", "")) }
+    // has_cover：作者分享时带了自己的封面图（客户端优先用它，没有才按 cover_sid 取酷我封面 ✓）
+    bool hasCv = _str(r.get("cover", "")) != ""
     return {id: _int(_str(r.get("id", "0"))), name: _str(r.get("name", "")),
             desc: _str(r.get("desc", "")), uid: _int(_str(r.get("uid", "0"))),
             nickname: nick, aver: _int(_str(r.get("aver", "0"))),
             count: cnt, plays: _int(_str(r.get("plays", "0"))),
-            cover_sid: coverSid, created: _int(_str(r.get("created", "0"))),
+            cover_sid: coverSid, has_cover: (if hasCv then 1 else 0),
+            created: _int(_str(r.get("created", "0"))),
             updated: _int(_str(r.get("updated", "0")))}
 }
 
@@ -800,7 +889,8 @@ func api_playlist_info(Dict req): Dict {
                 var one = arr[i] as Array
                 if one == null or one.len() < 2 { continue }
                 rows.add([_str(one[0]), _str(one[1]),
-                          if one.len() > 2 then _str(one[2]) else ""])
+                          if one.len() > 2 then _str(one[2]) else "",
+                          if one.len() > 3 then _str(one[3]) else ""])
             }
         }
     } catch e {
@@ -822,6 +912,22 @@ func api_playlist_unshare(Dict req): Dict {
     int uid = _int(_str(u.get("id", "0")))
     run("DELETE FROM shared_playlists WHERE id = ? AND uid = ?", [pid, uid])
     return http.json({ok: true})
+}
+
+// GET /api/playlist/:id/cover → 直接回图片字节（与 /api/avatar/:uid 同一套 ✓）
+//   只有作者分享时带了自己的封面才有；没有就 404（客户端退回"按第一首歌取酷我封面"）
+func api_playlist_cover(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    int pid = _int(_str(pr.get("id", "0")))
+    if pid <= 0 { return http.status(404, "bad id") }
+    var r = first("SELECT cover FROM shared_playlists WHERE id = ?", [pid])
+    if r.len() == 0 { return http.status(404, "no such playlist") }
+    string fn = _str(r.get("cover", ""))
+    if fn == "" { return http.status(404, "no cover") }
+    string p = dirs.join(plcover_dir(), fn)
+    if not files.exists(p) { return http.status(404, "cover file missing") }
+    return {status: 200, body: files.read(p), contentType: "image/png",
+            headers: {"Cache-Control": "public, max-age=31536000"}}
 }
 
 // ==================== 建表 ====================
@@ -885,10 +991,13 @@ func init_schema() {
         + "pid TEXT NOT NULL,"
         + "name TEXT NOT NULL,"
         + "desc TEXT NOT NULL DEFAULT '',"
+        + "cover TEXT NOT NULL DEFAULT '',"
         + "songs TEXT NOT NULL DEFAULT '[]',"
         + "plays INTEGER NOT NULL DEFAULT 0,"
         + "created INTEGER NOT NULL,"
         + "updated INTEGER NOT NULL)")
+    // 老库补列（2026-11-04 加自选封面：客户端上传的图存在 data/plcovers/ 下 ✓）
+    ensure_col("ALTER TABLE shared_playlists ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
     GDB.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")
     GDB.exec("CREATE INDEX IF NOT EXISTS idx_spl_plays ON shared_playlists(plays)")
     // WAL：读写不互相阻塞（后面上报接口会频繁写，先开好）
@@ -912,6 +1021,7 @@ main() {
         return
     }
     GDB.busyTimeout(3000)
+    backup_db(dbPath)             // 每次启动先留一份（保留最近 10 份 ✓）
     init_schema()
 
     var app = http.newApp()
@@ -936,10 +1046,11 @@ main() {
         {method: "POST", path: "/api/playlist/share",   handler: api_playlist_share, auth: true},
         {method: "GET",  path: "/api/playlists",        handler: api_playlists, auth: true},
         {method: "GET",  path: "/api/playlist/:id",     handler: api_playlist_info, auth: true},
+        {method: "GET",  path: "/api/playlist/:id/cover", handler: api_playlist_cover},
         {method: "POST", path: "/api/playlist/unshare", handler: api_playlist_unshare, auth: true}
     ])
     print("路由注册：" + _str(n) + " 条")
-    if n != 18 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+    if n != 19 { print("路由注册异常：只成功 " + _str(n) + " 条") }
 
     print("Aria 服务端 v" + VERSION + "  库：" + dbPath)
     print("  监听 http://" + host + ":" + _str(port))

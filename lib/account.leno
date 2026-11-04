@@ -567,19 +567,42 @@ export func user_info(Account a, string uid): Dict {
 //   songs 传 [[sid, 歌名, 歌手], …] —— **sid 和歌名都要**：
 //     · 只有 sid ⇒ 别人界面上只能看到一串数字，酷我下架后连歌名都没了 ✗
 //     · 只有歌名 ⇒ 对方没法播放（客户端靠 sid 取直链 ✗）
+//   `coverB64` = 歌单自选封面（base64，可为空）。空 = 不传 ⇒ 服务端**保留**原封面；
+//   非空 = 覆盖。客户端拿不到对方的本地文件，所以封面必须跟着上传（否则对方只能看到默认音符 ✗）
 export func share_playlist(Account a, string pid, string name, string desc,
-                           Array[Array[string]] songs): Dict {
+                           Array[Array[string]] songs, string coverB64 = ""): Dict {
     if a.token == "" or pid == "" or name == "" { return null }
     Array rows = []
     for songs to s {
         if s.len() < 2 or s[0] == "" or s[1] == "" { continue }
-        rows.add([s[0], s[1], if s.len() > 2 then s[2] else ""])
+        rows.add([s[0], s[1], if s.len() > 2 then s[2] else "",
+                  if s.len() > 3 then s[3] else ""])
     }
     if rows.len() == 0 { return null }
-    Response r = do_post(a.base, "/api/playlist/share",
-                         jsons.encode({pid: pid, name: name, desc: desc, songs: rows}), a.token)
+    Dict body = {pid: pid, name: name, desc: desc, songs: rows}
+    if coverB64 != "" { body.set("cover", coverB64) }
+    Response r = do_post(a.base, "/api/playlist/share", jsons.encode(body), a.token)
     if not r.ok() { return null }
     try { return r.json() } catch e { return null }
+}
+
+// 分享歌单的封面本地路径（没有就现下）：GET /api/playlist/:id/cover
+//   没有上传过封面 ⇒ 服务端 404 ⇒ 返回 ""（调用方退回"按第一首歌取酷我封面"✓）
+export func playlist_cover_path(string base, string pid, string cacheDir): string {
+    if base == "" or pid == "" or cacheDir == "" { return "" }
+    string dir = dirs.join(cacheDir, "playlist_covers")
+    string f = dirs.join(dir, "shared_" + pid + ".png")
+    if files.exists(f) { return f }
+    Response r = do_get(base, "/api/playlist/" + pid + "/cover", "")
+    if not r.ok() { return "" }
+    try {
+        dirs.mkdir_p(dir)
+        files.write(f, r.body)
+        return f
+    } catch e {
+        print("[account] 下载歌单封面失败：" + _str(e))
+        return ""
+    }
 }
 
 // 全站分享的歌单：sort = "hot"（点开次数最多）/ "new"（最新分享）

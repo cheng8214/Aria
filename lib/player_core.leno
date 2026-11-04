@@ -363,6 +363,9 @@ extend pl.Player {
     func fill_side() {
         navBtns = []          // 重建时索引会重排 ⇒ 旧引用必须清掉（否则 set_nav 拿到的是已销毁控件 ✗）
         plBtns = []
+        // 可滚动的中间区（品牌行留在外面固定 ✓；滚动条占 6px ⇒ 内容宽 = SIDE_W - 24 - 8）
+        sideNav = SDL3.createVBox({x: 0, y: 0, w: pl.SIDE_W - 32, h: 40,
+                                   pad_x: 0, pad_y: 0, spacing: 2})
         // ---- 品牌行 = 账号入口（★ 2026-11-03 用户要求：这里要有头像，点了能登录）----
         //   位置本来就是"圆形头像位"，直接拿来当入口最自然：
         //     未登录 = 粉色圆（音符图标）+ "点击登录"
@@ -401,7 +404,7 @@ extend pl.Player {
         var mains = data.navMain()
         for 0 : 3 to i {
             if mains[i].group != "" {
-                side.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
+                sideNav.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
             }
             new_nav(mains[i], i)
         }
@@ -416,7 +419,7 @@ extend pl.Player {
         dlBtn.set_hover_color(#FFFFFFC8)
         dlBtn.set_text_color(pl.C_TXT_DIM)
         dlBtn.on_click(func() { open_downloads() })
-        side.add(dlBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
+        sideNav.add(dlBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
 
         // ---- 「搜索结果」：回到上次搜索的那张表（没搜过时是灰的 ✓）----
         searchBtn = SDL3.createButton({text: "搜索结果", font_size: 14,
@@ -429,27 +432,40 @@ extend pl.Player {
         searchBtn.set_hover_color(#FFFFFFC8)
         searchBtn.set_text_color(pl.C_TXT_DIM)
         searchBtn.on_click(func() { open_last_search() })
-        side.add(searchBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
+        sideNav.add(searchBtn, {grow: 0, shrink: 0, basis: 40, align: 3})
 
         // 第二段：排行榜 / 发现
         for 4 : mains.len() - 1 to i {
             if mains[i].group != "" {
-                side.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
+                sideNav.add(group_head(mains[i].group), {grow: 0, shrink: 0, basis: 30, align: 3})
             }
             new_nav(mains[i], i)
         }
 
         // ---- 歌单分组头「创建的歌单 +」----
-        HBox plHead = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 28,
+        HBox plHead = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 32, h: 28,
                                        pad_x: 0, pad_y: 0, spacing: 4})
         plHead.add(ui.lbl("创建的歌单", 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        // ★ 2026-11-04 修（用户截图：窗口缩小后「更多歌单（5）」被压在播放条底下 ✗）：
+        //   原来它是**列表末尾的一整行** —— 侧栏越矮越往下沉，最后被裁掉。
+        //   挪到标题行右侧（常驻位置）⇒ 无论窗口多矮都点得到 ✓
+        if myLists.len() > 4 {
+            Button moreTop = SDL3.createButton({text: "更多(" + _str(myLists.len()) + ")",
+                                                font_size: 10.5, w: 54, h: 20, radius: 10,
+                                                bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
+                                                text_color: pl.C_TXT_DIM, padding: 4.0,
+                                                border: false, shadow: false,
+                                                tip: "查看全部 " + _str(myLists.len()) + " 张歌单"})
+            moreTop.on_click(func() { set_nav(-10) })
+            plHead.add(moreTop, {grow: 0, shrink: 0, basis: 54, align: 1})
+        }
         Button addBtn = SDL3.createButton({text: "+", font_size: 15.0, w: 22, h: 22, radius: 11,
                                            bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
                                            text_color: pl.C_TXT_DIM, padding: 0.0,
                                            border: false, shadow: false, tip: "新建歌单"})
         addBtn.on_click(func() { new_playlist() })
         plHead.add(addBtn, {grow: 0, shrink: 0, basis: 22, align: 1})
-        side.add(plHead, {grow: 0, shrink: 0, basis: 34, align: 3})
+        sideNav.add(plHead, {grow: 0, shrink: 0, basis: 34, align: 3})
 
         // ---- 歌单列表：来自**本地** playlists.json；侧栏**只显示前 4 个** ----
         //   ★ 2026-11-04 用户要求：侧栏不要被歌单撑满，多了放「更多」里
@@ -458,8 +474,8 @@ extend pl.Player {
         int plN = if myLists.len() < plMax then myLists.len() else plMax
         for 0 : plN - 1 to i { new_pl(myLists[i], i + navBtns.len()) }
         if myLists.len() == 0 {
-            side.add(ui.lbl("还没有歌单，点上面的 + 新建", 11, pl.C_TXT_DIM, false),
-                     {grow: 0, shrink: 0, basis: 26, align: 3})
+            sideNav.add(ui.lbl("还没有歌单，点上面的 + 新建", 11, pl.C_TXT_DIM, false),
+                        {grow: 0, shrink: 0, basis: 26, align: 3})
         } else if myLists.len() > plMax {
             Button morePl = SDL3.createButton({text: "更多歌单（" + _str(myLists.len()) + "）", font_size: 12,
                                                align: "left", padding: 14.0, radius: 9, h: 32,
@@ -468,11 +484,21 @@ extend pl.Player {
             morePl.set_hover_color(#FFFFFFC8)
             morePl.set_text_color(pl.C_TXT_DIM)
             morePl.on_click(func() { set_nav(-10) })
-            side.add(morePl, {grow: 0, shrink: 0, basis: 32, align: 3})
+            sideNav.add(morePl, {grow: 0, shrink: 0, basis: 32, align: 3})
         }
 
-        // ---- 底部：弹性空隙（「更多」按钮已去掉，没接任何功能 ✓ 2026-10-26）----
-        side.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        // 中间区（导航 + 歌单）套 ScrollView 撑满剩余高度
+        //   ★ 2026-11-04：窗口变矮时侧栏内容会超出可用高度（用户截图：「更多歌单」被压在
+        //     播放条底下 ✗）⇒ 中间区可滚，滚到底就能看见全部歌单 ✓
+        //   ⚠ 直接 `side.add(sideNav, {basis: 40})` 是错的：VBox 会按 40 高裁内容 ⇒ 全没了
+        //   ⚠ 必须 `grow: 1` 撑满（ScrollView 自己算内容高、自己滚 ✓）
+        ScrollView svSide = SDL3.createScrollView({x: 0, y: 0, w: pl.SIDE_W - 24, h: 200,
+                                                   smooth: true, bg_color: pl.C_TRANS,
+                                                   border: false, bar_w: 6.0,
+                                                   bar_color: #C9A9B880, bar_hover_color: #B98FA0B0})
+        svSide.set_content(sideNav)
+        svSide.set_scroll(0.0, 0.0)        // 每次重建都回到顶部（否则会停在上次滚到的位置 ✓）
+        side.add(svSide, {grow: 1, shrink: 1, align: 3})
     }
 
     // 打开登录 / 账号窗口（侧栏头像的入口）
@@ -589,11 +615,9 @@ extend pl.Player {
             if idx < 0 or idx >= myLists.len() { return }
             // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
             plist.Playlist p = myLists[idx]
-            for 0 : p.songs.len() - 1 to k {
-                if sg.sid != "" and p.songs[k].sid == sg.sid {
-                    toast("「" + p.name + "」里已经有这首歌了")
-                    return
-                }
+            if is_in_playlist(p, sg) {
+                toast("「" + p.name + "」里已经有这首歌了")
+                return
             }
             p.songs.add(sg)
             p.updated = _int(times.now())
@@ -602,6 +626,23 @@ extend pl.Player {
             toast("已添加到「" + p.name + "」")
             if curNav >= navBtns.len() { rebuild_content() }    // 正停在这个歌单页 ⇒ 立刻看到 ✓
         })
+    }
+
+    // 判重：**sid（或本地路径）相同 且 歌名、歌手都一致**才算"歌单里已有"
+    //   ★ 2026-11-04 修（用户实测：加第一首就报"已经有这首歌"✗）：
+    //     原来只比 `sid` —— 一旦两首**同名不同版本**的歌拿到同一个 id（不同源搜索、
+    //     或服务端分享回来的歌只带 sid+歌名+歌手），第二首就会被当成"已有"挡掉 ✗
+    //     用户视角：封面、歌手都不同 = 两首歌 ⇒ 再要求歌名+歌手也一致 ✓
+    //   本地文件没有 sid ⇒ 退化成比 path（同一个文件才算重复 ✓）
+    func is_in_playlist(plist.Playlist p, data.Song sg): bool {
+        for 0 : p.songs.len() - 1 to k {
+            Song old = p.songs[k]
+            bool sameId = false
+            if sg.sid != "" and old.sid == sg.sid { sameId = true }
+            if sg.sid == "" and old.sid == "" and sg.path != "" and old.path == sg.path { sameId = true }
+            if sameId and old.title == sg.title and old.artist == sg.artist { return true }
+        }
+        return false
     }
 
     // 编辑歌单（★ 2026-11-04 用户要求：一个入口改全 —— 名字 / 封面 / 介绍）
@@ -640,10 +681,37 @@ extend pl.Player {
         plist.Playlist p = myLists[pi]
         Array[Array[string]] rows = []
         for p.songs to sg {
-            if sg.sid != "" and sg.title != "" { rows.add([sg.sid, sg.title, sg.artist]) }
+            // ★ 2026-11-04：**必须带上 `src`** —— 小易（网易云）的歌用酷我 id 去请求会拿到
+            //   "该资源无法播放"（两张源的 id 是两套编号 ✗）。只存 sid 时对方只能按酷我播 ⇒ 必错
+            if sg.sid != "" and sg.title != "" {
+                rows.add([sg.sid, sg.title, sg.artist, (if sg.src == "ff" then "ff" else "")])
+            }
         }
         if rows.len() == 0 { toast("这张歌单里没有可分享的在线歌曲"); return }
-        var d = acc.share_playlist(a, p.id, p.name, p.desc, rows)
+        // 封面：对方机器上没有你的本地文件 ⇒ 必须一起上传（base64，限 450KB，与头像同档）
+        //   ① 有自选封面 → 用它
+        //   ② 没有 → 用**第一首歌的封面**（`Song.cover` 是已下载好的本地缓存路径；
+        //      小易的歌**没有酷我封面**，靠 sid 取永远是占位 ⇒ 只能这样带过去 ✓）
+        //   ③ 都没有 → 不传（服务端保留原封面；显示时按 sid 取酷我封面）
+        string cvSrc = p.cover
+        if cvSrc == "" and p.songs.len() > 0 {
+            Song sg0 = p.songs[0]
+            if sg0.cover != "" and files.exists(sg0.cover) { cvSrc = sg0.cover }
+        }
+        string coverB64 = ""
+        if cvSrc != "" and files.exists(cvSrc) {
+            try {
+                string cbytes = files.read(cvSrc)
+                if cbytes.byte_len() >= 64 and cbytes.byte_len() <= 450000 {
+                    coverB64 = strings.to_base64(cbytes)
+                }
+            } catch e2 {
+                print("[share] 读封面失败：" + _str(e2))
+            }
+        }
+        print("[share] cvSrc=[" + cvSrc + "] b64len=" + _str(coverB64.byte_len()) +
+              " songs=" + _str(rows.len()))
+        var d = acc.share_playlist(a, p.id, p.name, p.desc, rows, coverB64)
         if d == null {
             toast("分享失败：检查服务端 / 网络")
             return
@@ -657,11 +725,13 @@ extend pl.Player {
     func delete_playlist(int pi) {
         if pi < 0 or pi >= myLists.len() { return }
         string nm = myLists[pi].name
-        pickwin.pick_list("删除歌单「" + nm + "」？",
-                          [["确认删除", "这张歌单的曲目记录会被清掉，不能撤销", ""],
-                           ["取消", "什么都不做", ""]],
-                          func(int idx) {
-            if idx != 0 { return }
+        // 用框架的「确认框」（msgBox）而不是 pick_list：
+        //   pick_list 是**选择列表**（多行、带序号/副标题、用于"添加到歌单"那种场景），
+        //   拿它做"删不删"的确认，弹出来像一张可选清单、还多一行"什么都不做"，
+        //   跟用户预期的"确认/取消"完全不是一回事（实测观感很怪 ✗）
+        //   msgBox = 结论行 + 说明 + 主/次按钮，danger 配色（不可撤销操作 ✓）
+        SDL3.msgBox("删除歌单", ["确定删除「" + nm + "」？", "这张歌单的曲目记录会被清掉，不能撤销"],
+                    "确认删除", "取消", true, func() {
             Array[plist.Playlist] keep = []
             for 0 : myLists.len() - 1 to i {
                 if i == pi { continue }
@@ -853,6 +923,19 @@ extend pl.Player {
                     sq.shpNick = _str(meta.get("nickname", ""))
                 }
                 sq.shpSongs = parse_shared_songs(d.get("songs"))
+                // 封面：详情页拿**第一首**的图（服务端不存图片）。缓存里没有就丢给工作线程拉，
+                //   回信会走 on_tick 的封面分支 ⇒ sync_square_covers ⇒ 就地贴图 ✓
+                //   （以前没人拉 ⇒ 详情页/广场卡一直是默认音符，用户实测"封面没有"✗）
+                if sq.shpSongs.len() > 0 and coverCh != null {
+                    Array[string] first = sq.shpSongs[0]
+                    if first.len() > 0 and first[0] != "" {
+                        string p1 = dirs.join(ui.coverCacheDir(), cover.cache_name(first[0], "120"))
+                        if not files.exists(p1) {
+                            Array[string] one = [first[0]]
+                            threads.start(workers.cover_shard, one, ui.coverCacheDir(), coverCh)
+                        }
+                    }
+                }
                 if curNav == -12 { rebuild_content() }
             }
         }
@@ -867,7 +950,7 @@ extend pl.Player {
 
     // 侧栏分组小标题（灰色小字 + 左边距，与参考图一致 ✓）
     func group_head(string t): HBox {
-        HBox h = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 24, h: 30,
+        HBox h = SDL3.createHBox({x: 0, y: 0, w: pl.SIDE_W - 32, h: 30,
                                   pad_x: 14, pad_y: 0, spacing: 0})
         h.add(ui.lbl(t, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, align: 1})
         return h
@@ -887,7 +970,7 @@ extend pl.Player {
         style_nav(b, idx == curNav)
         b.on_click(func() { set_nav(idx) })
         navBtns.add(b)
-        side.add(b, {grow: 0, shrink: 0, basis: 40, align: 3})
+        sideNav.add(b, {grow: 0, shrink: 0, basis: 40, align: 3})
     }
 
     // 建一个歌单项：**名字前带封面缩略图**（用户要求：跟其他导航项一样有图）
@@ -907,7 +990,7 @@ extend pl.Player {
         b.set_text_color(pl.C_TXT_MID)
         b.on_click(func() { set_nav(idx) })
         plBtns.add(b)
-        side.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
+        sideNav.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
     }
 
     // 导航项样式：选中 = 浅粉底 + 主色字/图标；未选中 = 透明 + 暖灰（悬停有底 ✓）

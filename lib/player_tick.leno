@@ -753,19 +753,36 @@ extend pl.Player {
         Array[Song] songs = shared_song_list()
         VBox box = SDL3.createVBox({x: 0, y: 0, w: fw, h: 300, pad_x: 0, pad_y: 6, spacing: 8})
 
-        HBox hero = SDL3.createHBox({x: 0, y: 0, w: fw - 24.0, h: 120, pad_x: 0, pad_y: 0, spacing: 16})
+        HBox hero = SDL3.createHBox({x: 0, y: 0, w: fw - 24.0, h: 132, pad_x: 0, pad_y: 0, spacing: 16})
         string coverSid = ""
         if sq.shpSongs.len() > 0 {
             Array[string] first = sq.shpSongs[0]
             if first.len() > 0 { coverSid = first[0] }
         }
-        Button cov = SDL3.createButton({image_path: sq_cover_of(coverSid), image_size: 120.0,
-                                        w: 120, h: 120, radius: 14,
-                                        bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
-                                        padding: 0.0, border: false, shadow: false, tip: sq.shpName})
-        hero.add(cov, {grow: 0, shrink: 0, basis: 120, align: 1})
+        // 封面：ImageView（**能异步换图**）+ 透明 Button（点击播放全部）
+        //   ⚠ 别用 Button 的 image_path：封面是打开详情后才从网络拉的，Button 换图只能整页重建 ✗
+        // 封面优先用作者上传的那张（服务端 /api/playlist/:id/cover），没上传才按首曲 sid 取 ✓
+        string covImg = ""
+        if sq.shpId != "" { covImg = acc.playlist_cover_path(acc.current().base, sq.shpId, ui.cacheRoot()) }
+        if covImg == "" { covImg = sq_cover_of(coverSid) }
+        AnchorBox covWrap = SDL3.createAnchorBox({x: 0, y: 0, w: 120, h: 120})
+        ImageView covIv = SDL3.createImageView({w: 120, h: 120, radius: 14, bg_color: #EFE3EDFF,
+                                                image_path: covImg, tip: sq.shpName})
+        covWrap.add(covIv, {left: 0, top: 0, w: 120, h: 120})
+        Button covHit = SDL3.createButton({w: 120, h: 120, radius: 14, padding: 0.0,
+                                           bg_color: pl.C_TRANS, hover_color: #FFFFFF33,
+                                           border: false, shadow: false, tip: "播放这张歌单"})
+        covHit.on_click(func() {
+            Array[Song] all = shared_song_list()
+            if all.len() > 0 { play_from(all, 0) }
+        })
+        covWrap.add(covHit, {left: 0, top: 0, w: 120, h: 120})
+        if coverSid != "" { sq.covViews.add(covIv); sq.covSids.add(coverSid) }
+        hero.add(covWrap, {grow: 0, shrink: 0, basis: 120, align: 1})
 
-        VBox meta = SDL3.createVBox({x: 0, y: 0, w: 420, h: 120, pad_x: 0, pad_y: 6, spacing: 6})
+        // meta 高度给足 132：名称(30) + 分享者(20) + 描述(20) + 按钮行(28) + 间距(18) = 116，
+        //   原来按 120 卡 ⇒ 描述那行被挤没了（用户实测"介绍也没有"✗）
+        VBox meta = SDL3.createVBox({x: 0, y: 0, w: 420, h: 132, pad_x: 0, pad_y: 4, spacing: 5})
         meta.add(ui.lblFit(sq.shpName, 21, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
         string who = if sq.shpNick != "" then sq.shpNick else "某人"
         meta.add(ui.lbl("分享者：" + who + " · " + _str(sq.shpSongs.len()) + " 首", 11, pl.C_TXT_MID, false),
@@ -784,7 +801,7 @@ extend pl.Player {
         acts.add(ui.lbl("点一行就播（整张会进播放列表）", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
         meta.add(acts, {grow: 0, shrink: 0, basis: 28, align: 0})
         hero.add(meta, {grow: 1, shrink: 1, align: 1})
-        box.add(hero, {grow: 0, shrink: 0, basis: 120, align: 3})
+        box.add(hero, {grow: 0, shrink: 0, basis: 132, align: 3})
 
         if sq.shpLoading and songs.len() == 0 {
             box.add(ui.lbl("正在加载歌单…", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 0})
@@ -799,7 +816,7 @@ extend pl.Player {
         for 0 : songs.len() - 1 to i {
             box.add(shared_song_row(songs, i, fw - 24.0), {grow: 0, shrink: 0, basis: 46, align: 3})
         }
-        content.add(box, {grow: 0, shrink: 0, basis: _float(120 + 8 + songs.len() * 46 + 30), align: 3})
+        content.add(box, {grow: 0, shrink: 0, basis: _float(132 + 8 + songs.len() * 46 + 30), align: 3})
     }
 
     // 分享歌单详情里的一行（Card：hover + 整行点击，与广场其它行同一套 ✓）
@@ -815,6 +832,9 @@ extend pl.Player {
         txt.add(ui.lblFit(sg.title, 12.5, pl.C_TXT, false), {grow: 0, shrink: 0, basis: 17, align: 0})
         txt.add(ui.lblFit(sg.artist, 10, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 13, align: 0})
         r.add(txt, {grow: 1, shrink: 1, align: 1})
+        // 音源小标：小易的歌走的是另一套 id，标出来一眼就知道（也方便判断"播不了"是谁的问题 ✓）
+        r.add(ui.lbl(ui.source_label(if sg.src == "ff" then "ff" else "kuwo"), 9.5, pl.C_TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 34, align: 1})
         r.add(SDL3.createImageView({w: 16, h: 16, image_path: ui.ico("play2.png"), bg_color: 0,
                                     tip: "播放这首"}),
               {grow: 0, shrink: 0, basis: 16, align: 1})
@@ -824,7 +844,8 @@ extend pl.Player {
         return card
     }
 
-    // 分享歌单里的歌 → Array[Song]（播放链靠 sid ⇒ 现场拼一份即可 ✓）
+    // 分享歌单里的歌 → Array[Song]
+    //   ★ 必须还原 `src`：小易的歌拿酷我 id 去请求会被回"该资源无法播放"（实测 ✗）
     func shared_song_list(): Array[Song] {
         Array[Song] out = []
         for 0 : sq.shpSongs.len() - 1 to i {
@@ -834,6 +855,7 @@ extend pl.Player {
             sg.sid = one[0]
             sg.title = one[1]
             if one.len() > 2 { sg.artist = one[2] }
+            if one.len() > 3 and one[3] == "ff" { sg.src = "ff" }
             out.add(sg)
         }
         return out
@@ -855,7 +877,11 @@ extend pl.Player {
         sg.sid = row[0]
         sg.title = row[1]
         if row.len() > 2 { sg.artist = row[2] }
-        if row.len() > 3 { sg.tag = row[3] }
+        if row.len() > 3 {
+            sg.tag = row[3]
+            // ★ 同行内的 `src` 也要还原：小易的歌拿酷我 id 播会回"该资源无法播放"（实测 ✗）
+            if row[3] == "ff" { sg.src = "ff" }
+        }
         play_song(sg)
     }
 
@@ -1051,20 +1077,23 @@ extend pl.Player {
         return out
     }
 
-    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid]
-    //   封面用**第一首歌的 sid**（服务端不存图片，客户端按 sid 取酷我缓存 ✓）
+    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid, has_cover]
+    //   封面两种来源：① 作者分享时上传的自选封面（has_cover=1，走 /api/playlist/:id/cover）
+    //                ② 没传过 ⇒ 用**第一首歌的 sid** 取酷我缓存 ✓
     func parse_shared(Array[Dict] arr): Array[Array[string]] {
         Array[Array[string]] out = []
         for arr to one {
             out.add([_str(one.get("id", "0")), _str(one.get("name", "")), _str(one.get("desc", "")),
                      _str(one.get("uid", "0")), _str(one.get("nickname", "")),
                      _str(one.get("aver", "0")), _str(one.get("count", "0")),
-                     _str(one.get("plays", "0")), _str(one.get("cover_sid", ""))])
+                     _str(one.get("plays", "0")), _str(one.get("cover_sid", "")),
+                     _str(one.get("has_cover", "0"))])
         }
         return out
     }
 
-    // 分享歌单详情里的歌曲：[[sid, 歌名, 歌手], …] → 同格式（空行跳过 ✓）
+    // 分享歌单详情里的歌曲：[[sid, 歌名, 歌手, src], …] → 同格式（空行跳过 ✓）
+    //   `src` 是"ff = 小易 / 空 = 小酷"，老数据没有第 4 项 ⇒ 当小酷 ✓
     func parse_shared_songs(any raw): Array[Array[string]] {
         Array[Array[string]] out = []
         var arr = raw as Array
@@ -1072,7 +1101,9 @@ extend pl.Player {
         for 0 : arr.len() - 1 to i {
             var one = arr[i] as Array
             if one == null or one.len() < 2 { continue }
-            out.add([_str(one[0]), _str(one[1]), if one.len() > 2 then _str(one[2]) else ""])
+            out.add([_str(one[0]), _str(one[1]),
+                     if one.len() > 2 then _str(one[2]) else "",
+                     if one.len() > 3 then _str(one[3]) else ""])
         }
         return out
     }
@@ -2045,6 +2076,21 @@ extend pl.Player {
             rebuild_content()
             print("[probe] 缓存根已切到 " + _str(crEnv) + "（收藏 " + _str(likedList.len()) +
                   " 首 / 歌单 " + _str(myLists.len()) + " 个）")
+        }
+
+        // [自测] ARIA_DUP_TEST=1：验证"同名不同版本"不会被误判成"歌单里已有"
+        //   不点 UI、不碰鼠标 —— 直接调判重函数，跑一遍就知道规则对不对 ✓
+        if _env("ARIA_DUP_TEST") == "1" and myLists.len() > 0 {
+            plist.Playlist p0 = myLists[0]
+            print("[dup] 歌单「" + p0.name + "」现有 " + _str(p0.songs.len()) + " 首：")
+            for p0.songs to s0 { print("   - sid=" + s0.sid + "  " + s0.title + " / " + s0.artist) }
+            int lim = if recentSongs.len() < 4 then recentSongs.len() else 4
+            for 0 : lim - 1 to i {
+                Song t = recentSongs[i]
+                bool dup = is_in_playlist(p0, t)
+                print("[dup] 试加「" + t.title + " / " + t.artist + "」(sid=" + t.sid + ") ⇒ " +
+                      (if dup then "判为重复（不加）" else "可加 ✓"))
+            }
         }
         // 启动就切到某个导航页（下标：0 首页 / 1 我喜欢 / 2 最近播放 / 3 本地音乐 / 4+ 歌单）
         var nv = _env("ARIA_NAV")

@@ -230,6 +230,10 @@ export struct Player {
     VBox root
     HBox body
     VBox side
+    // 侧栏的**可滚动区**（导航 + 歌单 + 「更多歌单」都放这里；品牌行固定在上面）
+    //   为什么要有它：窗口一矮，侧栏内容总高超过可用高度 ⇒ 底部的「更多歌单（N）」
+    //   被裁掉/压在播放条底下（用户实测截图 ✗）⇒ 中间区可滚，任何时候都够得着 ✓
+    VBox sideNav
     VBox mainCol
     // 上一页的页面容器（只有表格页建 VBox）——换页要 dispose 它，见 drop_last_page()
     VBox lastPage
