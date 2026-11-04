@@ -16,6 +16,7 @@
 
 import "./player.leno" as pl
 use pl.Player
+use pl.SquareState
 import "./page_lyric.leno" as plyr
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
@@ -42,7 +43,7 @@ use session.PlaySession
 import "./settings_win.leno" as cfgwin
 import "./account.leno" as acc
 import "./playlists.leno" as plist
-import "./prompt_win.leno" as prowin
+// prompt_win（单行输入框）已不再用于歌单：新建/编辑都走 playlist_new_win 的全信息对话框 ✓
 import "./pick_win.leno" as pickwin
 import "./playlist_new_win.leno" as plnew
 import "./login_win.leno" as loginwin
@@ -61,6 +62,8 @@ use page_disc.(DiscoverCtx, PlaylistCtx)
 import "./pages/rank.leno" as page_rank
 use page_rank.RankCtx
 import "./pages/overlays.leno" as page_ov
+import "./pages/square.leno" as page_square
+use page_square.SquareCtx
 import "./lyric_view.leno" as lv
 use lv.LyricView
 import "./ui_kit.leno" as ui
@@ -78,6 +81,7 @@ import "./ffapi_core.leno" as ffpg
 extend pl.Player {
     func run() {
         SDL3.ttfInit()
+        sq = new SquareState()                // 广场状态（子 struct，见 player.leno 的说明 ✓）
         searchCh = threads.channel(4)         // 搜索回信通道（一次一条 ✓）
         ffCh = threads.channel(4)             // ffapi 兜底搜索回信 ✓
         // ⚠ 容量必须够大：分片下载每 1MB 发一条进度，容量 4 会**发一条堵一条** ✗
@@ -95,7 +99,9 @@ extend pl.Player {
         idInfoCh = threads.channel(4)         // 老收藏按 id 反查歌名（一次一条 ✓）
         dlCtl = threads.channel(4)            // 下载控制（给 worker 发"暂停"）✓
         reportCh = threads.channel(4)         // 账号上报回信（一条一条发 ✓）
-        sqCh = threads.channel(2)             // 广场数据回信（一次一份 ✓）
+        sq.dataCh = threads.channel(2)        // 广场数据回信（一次一份 ✓）
+        // 广场头像回信：最多 6 个听众 + 8 条动态 ⇒ 容量给 16，免得线程发一条堵一条 ✗
+        sq.avaCh = threads.channel(16)
         ffPlayCtl = threads.channel(1)        // 试听下载的空控制通道（永不发消息，见字段注释 ✓）
         // 下载队列**落盘历史**：重启后原样恢复（"下载中"已在 load_jobs 里降级成"已暂停"✓）
         dlJobs = dl.load_jobs(ui.cacheRoot())
@@ -512,7 +518,37 @@ extend pl.Player {
     }
 
     // ==================== 本地歌单（★ P0）====================
-    // 新建：弹一行输入 → 落盘 → 重建侧栏（新歌单立刻出现在「创建的歌单」下 ✓）
+    // 歌单封面落盘：把用户选的图**复制进缓存**（用户之后删掉原图也不影响歌单 ✓）
+    //   返回值三种情况：
+    //     · coverSrc == oldCover ⇒ **没换图**，原样返回（编辑时"别动这一项"就靠它 ✓）
+    //     · coverSrc == ""      ⇒ **清除了自选封面**，返回 ""（界面退回首曲封面 / 默认音符）
+    //     · 其余                ⇒ 复制进缓存，返回新路径
+    //   ★ 文件名带毫秒戳（2026-11-04 修）：纹理缓存按**路径**认图（框架 sdl_texcache），
+    //     沿用老文件名覆盖写 ⇒ 界面一直显示缓存里的旧图（换了图看着没变 ✗）⇒ 每次换新名 ✓
+    //   旧封面只删我们自己 cache/playlist_covers 里的副本，**用户的原图绝不动** ✓
+    func copy_pl_cover(string pid, string oldCover, string coverSrc): string {
+        if coverSrc == oldCover { return oldCover }
+        string dir = dirs.join(ui.cacheRoot(), "playlist_covers")
+        try {
+            // 先把老副本清掉（换图 = 旧文件没用了；清除 = 退回首曲封面）✓
+            if oldCover != "" and oldCover.has(dir) {
+                try { files.delete(oldCover) }
+                catch e0 { print("[playlist] 删旧封面失败：" + _str(e0)) }
+            }
+            if coverSrc == "" { return "" }
+            dirs.mkdir_p(dir)
+            string fn = "pl_" + pid + "_" + _str(_int(times.ms())) +
+                        (if coverSrc.to_lower().has(".png") then ".png" else ".jpg")
+            string dst = dirs.join(dir, fn)
+            files.write(dst, files.read(coverSrc))
+            return dst
+        } catch e {
+            print("[playlist] 复制封面失败：" + _str(e))
+            return oldCover
+        }
+    }
+
+    // 新建：全信息对话框（名字 / 封面 / 描述）→ 落盘 → 重建侧栏（新歌单立刻出现 ✓）
     func new_playlist() {
         plnew.create("新建歌单", "", "", "", func(string nm, string ds, string coverSrc) {
             plist.Playlist p = new plist.Playlist()
@@ -520,19 +556,7 @@ extend pl.Player {
             p.name = nm
             p.desc = ds
             p.updated = _int(times.now())
-            // 封面**复制进缓存**：用户之后删掉原图也不影响歌单（只存源路径会失效 ✗）
-            if coverSrc != "" {
-                try {
-                    string dir = dirs.join(ui.cacheRoot(), "playlist_covers")
-                    dirs.mkdir_p(dir)
-                    string fn = "pl_" + p.id + (if coverSrc.to_lower().has(".png") then ".png" else ".jpg")
-                    string dst = dirs.join(dir, fn)
-                    files.write(dst, files.read(coverSrc))
-                    p.cover = dst
-                } catch e {
-                    print("[playlist] 复制封面失败：" + _str(e))
-                }
-            }
+            p.cover = copy_pl_cover(p.id, "", coverSrc)
             myLists.add(p)
             plist.save(ui.cacheRoot(), myLists)
             rebuild_side()
@@ -578,19 +602,28 @@ extend pl.Player {
         })
     }
 
-    // 重命名歌单（弹输入框，默认填当前名字 ✓）
-    func rename_playlist(int pi) {
+    // 编辑歌单（★ 2026-11-04 用户要求：一个入口改全 —— 名字 / 封面 / 介绍）
+    //   之前这里弹的是 prompt_win 的单行输入框 ⇒ 只能改名字，封面和描述改不了（用户截图指出 ✗）
+    //   现在复用新建歌单那套对话框（plnew.create），把**当前值**当默认值传进去，
+    //   点确定后一次性写回三项；用户没碰的那几项原样保留（名字/描述内容相同、封面路径相同 ⇒ 不重写）✓
+    func edit_playlist(int pi) {
         if pi < 0 or pi >= myLists.len() { return }
-        prowin.ask("重命名歌单", myLists[pi].name, func(string nm) {
+        plist.Playlist cur = myLists[pi]
+        plnew.create("编辑歌单", cur.name, cur.desc, cur.cover,
+                     func(string nm, string ds, string coverSrc) {
             if nm == "" { return }
             plist.Playlist p = myLists[pi]
             p.name = nm
+            p.desc = ds
+            p.cover = copy_pl_cover(p.id, p.cover, coverSrc)
             p.updated = _int(times.now())
             myLists[pi] = p
             plist.save(ui.cacheRoot(), myLists)
             rebuild_side()
-            rebuild_content()
-            toast("已重命名为「" + nm + "」")
+            // 正停在这张歌单页 ⇒ 立刻看到新名字 / 新描述 / 新封面
+            //   歌单页索引 = navBtns.len() + pi（见 player_tick.build_content 同名注释 ✓）
+            if curNav == navBtns.len() + pi { rebuild_content() }
+            toast("已保存歌单「" + nm + "」")
         })
     }
 
@@ -647,19 +680,89 @@ extend pl.Player {
     //   未登录 ⇒ 直接清空 + 页面显示"登录后可看"（不偷偷发请求 ✓）
     func enter_square() {
         if not acc.is_logged_in(acc.current()) {
-            sqPlay = []
-            sqDown = []
-            sqUsers = []
-            sqAsked = false
-            sqLoading = false
-            sqFailed = false
+            sq.play = []
+            sq.down = []
+            sq.downToday = []
+            sq.downWeek = []
+            sq.users = []
+            sq.feed = []
+            sq.asked = false
+            sq.loading = false
+            sq.failed = false
             return
         }
-        if sqAsked { return }          // 本次进入已经请求过，别每拍重拉
-        sqAsked = true
-        sqLoading = true
-        sqFailed = false
-        threads.start(workers.square_fetch, acc.current(), sqCh)
+        if sq.asked { return }          // 本次进入已经请求过，别每拍重拉
+        sq.asked = true
+        sq.loading = true
+        sq.failed = false
+        threads.start(workers.square_fetch, acc.current(), sq.dataCh)
+    }
+
+    // 「实时更新」按钮 / 失败重试：无视 asked 强制再拉一次
+    //   旧数据先留着（重建后立刻有东西看），只在拉到新数据时整体替换 ✓
+    func refresh_square() {
+        if not acc.is_logged_in(acc.current()) {
+            toast("先登录才能看广场")
+            return
+        }
+        sq.asked = true
+        sq.loading = true
+        sq.failed = false
+        threads.start(workers.square_fetch, acc.current(), sq.dataCh)
+        if curNav == 6 { rebuild_content() }
+        SDL3.markFrameRedraw()
+        toast("正在刷新广场…")
+    }
+
+    // 广场数据到手后：把封面 / 头像的下载丢给工作线程（UI 线程绝不能同步下 ✗）
+    //   封面：热播前 10 + 下载前 10（同一首只取一次）
+    //   头像：在线听众 + 动态流里出现过的用户（同一 uid 只取一次）
+    func square_prefetch() {
+        Array[string] ids = []
+        for 0 : sq.play.len() - 1 to i {
+            string sid = sq.play[i][0]
+            if sid != "" and not strings.has(join_ids(ids), "\u001F" + sid + "\u001F") { ids.add(sid) }
+        }
+        for 0 : sq.down.len() - 1 to i {
+            string sid = sq.down[i][0]
+            if sid != "" and not strings.has(join_ids(ids), "\u001F" + sid + "\u001F") { ids.add(sid) }
+        }
+        if ids.len() > 0 {
+            threads.start(workers.cover_shard, ids, ui.coverCacheDir(), coverCh)
+        }
+        // 头像：最多 14 个（6 个听众 + 8 条动态），同一个 uid 只请求一次
+        var a = acc.current()
+        string seen = "\u001F"
+        int asked = 0
+        for 0 : sq.users.len() - 1 to i {
+            if asked >= 14 { break }
+            string uid = sq.users[i][0]
+            string aver = sq.users[i][2]
+            if uid == "" or aver == "" or aver == "0" { continue }
+            string key = uid + "_" + aver
+            if strings.has(seen, "\u001F" + key + "\u001F") { continue }
+            seen = seen + key + "\u001F"
+            asked = asked + 1
+            threads.start(workers.square_avatar, a, uid, aver, ui.cacheRoot(), sq.avaCh)
+        }
+        for 0 : sq.feed.len() - 1 to i {
+            if asked >= 14 { break }
+            string uid = sq.feed[i][0]
+            string aver = sq.feed[i][2]
+            if uid == "" or aver == "" or aver == "0" { continue }
+            string key = uid + "_" + aver
+            if strings.has(seen, "\u001F" + key + "\u001F") { continue }
+            seen = seen + key + "\u001F"
+            asked = asked + 1
+            threads.start(workers.square_avatar, a, uid, aver, ui.cacheRoot(), sq.avaCh)
+        }
+    }
+
+    // 把 sid 数组拼成 "␟a␟b␟" 便于 contains 查重（Leno 没有 Set，这点数据量够用 ✓）
+    func join_ids(Array[string] ids): string {
+        string s = "\u001F"
+        for 0 : ids.len() - 1 to i { s = s + ids[i] + "\u001F" }
+        return s
     }
 
     // 侧栏分组小标题（灰色小字 + 左边距，与参考图一致 ✓）

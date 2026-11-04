@@ -63,6 +63,8 @@ use page_disc.(DiscoverCtx, PlaylistCtx)
 import "./pages/rank.leno" as page_rank
 use page_rank.RankCtx
 import "./pages/overlays.leno" as page_ov
+import "./pages/square.leno" as page_square
+use page_square.SquareCtx
 import "./lyric_view.leno" as lv
 use lv.LyricView
 import "./ui_kit.leno" as ui
@@ -487,7 +489,7 @@ extend pl.Player {
         Button editB = SDL3.createButton({text: "编辑", w: 62, h: 30, radius: 15, font_size: 11.5,
                                           bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
                                           border_color: pl.C_LINE, text_color: pl.C_TXT})
-        editB.on_click(func() { rename_playlist(pi) })
+        editB.on_click(func() { edit_playlist(pi) })       // 名字 / 封面 / 描述一起改 ✓
         Button delB = SDL3.createButton({text: "删除", w: 62, h: 30, radius: 15, font_size: 11.5,
                                          bg_color: #FFFFFFD0, hover_color: #FFF0F0FF,
                                          border_color: pl.C_LINE, text_color: #C0392BFF})
@@ -615,97 +617,142 @@ extend pl.Player {
     }
 
     // ==================== 广场页（curNav = 6）====================
-    //   布局很朴素：三块「标题 + 若干行」，行内是 [序号 | 名字 | 副信息 | 次数]
-    //   为什么不用 Table：这三块都是 ≤10 行的小列表，表格反而更重（且要处理滚动）
+    //   ★ 2026-11-04 重做：整页搬进 lib/pages/square.leno（纯 UI + Context），
+    //     这里只负责**打包状态与回调**（照 home/discover/rank 的同一套分工 ✓）
+    //   页面：实时热播（大卡 + 3 张小卡 + 翻页）/ 热门下载（全部·今天·本周，双列 top5）
+    //         / 在线听众（圆头像墙）/ 广场动态（谁在听什么）
     func build_square_page() {
         sv.set_visible(true)
-        VBox box = SDL3.createVBox({x: 0, y: 0, w: 900, h: 100, pad_x: 0, pad_y: 0, spacing: 16})
+        // 每次重建都要**重新登记**封面/头像控件（旧控件已随上一页 dispose ✓）
+        sq.covViews = []
+        sq.covSids = []
+        sq.avaViews = []
+        sq.avaKeys = []
 
-        // ① 未登录 / 加载中 / 失败：三种提示页（都不长，直接给高度就返回）
-        if not acc.is_logged_in(acc.current()) {
-            box.add(ui.lbl("广场需要登录后查看", 16, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
-            box.add(ui.lbl("点左上角头像登录 / 注册，就能看到大家最近在听什么", 12, pl.C_TXT_MID, false),
-                    {grow: 0, shrink: 0, basis: 24, align: 0})
-            content.add(box, {grow: 0, shrink: 0, basis: 80, align: 3})
-            return
+        SquareCtx c = new SquareCtx()
+        c.contentW = cardSize.content_w()
+        c.pad = _float(pl.PAD)
+        c.loggedIn = acc.is_logged_in(acc.current())
+        c.loading = sq.loading
+        c.failed = sq.failed
+        c.hot = sq.play
+        c.downAll = sq.down
+        c.downToday = sq.downToday
+        c.downWeek = sq.downWeek
+        c.users = sq.users
+        c.feed = sq.feed
+        c.hotPage = sq.hotPage
+        c.downTab = sq.downTab
+        c.onLogin = func() { open_login() }
+        c.onRefresh = func() { refresh_square() }
+        c.onHotPage = func(int d) {
+            int np = sq.hotPage + d
+            if np < 0 { np = 0 }
+            if np > sq.play.len() - 1 { np = sq.play.len() - 1 }
+            if np < 0 { np = 0 }
+            if np != sq.hotPage {
+                sq.hotPage = np
+                rebuild_content()
+            }
         }
-        if sqLoading {
-            box.add(ui.lbl("正在拉取广场数据…", 13, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 28, align: 0})
-            content.add(box, {grow: 0, shrink: 0, basis: 40, align: 3})
-            return
+        c.onDownTab = func(int i) {
+            if i == sq.downTab { return }
+            sq.downTab = i
+            rebuild_content()
         }
-        if sqFailed {
-            box.add(ui.lbl("广场数据拉取失败（服务端没开？再点一次「广场」重试）", 13, pl.C_ACCENT, false),
-                    {grow: 0, shrink: 0, basis: 28, align: 0})
-            content.add(box, {grow: 0, shrink: 0, basis: 40, align: 3})
-            return
+        c.onPlayRow = func(Array[string] row) { play_square_row(row) }
+        c.onOpenUser = func(string uid, string nick) { open_user(uid, nick) }
+        c.onTrackCover = func(ImageView iv, string sid) {
+            sq.covViews.add(iv)
+            sq.covSids.add(sid)
+        }
+        c.onTrackAvatar = func(ImageView iv, string key) {
+            sq.avaViews.add(iv)
+            sq.avaKeys.add(key)
         }
 
-        // ② 三块数据
-        VBox b1 = square_block("全站最热播放", "次播放", sqPlay)
-        VBox b2 = square_block("下载最多", "次下载", sqDown)
-        VBox b3 = square_users_block()
-        box.add(b1, {grow: 0, shrink: 0, basis: _float(30 + sqPlay.len() * 30), align: 3})
-        box.add(b2, {grow: 0, shrink: 0, basis: _float(30 + sqDown.len() * 30), align: 3})
-        box.add(b3, {grow: 0, shrink: 0, basis: _float(30 + sqUsers.len() * 30), align: 3})
-        int total = 30 + sqPlay.len() * 30 + 30 + sqDown.len() * 30 + 30 + sqUsers.len() * 30 + 32
-        content.add(box, {grow: 0, shrink: 0, basis: _float(total), align: 3})
+        VBox page = page_square.build_page(c)
+        float h = page_square.page_h(c)
+        content.add(page, {grow: 0, shrink: 0, basis: h, align: 3})
     }
 
-    // 排行块：rows = [[歌名, 歌手, 源, 次数]]
-    func square_block(string title, string unit, Array[Array[string]] rows): VBox {
-        VBox b = SDL3.createVBox({x: 0, y: 0, w: 900, h: 60, pad_x: 0, pad_y: 0, spacing: 2})
-        b.add(ui.lbl(title, 15, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
-        if rows.len() == 0 {
-            b.add(ui.lbl("还没有数据 · 听几首歌就会有了", 12, pl.C_TXT_DIM, false),
-                  {grow: 0, shrink: 0, basis: 26, align: 0})
-            return b
-        }
-        for 0 : rows.len() - 1 to i {
-            // 隔行浅底：长列表不画横线也能看清边界（粉底上白色 40% 最自然 ✓）
-            HBox r = SDL3.createHBox({x: 0, y: 0, w: 900, h: 28, pad_x: 10, pad_y: 0, spacing: 8,
-                                      bg_color: if i % 2 == 0 then #FFFFFF66 else pl.C_TRANS,
-                                      bg_radius: 6})
-            r.add(ui.lbl(_str(i + 1), 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 24, align: 1})
-            r.add(ui.lbl(rows[i][0], 13, pl.C_TXT, false), {grow: 1, shrink: 1, align: 1})
-            r.add(ui.lbl(rows[i][1], 12, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 200, align: 1})
-            r.add(ui.lbl(rows[i][3] + " " + unit, 11, pl.C_ACCENT, false),
-                  {grow: 0, shrink: 0, basis: 100, align: 1})
-            b.add(r, {grow: 0, shrink: 0, basis: 28, align: 3})
-        }
-        return b
+    // 点广场里的一行/一张卡 ⇒ 直接播
+    //   行格式 [sid, 歌名, 歌手, 源, 次数]，现场拼一个 Song（与排行榜卡片同一套路 ✓）
+    func play_square_row(Array[string] row) {
+        if row.len() < 2 or row[0] == "" { return }
+        Song sg = new Song()
+        sg.sid = row[0]
+        sg.title = row[1]
+        if row.len() > 2 { sg.artist = row[2] }
+        if row.len() > 3 { sg.tag = row[3] }
+        play_song(sg)
     }
 
-    // 用户块：rows = [[id, 昵称, 已听, 下载]]
-    func square_users_block(): VBox {
-        VBox b = SDL3.createVBox({x: 0, y: 0, w: 900, h: 60, pad_x: 0, pad_y: 0, spacing: 2})
-        b.add(ui.lbl("广场上的用户", 15, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 30, align: 0})
-        if sqUsers.len() == 0 {
-            b.add(ui.lbl("还没有其他用户", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 26, align: 0})
-            return b
+    // 封面回信 ⇒ 广场里登记的 ImageView 就地换图（不整页重建，避免翻页位置被打回 ✓）
+    func sync_square_covers(string sid, string path) {
+        if sid == "" or path == "" { return }
+        bool hit = false
+        for 0 : sq.covSids.len() - 1 to i {
+            if sq.covSids[i] == sid { sq.covViews[i].set_image(path); hit = true }
         }
-        for 0 : sqUsers.len() - 1 to i {
-            HBox r = SDL3.createHBox({x: 0, y: 0, w: 900, h: 28, pad_x: 10, pad_y: 0, spacing: 8,
-                                      bg_color: if i % 2 == 0 then #FFFFFF66 else pl.C_TRANS,
-                                      bg_radius: 6})
-            r.add(ui.lbl(sqUsers[i][1], 13, pl.C_TXT, false), {grow: 1, shrink: 1, align: 1})
-            r.add(ui.lbl("ID " + sqUsers[i][0], 11, pl.C_TXT_DIM, false),
-                  {grow: 0, shrink: 0, basis: 70, align: 1})
-            r.add(ui.lbl("听 " + sqUsers[i][2] + " · 下 " + sqUsers[i][3], 11, pl.C_ACCENT, false),
-                  {grow: 0, shrink: 0, basis: 160, align: 1})
-            // 整行可点：叠一层透明 Button（HBox 自己不收点击 ✓），点开"最近在听"弹窗
-            var wrap = SDL3.createAnchorBox({x: 0, y: 0, w: 900, h: 28})
-            wrap.add(r, {left: 0, top: 0, w: 900, h: 28})
-            string uidS = sqUsers[i][0]
-            string nickS = sqUsers[i][1]
-            Button hit = SDL3.createButton({w: 900, h: 28, padding: 0.0, radius: 6,
-                                            bg_color: pl.C_TRANS, hover_color: #FFFFFF50,
-                                            border: false, shadow: false, tip: "看看他最近在听什么"})
-            hit.on_click(func() { open_user(uidS, nickS) })
-            wrap.add(hit, {left: 0, top: 0, w: 900, h: 28})
-            b.add(wrap, {grow: 0, shrink: 0, basis: 28, align: 3})
+        if hit { SDL3.markFrameRedraw() }
+    }
+
+    // 头像回信 ⇒ 按 "uid_aver" 找到控件贴图（顺带把首字兜底圆盖住 ✓）
+    func sync_square_avatars(string key, string path) {
+        if key == "" or path == "" { return }
+        bool hit = false
+        for 0 : sq.avaKeys.len() - 1 to i {
+            if sq.avaKeys[i] == key {
+                sq.avaViews[i].set_image(path)
+                sq.avaViews[i].set_visible(true)
+                hit = true
+            }
         }
-        return b
+        if hit { SDL3.markFrameRedraw() }
+    }
+
+    // 广场数据回信处理
+    //   ⚠ 单独成函数（不塞在 on_tick 里）：on_tick 已经贴着"单函数寄存器 ≤255"的上限，
+    //     再往里加局部变量就会报「寄存器号超出 8 位上限」（实测 ✗）
+    func apply_square_reply() {
+        if sq.dataCh == null { return }
+        while true {
+            var sm = sq.dataCh.try_receive()
+            if sm == null { break }
+            sq.loading = false
+            var arrS = sm as Array
+            if arrS != null and arrS.len() > 0 {
+                var d = arrS[0] as Dict
+                if d != null {
+                    sq.failed = false
+                    sq.play = parse_rank(d.get("topPlay"))
+                    sq.down = parse_rank(d.get("topDownload"))
+                    sq.downToday = parse_rank(d.get("topDownloadToday"))
+                    sq.downWeek = parse_rank(d.get("topDownloadWeek"))
+                    sq.users = parse_users(d.get("users"))
+                    sq.feed = parse_feed(d.get("feed"))
+                    sq.hotPage = 0                    // 新数据 ⇒ 热播回到第一组
+                    square_prefetch()                 // 封面 / 头像丢给工作线程 ✓
+                } else {
+                    sq.failed = true
+                }
+            } else {
+                sq.failed = true
+            }
+            if curNav == 6 { rebuild_content() }
+        }
+    }
+
+    // 广场头像回信：一条一条就地贴图（同样单独成函数，理由见 apply_square_reply ✓）
+    func drain_square_avatars() {
+        if sq.avaCh == null { return }
+        var av = sq.avaCh.try_receive()
+        while av != null {
+            var akv = av as Array[string]
+            if akv != null and akv.len() >= 2 { sync_square_avatars(akv[0], akv[1]) }
+            av = sq.avaCh.try_receive()
+        }
     }
 
     // ==================== 用户主页弹窗（广场里点某个用户）====================
@@ -799,7 +846,7 @@ extend pl.Player {
         return out
     }
 
-    // 把服务端回的 [{title,artist,source,n}] 解析成 [[标题,歌手,源,次数]]
+    // 把服务端回的 [{sid,title,artist,source,n}] 解析成 [[sid,标题,歌手,源,次数]]
     //   服务端字段缺了/类型不对 ⇒ 跳过该行（宁可少一行，别让整页崩）
     func parse_rank(any raw): Array[Array[string]] {
         Array[Array[string]] out = []
@@ -808,13 +855,13 @@ extend pl.Player {
         for 0 : arr.len() - 1 to i {
             var e = arr[i] as Dict
             if e == null { continue }
-            out.add([_str(e.get("title", "")), _str(e.get("artist", "")),
+            out.add([_str(e.get("sid", "")), _str(e.get("title", "")), _str(e.get("artist", "")),
                      _str(e.get("source", "")), _str(e.get("n", "0"))])
         }
         return out
     }
 
-    // 用户榜：[id, 昵称, 已听, 下载]
+    // 用户榜：[id, 昵称, aver, 已听, 下载]（aver = 头像版本号，0 = 没设过头像 ✓）
     func parse_users(any raw): Array[Array[string]] {
         Array[Array[string]] out = []
         var arr = raw as Array
@@ -822,8 +869,25 @@ extend pl.Player {
         for 0 : arr.len() - 1 to i {
             var e = arr[i] as Dict
             if e == null { continue }
-            out.add([_str(e.get("id", "0")), _str(e.get("nickname", "")),
+            out.add([_str(e.get("id", "0")), _str(e.get("nickname", "")), _str(e.get("aver", "0")),
                      _str(e.get("plays", "0")), _str(e.get("downloads", "0"))])
+        }
+        return out
+    }
+
+    // 广场动态：[uid, 昵称, aver, kind, 歌名, 歌手, ts]
+    func parse_feed(any raw): Array[Array[string]] {
+        Array[Array[string]] out = []
+        var arr = raw as Array
+        if arr == null { return out }
+        for 0 : arr.len() - 1 to i {
+            var e = arr[i] as Dict
+            if e == null { continue }
+            string title = _str(e.get("title", ""))
+            if title == "" { continue }
+            out.add([_str(e.get("uid", "0")), _str(e.get("nickname", "")), _str(e.get("aver", "0")),
+                     _str(e.get("kind", "play")), title, _str(e.get("artist", "")),
+                     _str(e.get("ts", "0"))])
         }
         return out
     }
@@ -891,26 +955,7 @@ extend pl.Player {
             acc.queue_pop()          // 成功/失败都出队：坏数据别堵住后面（失败说明服务器不收）
         }
         // ★ P1 广场数据回信：到了就解析 + 重建页面（非阻塞，每帧只看一眼）
-        while true {
-            var sm = sqCh.try_receive()
-            if sm == null { break }
-            sqLoading = false
-            var arrS = sm as Array
-            if arrS != null and arrS.len() > 0 {
-                var d = arrS[0] as Dict
-                if d != null {
-                    sqFailed = false
-                    sqPlay = parse_rank(d.get("topPlay"))
-                    sqDown = parse_rank(d.get("topDownload"))
-                    sqUsers = parse_users(d.get("users"))
-                } else {
-                    sqFailed = true
-                }
-            } else {
-                sqFailed = true
-            }
-            if curNav == 6 { rebuild_content() }
-        }
+        apply_square_reply()
         // ⓪0 窗口缩放：宽度真变了才重建（表格宽/列宽都是按宽度算死的，必须重建才归位 ✓）
         //   放在每拍最前面：拖动时最多每 200ms 重建一次，不会卡；松手后最后一拍一定对齐 ✓
         if resizePending {
@@ -1439,12 +1484,16 @@ extend pl.Player {
                         }
                         // 数据写回后**就地换图**（不再整页重建 ⇒ 卡片墙不会每来一张封面闪一下 ✓）
                         if touched { sync_card_covers(cid, cpath) }
+                        // ★ 广场的热播 / 下载卡也吃这一路回信（它们只按 sid 登记控件 ✓）
+                        sync_square_covers(cid, cpath)
                         if hitCur { SDL3.markFrameRedraw() }
                     }
                 }
                 c = coverCh.try_receive()
             }
         }
+        // ①b2 广场头像回信（后台线程下载）：按 "uid_aver" 就地贴图
+        drain_square_avatars()
         // ①b' 封面**不再触发整页重建**（原来 `coverDirty` ⇒ 每 4 拍 rebuild 一次，卡片墙一直闪 ✗）：
         //   收到一张就按 sid 就地 set_image（见上面那个循环）；当前不是卡片页时数据也已写回，
         //   下次进那页自然拿到真封面 ✓
@@ -1783,8 +1832,13 @@ extend pl.Player {
         if crEnv != null and _str(crEnv) != "" {
             ui.set_cache_override(_str(crEnv))
             load_library()
+            // ★ 歌单也要跟着换根：`run()` 开头那读的是**旧根** ⇒ 不重读的话探针里点「编辑歌单」
+            //   改的就是用户的真实歌单（自测不该动真数据 ✗）
+            myLists = plist.load(ui.cacheRoot())
+            rebuild_side()                  // 侧栏也得按新 myLists 重铺（否则点歌单项 = 越界 ✗）
             rebuild_content()
-            print("[probe] 缓存根已切到 " + _str(crEnv) + "（收藏 " + _str(likedList.len()) + " 首）")
+            print("[probe] 缓存根已切到 " + _str(crEnv) + "（收藏 " + _str(likedList.len()) +
+                  " 首 / 歌单 " + _str(myLists.len()) + " 个）")
         }
         // 启动就切到某个导航页（下标：0 首页 / 1 我喜欢 / 2 最近播放 / 3 本地音乐 / 4+ 歌单）
         var nv = _env("ARIA_NAV")

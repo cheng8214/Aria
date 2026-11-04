@@ -178,6 +178,32 @@ export const float LYR_PAD = 24.0
 export const int SPEC_BARS = 24
 export const float SPEC_H = 72.0
 
+// 广场状态（★ 2026-11-04）
+//   为什么单独一个 struct 而不是摊在 Player 里：**结构体字段索引也只有 8 位**
+//   （OP_GET_FIELD / SET_FIELD / GET_FIELD_FAST 的 C 字段 = 字段索引，最多 256 个成员），
+//   而 Player 已经有 250 个成员 ⇒ 再摊 14 个字段就编不过（实测报"结构体字段数超出 8 位上限"）。
+//   ⇒ 后续新功能一律**各占一个小 struct**，Player 只加 1 个字段 ✓
+export struct SquareState {
+    Channel dataCh                       // 数据回信（容量 2，一次一份 ✓）
+    Channel avaCh                        // 头像回信（[key, 本地路径]，容量 16 ✓）
+    Array[Array[string]] play = []       // [sid, 歌名, 歌手, 源, 次数]（热播榜）
+    Array[Array[string]] down = []       // 同上（下载榜·全部）
+    Array[Array[string]] downToday = []  // 同上（下载榜·今天）
+    Array[Array[string]] downWeek = []   // 同上（下载榜·本周）
+    Array[Array[string]] users = []      // [id, 昵称, aver, 已听, 下载]
+    Array[Array[string]] feed = []       // [uid, 昵称, aver, kind, 歌名, 歌手, ts]
+    int hotPage = 0                      // 实时热播右侧翻到第几组
+    int downTab = 0                      // 热门下载：0=全部 1=今天 2=本周
+    bool asked = false                   // 本次进入是否已经发起过请求（避免每拍重拉）
+    bool loading = false
+    bool failed = false                  // 拉取失败（服务端没开 / 未登录）⇒ 页面显示提示
+    // 封面 / 头像的**就地贴图**登记表（页面每次重建都清空重登 ✓）
+    Array[ImageView] covViews = []
+    Array[string] covSids = []
+    Array[ImageView] avaViews = []
+    Array[string] avaKeys = []           // "uid_aver"
+}
+
 export struct Player {
     // ----- 窗口骨架 -----
     Window win
@@ -245,14 +271,13 @@ export struct Player {
     bool reportBusy = false
     // ----- 本地歌单（★ P0）：从 cache/playlists.json 读入，侧栏与歌单页共用 ✓ -----
     Array[plist.Playlist] myLists = []
-    // ----- 广场（★ P1，需登录）：全站热门 + 其他用户 -----
-    Channel sqCh
-    Array[Array[string]] sqPlay = []      // [歌名, 歌手, 源, 次数]
-    Array[Array[string]] sqDown = []      // 同上（下载榜）
-    Array[Array[string]] sqUsers = []     // [id, 昵称, 已听, 下载]
-    bool sqAsked = false                  // 本次进入是否已经发起过请求（避免每拍重拉）
-    bool sqLoading = false
-    bool sqFailed = false                 // 拉取失败（服务端没开 / 未登录）⇒ 页面显示提示
+    // ----- 广场（★ P1，需登录）：实时热播 / 热门下载 / 在线听众 / 动态流 -----
+    //   ★ 2026-11-04：广场状态**收进一个子结构体** SquareState（见本文件顶部）。
+    //     为什么不摊成 Player 的 14 个字段：`Player` 已经 250 个成员，而指令里的
+    //     **字段索引只有 8 位**（OP_GET_FIELD* 的 C 字段，最多 256 个成员）——
+    //     直接摊开会让 Player 越界、编译期报"结构体字段数超出 8 位上限" ✗
+    //     ⇒ 每加一块新功能都放进对应的小 struct，Player 只多 1 个字段 ✓
+    SquareState sq
     // 头像图（ImageView 的 radius 会把**图片本身**裁圆；Button 只圆角化背景 ⇒ 方图会露角 ✗）
     //   两者叠在同一个 AnchorBox 里：有图显图，没图显首字圆 ✓
     ImageView accImg

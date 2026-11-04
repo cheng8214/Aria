@@ -268,7 +268,9 @@ extend pl.Player {
         } else if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
             sub = ""   // 曲目数/播放提示已在歌单页头部（封面右侧）说明，这里不重复 ✓
         } else if curNav == 6 {
-            sub = if acc.is_logged_in(acc.current()) then "全站正在听什么 · 大家都下了什么" else "登录后可以看到其他用户和全站热门"
+            sub = if acc.is_logged_in(acc.current())
+                  then "此刻大家正在听 · " + _str(sq.users.len()) + " 位听众在广场上"
+                  else "登录后可以看到其他用户和全站热门"
         } else if curNav > 4 {
             sub = "歌单还是空的"
         } else {
@@ -281,7 +283,20 @@ extend pl.Player {
         if query != "" { sub = "搜索「" + query + "」" }
         // 歌曲页的副标题固定是歌手名，别被"酷我「周杰伦」· 12 首"顶掉 ✓
         if netMsg != "" and curNav != -4 { sub = netMsg }
-        content.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+        // 副标题行：左边文字，右边可以挂**页面级动作**（目前只有广场的「实时更新」——
+        //   参考图里它就贴在副标题右侧；单独占一行会离标题很远、看着像浮在页面上 ✗）
+        HBox subRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardSize.content_w()), h: 24,
+                                       pad_x: 0, pad_y: 0, spacing: 10})
+        subRow.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+        if curNav == 6 and acc.is_logged_in(acc.current()) {
+            Button rf = SDL3.createButton({text: "实时更新", w: 84, h: 22, radius: 11, font_size: 10.5,
+                                           bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                           border_color: pl.C_LINE, text_color: pl.C_TXT_MID,
+                                           tip: "重新拉一次全站数据"})
+            rf.on_click(func() { refresh_square() })
+            subRow.add(rf, {grow: 0, shrink: 0, basis: 84, align: 1})
+        }
+        content.add(subRow, {grow: 0, shrink: 0, basis: 24, align: 3})
         content.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: 8, align: 3})
 
         // 搜索中且没有旧结果 ⇒ 整页显示"正在搜索…"

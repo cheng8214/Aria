@@ -1,10 +1,13 @@
-// playlist_new_win.leno — 新建歌单对话框（名称 + 描述 + 封面）
+// playlist_new_win.leno — 新建 / 编辑歌单对话框（名称 + 描述 + 封面）
 // ----------------------------------------------------------------------------
 // 为什么不用 prompt_win：那个只能输一行名字，而歌单要能配封面和描述
 //   （用户明确要求：新建时能看到/设置图片和详细信息 ✓）
+// ★ 2026-11-04：同一个对话框也用于**编辑**（Aria 的「编辑」钮原来只弹单行输入框，
+//   结果只能改名、换不了封面和描述 ✗）—— 传当前值当默认值即可，行为完全一致 ✓
 //
 // 回调：onOk(name, desc, coverSourcePath)
-//   coverSourcePath 是用户**选的原始图片路径**（""=没选）；复制到缓存由调用方做，
+//   coverSourcePath 是用户**选的原始图片路径**；没动过 = 传进来的 defCover，
+//   点「清除」= ""（都没有自选封面）。复制到缓存由调用方做，
 //   因为这层不该知道 cache 目录在哪 ✓
 import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
@@ -15,6 +18,17 @@ const Color N_ACC = #E76F9BFF
 const Color N_TX = #35262BFF
 const Color N_MID = #77646DFF
 const Color N_LINE = #E9D3DBFF
+
+// 取路径里的文件名（`/` 与 `\` 都认 ✓）
+//   ⚠ **不要写 `p.split("\\")[-1]`**：Leno 的数组没有负下标，运行期直接抛
+//     「数组索引越界: 索引 -1」并把整个进程带走 —— 实测"选完图就崩"就是这么来的 ✗
+func file_name_of(string p): string {
+    Array[string] a = p.split("\\")
+    string s = if a.len() > 0 then a[a.len() - 1] else p
+    Array[string] b = s.split("/")
+    if b.len() > 0 { s = b[b.len() - 1] }
+    return s
+}
 
 export func create(string title, string defName, string defDesc, string defCover,
                    func(string, string, string):void onOk) {
@@ -46,12 +60,25 @@ export func create(string title, string defName, string defDesc, string defCover
                                  pad_x: 0, pad_y: 4, spacing: 4})
     tips.add(SDL3.createLabel({text: "封面", font_size: 12, text_color: N_TX}),
              {grow: 0, shrink: 0, basis: 20, align: 0})
-    Label cvNote = SDL3.createLabel({text: "不选就用第一首歌的封面", font_size: 10.5, text_color: N_MID})
+    // 编辑时先把**当前封面**的名字显示出来（否则用户看不出"现在用的是哪张图"✓）
+    Label cvNote = SDL3.createLabel({text: if defCover != ""
+                                            then "当前：" + file_name_of(defCover)
+                                            else "不选就用第一首歌的封面",
+                                     font_size: 10.5, text_color: N_MID})
     tips.add(cvNote, {grow: 0, shrink: 0, basis: 18, align: 0})
     Button pickBtn = SDL3.createButton({text: "选择图片…", w: 110, h: 30, font_size: 11.5, radius: 8,
                                         bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
                                         border_color: N_LINE, text_color: N_TX})
-    tips.add(pickBtn, {grow: 0, shrink: 0, basis: 30, align: 0})
+    // ★ 2026-11-04：编辑歌单要能**去掉**自选封面（退回"第一首歌的封面"），
+    //   不然改错了就再也回不去（只能换另一张 ✗）
+    Button clrBtn = SDL3.createButton({text: "清除", w: 56, h: 30, font_size: 11.5, radius: 8,
+                                       bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                       border_color: N_LINE, text_color: N_MID})
+    HBox pickRow = SDL3.createHBox({x: 0, y: 0, w: dw - 44 - 96 - 14, h: 30,
+                                    pad_x: 0, pad_y: 0, spacing: 8})
+    pickRow.add(pickBtn, {grow: 0, shrink: 0, basis: 110, align: 1})
+    pickRow.add(clrBtn, {grow: 0, shrink: 0, basis: 56, align: 1})
+    tips.add(pickRow, {grow: 0, shrink: 0, basis: 30, align: 0})
     top.add(tips, {grow: 1, shrink: 1, align: 1})
     root.add(top, {grow: 0, shrink: 0, basis: 96, align: 3})
 
@@ -85,7 +112,7 @@ export func create(string title, string defName, string defDesc, string defCover
             if paths == null or paths.len() == 0 { return }
             coverSrc[0] = paths[0]
             iv.set_image(paths[0])
-            cvNote.set_text("已选：" + paths[0].split("\\")[-1])
+            cvNote.set_text("已选：" + file_name_of(paths[0]))
             SDL3.markFrameRedraw()
         }, {default_location: "",
             filters: [
@@ -95,6 +122,13 @@ export func create(string title, string defName, string defDesc, string defCover
     }
     pickBtn.on_click(func() { pickCover() })
     pickHit.on_click(func() { pickCover() })
+    // 清除：coverSrc 回到 ""（= 没有自选封面）。调用方按"空 = 用首曲封面"处理 ✓
+    clrBtn.on_click(func() {
+        coverSrc[0] = ""
+        iv.set_image("")
+        cvNote.set_text("已清除：改用第一首歌的封面")
+        SDL3.markFrameRedraw()
+    })
 
     ok.on_click(func() {
         if done[0] { return }

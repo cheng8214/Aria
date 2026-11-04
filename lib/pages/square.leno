@@ -1,0 +1,506 @@
+// pages/square.leno — 广场页（实时热播 / 热门下载 / 在线听众 / 广场动态）
+// ----------------------------------------------------------------------------
+// ★ 2026-11-04 重做：原来只有三行朴素列表（"全站最热播放 / 下载最多 / 广场上的用户"），
+//   用户要求照参考图做成「大卡 + 小卡 + 双列榜 + 头像墙 + 动态流」。
+//
+// 数据全部来自 /api/square（server.leno 的 api_square ✓），口径只在服务端算一处：
+//   hot        [sid, 歌名, 歌手, 源, 次数]     ← 实时热播（播放榜前 10）
+//   downAll    [sid, 歌名, 歌手, 源, 次数]     ← 热门下载·全部
+//   downToday  / downWeek                      ← 热门下载·今天 / 本周
+//   users      [uid, 昵称, aver, 已听, 下载]   ← 在线听众
+//   feed       [uid, 昵称, aver, kind, 歌名, 歌手, ts] ← 广场动态
+//
+// 本文件是**纯 UI 构建**（与 pages/home|discover|rank 同一套风格：吃 Context、返回控件），
+//   不碰 Player 状态；翻页/切榜/点歌都通过回调交给 Player（见 SquareCtx）✓
+import "SDL3" as SDL3
+import "../ui_kit.leno" as ui
+import "../kuwo_cover.leno" as cover
+import "dirs" as dr
+import "files" as fs
+import "times" as tm
+use SDL3.(VBox, HBox, Label, Button, Card, ImageView, AnchorBox, ScrollView, ComboBox,
+          Renderer, Color, Widget)
+
+// 颜色（与 player.leno 的调色板同值；pages/ 下这套模块不 import Player ⇒ 本地留一份 ✓）
+const Color TXT = #35262BFF
+const Color TXT_MID = #55454BFF
+const Color TXT_DIM = #77646DFF
+const Color ACCENT = #E76F9BFF
+const Color TRANS = #00000000
+const Color PANEL = #FFFFFF8C          // 面板底（半透明白，插画透出来一点）
+const Color LINE = #FFFFFFB4
+// 行悬停底色（浅粉）。⚠ Card 的 hover 是画在**内容下面**的 ⇒ 可以用不透明色，
+//   不会像"上层透明 Button"那样把歌名糊掉 ✓
+const Color HOVER_ROW = #F9DCE8FF
+
+export struct SquareCtx {
+    int contentW = 800                 // 内容区可视宽（`cardSize.content_w()`）
+    float pad = 24.0
+    bool loggedIn = false
+    bool loading = false
+    bool failed = false
+    Array[Array[string]] hot = []
+    Array[Array[string]] downAll = []
+    Array[Array[string]] downToday = []
+    Array[Array[string]] downWeek = []
+    Array[Array[string]] users = []
+    Array[Array[string]] feed = []
+    int hotPage = 0                    // 实时热播右侧翻到第几组（每组 3 张）
+    int downTab = 0                    // 0=全部 1=今天 2=本周
+    // ---- 回调（Player 注入；null = 不显示对应按钮，避免"点了没反应" ✗）----
+    func():void onLogin = null
+    func():void onRefresh = null
+    func(int):void onHotPage = null    // ±1
+    func(int):void onDownTab = null
+    func(Array[string]):void onPlayRow = null
+    func(string, string):void onOpenUser = null
+    func(ImageView, string):void onTrackCover = null
+    func(ImageView, string):void onTrackAvatar = null
+}
+
+const int HOT_PER = 3                  // 实时热播右侧一屏几张
+const int DOWN_ROWS = 5                // 热门下载每列几条（两列共 10）
+
+// 整页
+export func build_page(SquareCtx c): VBox {
+    float w = _float(c.contentW)
+    VBox page = SDL3.createVBox({x: 0, y: 0, w: w, h: 600, pad_x: c.pad, pad_y: 6, spacing: 14})
+    if not c.loggedIn {
+        page.add(notice("广场需要登录后查看", "点左上角头像登录 / 注册，就能看到大家最近在听什么", w, "去登录", c.onLogin),
+                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        return page
+    }
+    if c.failed {
+        page.add(notice("广场数据拉取失败", "服务端没开 / 网络不通 · 点「实时更新」再试一次", w, "重试", c.onRefresh),
+                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        return page
+    }
+    if c.loading and c.hot.len() == 0 {
+        page.add(notice("正在拉取广场数据…", "稍等一下 · 只拉一次，不会每拍重试", w, "", null),
+                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        return page
+    }
+
+    page.add(hot_panel(c, w), {grow: 0, shrink: 0, basis: 226, align: 3})
+
+    // 热门下载 + 在线听众：左右并排（各半宽，中间留 14）
+    float half = (w - _float(_int(c.pad) * 2) - 14.0) / 2.0
+    HBox mid = SDL3.createHBox({x: 0, y: 0, w: w - _float(_int(c.pad) * 2), h: 268,
+                                pad_x: 0, pad_y: 0, spacing: 14})
+    mid.add(down_panel(c, half), {grow: 0, shrink: 0, basis: half, align: 3})
+    mid.add(listeners_panel(c, half), {grow: 0, shrink: 0, basis: half, align: 3})
+    page.add(mid, {grow: 0, shrink: 0, basis: 268, align: 3})
+
+    page.add(feed_panel(c, w), {grow: 0, shrink: 0, basis: _float(FEED_H), align: 3})
+    return page
+}
+
+// 整页高度（调用方拿它给 content 定高 ⇒ 滚动范围才对 ✓）
+const int FEED_LIST_H = 306            // 动态列表可视 6 行（6×46 + 5×6）
+const int FEED_H = 366                 // 面板总高 = pad 28 + 标题 26 + 间距 6 + 列表 306
+
+export func page_h(SquareCtx c): float {
+    if not c.loggedIn or c.failed { return 240.0 }
+    if c.loading and c.hot.len() == 0 { return 240.0 }
+    return 226.0 + 14.0 + 268.0 + 14.0 + _float(FEED_H) + 20.0
+}
+
+// ---------------- 实时热播（大卡 + 3 张小卡 + ‹ ›）----------------
+func hot_panel(SquareCtx c, float w): VBox {
+    float iw = w - _float(_int(c.pad) * 2)
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: iw, h: 226, pad_x: 18, pad_y: 16, spacing: 8,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    HBox head = SDL3.createHBox({x: 0, y: 0, w: iw - 36.0, h: 24, pad_x: 0, pad_y: 0, spacing: 8})
+    head.add(ui.lbl("实时热播", 15, TXT, true), {grow: 0, shrink: 0, basis: 76, align: 1})
+    head.add(ui.lbl("全站此刻播放次数最多的歌", 10.5, TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+    p.add(head, {grow: 0, shrink: 0, basis: 24, align: 3})
+
+    if c.hot.len() == 0 {
+        p.add(ui.lbl("还没有播放记录 · 听几首歌就会出现", 12, TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 40, align: 1})
+        p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        return p
+    }
+
+    int idx = c.hotPage
+    if idx < 0 or idx >= c.hot.len() { idx = 0 }
+    Array[string] lead = c.hot[idx]
+
+    HBox body = SDL3.createHBox({x: 0, y: 0, w: iw - 36.0, h: 168, pad_x: 0, pad_y: 0, spacing: 16})
+    body.add(hot_cover(lead, 150.0, c), {grow: 0, shrink: 0, basis: 150, align: 1})
+
+    // 文字区：歌名 / 歌手 / 两个小胶囊 / 播放按钮
+    VBox meta = SDL3.createVBox({x: 0, y: 0, w: 240, h: 160, pad_x: 0, pad_y: 6, spacing: 6})
+    meta.add(ui.lbl("正在热播", 11, ACCENT, false), {grow: 0, shrink: 0, basis: 18, align: 0})
+    meta.add(ui.lblFit(row_title(lead), 21, TXT, true), {grow: 0, shrink: 0, basis: 32, align: 0})
+    meta.add(ui.lblFit(row_artist(lead), 12, TXT_MID, false), {grow: 0, shrink: 0, basis: 20, align: 0})
+    HBox chips = SDL3.createHBox({x: 0, y: 0, w: 240, h: 22, pad_x: 0, pad_y: 0, spacing: 6})
+    chips.add(chip("播放 " + row_n(lead) + " 次", 78.0), {grow: 0, shrink: 0, basis: 78, align: 1})
+    chips.add(chip("音源 " + row_source(lead), 78.0), {grow: 0, shrink: 0, basis: 78, align: 1})
+    meta.add(chips, {grow: 0, shrink: 0, basis: 22, align: 0})
+
+    HBox acts = SDL3.createHBox({x: 0, y: 0, w: 240, h: 40, pad_x: 0, pad_y: 0, spacing: 10})
+    Button play = SDL3.createButton({image_path: ui.ico("play2.png"), image_size: 16,
+                                     w: 40, h: 40, radius: 20,
+                                     bg_color: ACCENT, hover_color: #F08CB0FF,
+                                     padding: 0.0, border: false, shadow: false, tip: "播放这首"})
+    Array[string] row0 = lead
+    func(Array[string]):void pr = c.onPlayRow
+    play.on_click(func() { if pr != null { pr(row0) } })
+    acts.add(play, {grow: 0, shrink: 0, basis: 40, align: 1})
+    acts.add(ui.lbl("点封面或小卡也能播", 10.5, TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+    meta.add(acts, {grow: 0, shrink: 0, basis: 40, align: 0})
+    body.add(meta, {grow: 0, shrink: 0, basis: 240, align: 1})
+
+    body.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+
+    // 右侧 3 张迷你卡（从 idx+1 开始，绕回开头 ⇒ 一屏永远 3 张 ✓）
+    for 1 : HOT_PER to k {
+        int hi = (idx + k) % c.hot.len()
+        body.add(mini_card(c.hot[hi], c), {grow: 0, shrink: 0, basis: 112, align: 1})
+    }
+
+    // 翻页（到头的方向置灰 —— 让"点不动"一眼可见 ✓）
+    VBox nav = SDL3.createVBox({x: 0, y: 0, w: 30, h: 80, pad_x: 0, pad_y: 44, spacing: 8})
+    Button prev = SDL3.createButton({image_path: ui.ico("houtui.png"), image_size: 12,
+                                     w: 30, h: 30, radius: 15,
+                                     bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                     padding: 0.0, border: false, shadow: false, tip: "上一组"})
+    prev.set_enabled(c.hotPage > 0)
+    func(int):void hp = c.onHotPage
+    prev.on_click(func() { if hp != null { hp(-1) } })
+    Button next = SDL3.createButton({image_path: ui.ico("qianjin.png"), image_size: 12,
+                                     w: 30, h: 30, radius: 15,
+                                     bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                     padding: 0.0, border: false, shadow: false, tip: "下一组"})
+    next.set_enabled(c.hotPage + HOT_PER < c.hot.len())
+    next.on_click(func() { if hp != null { hp(1) } })
+    nav.add(prev, {grow: 0, shrink: 0, basis: 30, align: 1})
+    nav.add(next, {grow: 0, shrink: 0, basis: 30, align: 1})
+    body.add(nav, {grow: 0, shrink: 0, basis: 30, align: 1})
+
+    p.add(body, {grow: 0, shrink: 0, basis: 168, align: 3})
+    return p
+}
+
+func hot_cover(Array[string] row, float sz, SquareCtx c): AnchorBox {
+    return cover_thumb(row, sz, 16.0, c)
+}
+
+// 封面缩略图：ImageView（可异步换图）+ 透明 Button（接点击）
+//   ⚠ 别用 Button 的 image_path：那个换图只能整页重建，而封面是**后来才到**的
+//     （120px 图由后台线程下载）⇒ 必须留一个控件的引用给 Player 就地 set_image ✓
+func cover_thumb(Array[string] row, float sz, float radius, SquareCtx c): AnchorBox {
+    string sid = row_sid(row)
+    AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: sz, h: sz})
+    ImageView iv = SDL3.createImageView({w: sz, h: sz, radius: radius,
+                                         bg_color: #EFE3EDFF, image_path: cover_path(sid),
+                                         tip: "播放 " + row_title(row)})
+    wrap.add(iv, {left: 0, top: 0, w: sz, h: sz})
+    Button hit = SDL3.createButton({w: sz, h: sz, radius: radius, padding: 0.0,
+                                    bg_color: TRANS, hover_color: #FFFFFF33,
+                                    border: false, shadow: false, tip: "播放 " + row_title(row)})
+    Array[string] r0 = row
+    func(Array[string]):void pr = c.onPlayRow
+    hit.on_click(func() { if pr != null { pr(r0) } })
+    wrap.add(hit, {left: 0, top: 0, w: sz, h: sz})
+    func(ImageView, string):void tc = c.onTrackCover
+    if tc != null { tc(iv, sid) }
+    return wrap
+}
+
+func mini_card(Array[string] row, SquareCtx c): VBox {
+    VBox card = SDL3.createVBox({x: 0, y: 0, w: 112, h: 160, pad_x: 0, pad_y: 0, spacing: 6})
+    float sz = 104.0
+    card.add(cover_thumb(row, sz, 14.0, c), {grow: 0, shrink: 0, basis: sz, align: 1})
+    card.add(ui.lblFit(row_title(row), 11.5, TXT, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+    card.add(ui.lblFit(row_artist(row), 10, TXT_DIM, false), {grow: 0, shrink: 0, basis: 16, align: 3})
+    card.add(ui.lbl(row_n(row) + " 次播放", 9.5, ACCENT, false), {grow: 0, shrink: 0, basis: 14, align: 3})
+    return card
+}
+
+// ---------------- 热门下载：两列 top5 + 时间窗口切换 ----------------
+func down_panel(SquareCtx c, float w): VBox {
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: w, h: 268, pad_x: 18, pad_y: 14, spacing: 8,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    HBox head = SDL3.createHBox({x: 0, y: 0, w: w - 36.0, h: 28, pad_x: 0, pad_y: 0, spacing: 8})
+    head.add(ui.lbl("热门下载", 15, TXT, true), {grow: 1, shrink: 1, align: 1})
+    ComboBox box = SDL3.createComboBox({w: 96, h: 26, font_size: 11, radius: 13, pad_x: 10.0,
+                                        items: ["全部", "今天", "本周"], popup_h: 100, item_h: 26,
+                                        bg_color: #FFFFFFC8, border_color: LINE, text_color: TXT_MID,
+                                        hover_color: #F3D3E2FF, sel_color: #F7C3D8FF})
+    box.set_selected(if c.downTab < 0 then 0 else (if c.downTab > 2 then 2 else c.downTab))
+    func(int):void cb = c.onDownTab
+    box.on_change(func(int i) { if cb != null { cb(i) } })
+    head.add(box, {grow: 0, shrink: 0, basis: 96, align: 1})
+    p.add(head, {grow: 0, shrink: 0, basis: 28, align: 3})
+
+    Array[Array[string]] rows = c.downAll
+    if c.downTab == 1 { rows = c.downToday }
+    else if c.downTab == 2 { rows = c.downWeek }
+    if rows.len() == 0 {
+        p.add(ui.lbl("这个时间段还没有下载记录", 12, TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 30, align: 1})
+        p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        return p
+    }
+
+    float colW = (w - 36.0 - 18.0) / 2.0
+    HBox cols = SDL3.createHBox({x: 0, y: 0, w: w - 36.0, h: 210, pad_x: 0, pad_y: 0, spacing: 18})
+    cols.add(down_col(rows, 0, colW, c), {grow: 0, shrink: 0, basis: colW, align: 0})
+    cols.add(down_col(rows, DOWN_ROWS, colW, c), {grow: 0, shrink: 0, basis: colW, align: 0})
+    p.add(cols, {grow: 0, shrink: 0, basis: 210, align: 3})
+    return p
+}
+
+// 一列榜单：**可滚动的列表**（照播放列表浮层那套：ScrollView + Card 行）
+//   ★ 2026-11-04 改（用户指出"用按钮怎么滚动"）：原来是 VBox 里堆"HBox + 透明 Button"，
+//     ① 行多了没法滚（固定 5 行，第 6 行直接看不见）② 透明 Button 没有文字/图标，
+//     被框架当成"纯图标按钮"，hover 时额外画一块高亮方块（行中间凭空多个矩形 ✗）。
+//   ⇒ 换成框架里行控件**本来就该用的** Card：自带 hover_color / 圆角 / 整卡点击
+//     （`content_click_through: true` 让点击穿透内容到卡片自身），外面套 ScrollView 获得滚动 ✓
+
+func down_col(Array[Array[string]] rows, int off, float w, SquareCtx c): ScrollView {
+    // 内容留 10px 给滚动条（bar_w 6 + 余量），否则最右那列数字会被压在条下面 ✗
+    float iw = w - 10.0
+    ScrollView sv = SDL3.createScrollView({x: 0, y: 0, w: w, h: 210, smooth: true,
+                                           bg_color: TRANS, border: false, bar_w: 6.0,
+                                           bar_color: #C9A9B880, bar_hover_color: #B98FA0B0})
+    VBox col = SDL3.createVBox({x: 0, y: 0, w: iw, h: 30, pad_x: 0, pad_y: 0, spacing: 2})
+    for 0 : DOWN_ROWS - 1 to k {
+        int ri = off + k
+        if ri >= rows.len() { break }
+        col.add(down_row(rows[ri], ri, iw, c), {grow: 0, shrink: 0, basis: 38, align: 3})
+    }
+    sv.set_content(col)
+    return sv
+}
+
+// 榜单的一行 = Card（**行控件就该用它**：自带圆角 / hover 底色 / 整卡点击 / 按下态）
+//   `content_click_through: true`：卡里的 Label / HBox 不收点击 ⇒ 点哪都算点这张卡 ✓
+func down_row(Array[string] row, int ri, float w, SquareCtx c): Card {
+    Card card = SDL3.createCard({x: 0, y: 0, w: w, h: 38, bare: true, radius: 8,
+                                 bg_color: TRANS, hover_color: HOVER_ROW,
+                                 content_pad: 6, content_click_through: true, hover_lift: 0.0})
+    HBox r = SDL3.createHBox({x: 0, y: 0, w: w - 12.0, h: 26, pad_x: 0, pad_y: 0, spacing: 8})
+    // 名次：前三名的数字用主粉，其余灰（参考图那种"前三显眼" ✓）
+    Color nc = if ri < 3 then ACCENT else TXT_DIM
+    Label num = ui.lbl(if ri + 1 < 10 then "0" + _str(ri + 1) else _str(ri + 1), 11.5, nc, ri < 3)
+    r.add(num, {grow: 0, shrink: 0, basis: 22, align: 1})
+    VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 90.0, h: 26, pad_x: 0, pad_y: 0, spacing: 0})
+    txt.add(ui.lblFit(row_title(row), 12, TXT, false), {grow: 0, shrink: 0, basis: 14, align: 0})
+    txt.add(ui.lblFit(row_artist(row), 9.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 12, align: 0})
+    r.add(txt, {grow: 1, shrink: 1, align: 1})
+    Label cnt = ui.lbl(row_n(row), 10.5, TXT_DIM, false)
+    cnt.set_align(2)                        // 次数右对齐（Card 的 align 只管交叉轴 ⇒ 文字对齐要单独设 ✓）
+    r.add(cnt, {grow: 0, shrink: 0, basis: 40, align: 1})
+    card.set_content(r)
+    Array[string] r0 = row
+    func(Array[string]):void pr = c.onPlayRow
+    card.on_click(func() { if pr != null { pr(r0) } })
+    return card
+}
+
+// ---------------- 在线听众：圆头像 + 昵称 ----------------
+func listeners_panel(SquareCtx c, float w): VBox {
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: w, h: 268, pad_x: 18, pad_y: 14, spacing: 8,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    HBox head = SDL3.createHBox({x: 0, y: 0, w: w - 36.0, h: 28, pad_x: 0, pad_y: 0, spacing: 8})
+    head.add(ui.lbl("在线听众", 15, TXT, true), {grow: 1, shrink: 1, align: 1})
+    head.add(ui.lbl(_str(c.users.len()) + " 人 · 点开看他最近在听", 10, TXT_DIM, false),
+             {grow: 0, shrink: 0, basis: 150, align: 2})
+    p.add(head, {grow: 0, shrink: 0, basis: 28, align: 3})
+
+    if c.users.len() == 0 {
+        p.add(ui.lbl("还没有其他用户在听歌", 12, TXT_DIM, false), {grow: 0, shrink: 0, basis: 30, align: 1})
+        p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        return p
+    }
+
+    // 一排 6 个（不够就少放；**不做横向滚动** —— 参考图也是一排到底 ✓）
+    HBox row = SDL3.createHBox({x: 0, y: 0, w: w - 36.0, h: 108, pad_x: 0, pad_y: 8, spacing: 4})
+    int n = if c.users.len() < 6 then c.users.len() else 6
+    float cellW = (w - 36.0 - 4.0 * _float(n - 1)) / _float(n)
+    for 0 : n - 1 to i {
+        row.add(user_cell(c.users[i], cellW, c), {grow: 0, shrink: 0, basis: cellW, align: 1})
+    }
+    p.add(row, {grow: 0, shrink: 0, basis: 108, align: 3})
+
+    // 下面补一行"他们最近在听"的汇总小字（数据少时画面不至于空 ✓）
+    //   ⚠ feed 的行格式是 [uid, 昵称, aver, kind, 歌名, 歌手, ts] —— 歌名在**索引 4**，
+    //     别用 row_title()（那是榜单行的口径，会取到昵称 ✗）
+    if c.feed.len() > 0 {
+        Array[string] f0 = c.feed[0]
+        string t0 = if f0.len() > 4 then f0[4] else ""
+        string a0 = if f0.len() > 5 then f0[5] else ""
+        p.add(ui.lblFit("最近：" + t0 + " · " + a0, 11, TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 20, align: 0})
+    }
+    p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+    return p
+}
+
+func user_cell(Array[string] u, float cw, SquareCtx c): VBox {
+    string nm = u[1]
+    float d = 56.0
+    if d > cw - 6.0 { d = cw - 6.0 }
+    VBox cell = SDL3.createVBox({x: 0, y: 0, w: cw, h: 100, pad_x: 0, pad_y: 0, spacing: 6})
+    AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: d, h: d})
+    // 兜底：粉色圆 + 昵称首字（没头像的用户也好看；与侧栏账号入口同一套观感 ✓）
+    Button fb = SDL3.createButton({text: if nm != "" then nm.slice(0, 0) else "?",
+                                   w: d, h: d, radius: d / 2.0, font_size: d * 0.38,
+                                   bg_color: ACCENT, hover_color: ACCENT,
+                                   text_color: #FFFFFFFF,
+                                   padding: 0.0, border: false, shadow: false})
+    wrap.add(fb, {left: 0, top: 0, w: d, h: d})
+    ImageView iv = SDL3.createImageView({w: d, h: d, radius: d / 2.0, bg_color: TRANS,
+                                         image_path: avatar_path(u[0], u[2])})
+    iv.set_visible(avatar_path(u[0], u[2]) != "")
+    wrap.add(iv, {left: 0, top: 0, w: d, h: d})
+    string uid = u[0]
+    func(string, string):void ou = c.onOpenUser
+    fb.on_click(func() { if ou != null { ou(uid, nm) } })
+    // 头像回信后贴图（key = "uid_aver"，与 Player 侧登记表同一口径 ✓）
+    func(ImageView, string):void ta = c.onTrackAvatar
+    if ta != null { ta(iv, uid + "_" + u[2]) }
+    cell.add(wrap, {grow: 0, shrink: 0, basis: d, align: 1})
+    cell.add(ui.lblFit(nm, 11, TXT, false), {grow: 0, shrink: 0, basis: 17, align: 1})
+    cell.add(ui.lbl("听 " + u[3] + " · 下 " + u[4], 9, TXT_DIM, false), {grow: 0, shrink: 0, basis: 14, align: 1})
+    return cell
+}
+
+// ---------------- 广场动态（谁在听什么）----------------
+func feed_panel(SquareCtx c, float w): VBox {
+    int n = c.feed.len()
+    float pw = w - _float(_int(c.pad) * 2)
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: pw, h: _float(FEED_H),
+                              pad_x: 18, pad_y: 14, spacing: 6,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    HBox head = SDL3.createHBox({x: 0, y: 0, w: pw - 36.0, h: 26,
+                                 pad_x: 0, pad_y: 0, spacing: 8})
+    head.add(ui.lbl("广场动态", 15, TXT, true), {grow: 0, shrink: 0, basis: 80, align: 1})
+    head.add(ui.lbl("大家刚刚在听 / 在下载", 10.5, TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
+    p.add(head, {grow: 0, shrink: 0, basis: 26, align: 3})
+    if n == 0 {
+        p.add(ui.lbl("还没有动态 · 有人听歌就会出现在这里", 12, TXT_DIM, false),
+              {grow: 0, shrink: 0, basis: 30, align: 1})
+        return p
+    }
+    // 动态流也套 ScrollView：服务端一次给 12 条，可视 6 条，多出来的滚着看（照播放列表浮层 ✓）
+    float iw = pw - 36.0 - 10.0
+    ScrollView sv = SDL3.createScrollView({x: 0, y: 0, w: pw - 36.0, h: _float(FEED_LIST_H),
+                                           smooth: true, bg_color: TRANS, border: false, bar_w: 6.0,
+                                           bar_color: #C9A9B880, bar_hover_color: #B98FA0B0})
+    VBox list = SDL3.createVBox({x: 0, y: 0, w: iw, h: 30, pad_x: 0, pad_y: 0, spacing: 6})
+    for 0 : n - 1 to i {
+        list.add(feed_row(c.feed[i], c, iw), {grow: 0, shrink: 0, basis: 46, align: 3})
+    }
+    sv.set_content(list)
+    p.add(sv, {grow: 1, shrink: 1, align: 3})
+    return p
+}
+
+func feed_row(Array[string] f, SquareCtx c, float w): Card {
+    string uid = f[0]
+    string nm = f[1]
+    string aver = f[2]
+    string kind = f[3]
+    string title = f[4]
+    string artist = f[5]
+    // 整行 = Card（hover 底色 + 整卡点击都由它负责，不用再叠透明 Button ✓）
+    Card card = SDL3.createCard({x: 0, y: 0, w: w, h: 46, bare: true, radius: 12,
+                                 bg_color: #FFFFFF9E, hover_color: HOVER_ROW,
+                                 content_pad: 7, content_click_through: true, hover_lift: 0.0})
+    HBox r = SDL3.createHBox({x: 0, y: 0, w: w - 14.0, h: 32, pad_x: 2, pad_y: 0, spacing: 12})
+    // 头像（32 圆；没图就用首字圆）
+    float d = 32.0
+    AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: d, h: d})
+    Button fb = SDL3.createButton({text: if nm != "" then nm.slice(0, 0) else "?",
+                                   w: d, h: d, radius: d / 2.0, font_size: 13,
+                                   bg_color: ACCENT, hover_color: ACCENT, text_color: #FFFFFFFF,
+                                   padding: 0.0, border: false, shadow: false})
+    wrap.add(fb, {left: 0, top: 0, w: d, h: d})
+    string ap = avatar_path(uid, aver)
+    ImageView iv = SDL3.createImageView({w: d, h: d, radius: d / 2.0, bg_color: TRANS,
+                                         image_path: ap})
+    iv.set_visible(ap != "")
+    wrap.add(iv, {left: 0, top: 0, w: d, h: d})
+    func(ImageView, string):void ta = c.onTrackAvatar
+    if ta != null { ta(iv, uid + "_" + aver) }
+    r.add(wrap, {grow: 0, shrink: 0, basis: d, align: 1})
+
+    r.add(ui.lbl(nm, 12, TXT, true), {grow: 0, shrink: 0, basis: 90, align: 1})
+    string verb = if kind == "download" then "刚刚下载" else "正在播放"
+    r.add(ui.lbl(verb, 11, if kind == "download" then TXT_DIM else ACCENT, false),
+          {grow: 0, shrink: 0, basis: 64, align: 1})
+    r.add(ui.lblFit(title, 12.5, TXT, false), {grow: 1, shrink: 1, align: 1})
+    r.add(ui.lblFit(artist, 10.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 130, align: 1})
+    Label when = ui.lbl(ago(f[6]), 10, TXT_DIM, false)
+    when.set_align(2)
+    r.add(when, {grow: 0, shrink: 0, basis: 72, align: 1})
+    card.set_content(r)
+    // 点哪里都是"看这个人的主页"（`content_click_through` 保证内容不拦点击 ✓）
+    func(string, string):void ou = c.onOpenUser
+    card.on_click(func() { if ou != null { ou(uid, nm) } })
+    return card
+}
+
+// ---------------- 小工具 ----------------
+// 提示卡（未登录 / 失败 / 加载中都用它，观感统一 ✓）
+func notice(string title, string sub, float w, string btnText, func():void act): VBox {
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: w - 48.0, h: 150, pad_x: 24, pad_y: 24, spacing: 10,
+                              bg_color: PANEL, bg_radius: 18, clip: true})
+    p.add(ui.lbl(title, 16, TXT, true), {grow: 0, shrink: 0, basis: 26, align: 1})
+    p.add(ui.lbl(sub, 12, TXT_MID, false), {grow: 0, shrink: 0, basis: 24, align: 1})
+    if act != null and btnText != "" {
+        Button b = SDL3.createButton({text: btnText, w: 96, h: 30, radius: 15, font_size: 12,
+                                      bg_color: ACCENT, hover_color: #F08CB0FF, text_color: #FFFFFFFF})
+        b.on_click(func() { act() })
+        p.add(b, {grow: 0, shrink: 0, basis: 30, align: 1})
+    }
+    p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+    return p
+}
+
+func chip(string t, float w): Label {
+    Label l = SDL3.createLabel({text: t, font_size: 10, text_color: TXT_MID})
+    return l
+}
+
+// 封面：有缓存就用真图，没有先放音符占位（回信到了由 Player 就地 set_image ✓）
+func cover_path(string sid): string {
+    if sid == "" { return ui.ico("music.png") }
+    string p = dr.join(ui.coverCacheDir(), cover.cache_name(sid, "120"))
+    if fs.exists(p) { return p }
+    return ui.ico("music.png")
+}
+
+// 头像：**只查缓存**（下载交给工作线程，UI 线程绝不能等网络 ✓）
+func avatar_path(string uid, string aver): string {
+    if uid == "" or aver == "" or aver == "0" { return "" }
+    string p = dr.join(ui.cacheRoot(), "avatars", uid + "_" + aver + ".png")
+    if fs.exists(p) { return p }
+    return ""
+}
+
+// 相对时间：动态流右侧那列
+func ago(string tsS): string {
+    int ts = _int(tsS)
+    if ts <= 0 { return "" }
+    int d = _int(tm.now()) - ts
+    if d < 60 { return "刚刚" }
+    if d < 3600 { return _str(d / 60) + " 分钟前" }
+    if d < 86400 { return _str(d / 3600) + " 小时前" }
+    return _str(d / 86400) + " 天前"
+}
+
+// 榜单行取值（行格式 [sid, 歌名, 歌手, 源, 次数]）
+func row_sid(Array[string] r): string { return if r.len() > 0 then r[0] else "" }
+func row_title(Array[string] r): string { return if r.len() > 1 then r[1] else "未知歌曲" }
+func row_artist(Array[string] r): string { return if r.len() > 2 then r[2] else "" }
+func row_source(Array[string] r): string {
+    string s = if r.len() > 3 then r[3] else ""
+    if s == "" { return "本地" }
+    return s
+}
+func row_n(Array[string] r): string { return if r.len() > 4 then r[4] else "0" }

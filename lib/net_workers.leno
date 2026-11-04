@@ -654,3 +654,12 @@ export func square_fetch(acc.Account a, Channel ch) {
     var d = acc.square(a)
     if d == null { ch.send([null]) } else { ch.send([d]) }
 }
+
+// 广场头像（工作线程）：下载一个用户的头像 → 回 `[key, 本地路径]`
+//   key = "uid_aver"（与页面登记表同口径 ⇒ UI 侧按 key 找到控件就地贴图 ✓）
+//   ⚠ 必须走线程：`avatar_path` 内部是**同步 HTTP**，UI 线程调它会把界面冻住
+//     （一排 6 个头像 ≈ 几百毫秒，肉眼就是"点进广场卡一下" ✗）
+export func square_avatar(acc.Account a, string uid, string aver, string cacheDir, Channel ch) {
+    string p = acc.avatar_path(a.base, _int(uid), _int(aver), cacheDir)
+    ch.send([uid + "_" + aver, p])
+}

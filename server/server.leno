@@ -467,15 +467,42 @@ func api_stats(Dict req): Dict {
                       sources: srcs, top: top})
 }
 
+// 从并行数组里取前 lim 名 → [{sid,title,artist,source,n}]（选择排序；量级 ≤ 几千，够用 ✓）
+func top_rank(Array[string] keys, Array[string] titles, Array[string] artists,
+              Array[string] sources, Array[int] ns, int lim): Array[Dict] {
+    Array[Dict] out = []
+    Array[bool] used = []
+    for 0 : ns.len() - 1 to i { used.add(false) }
+    int n = if ns.len() < lim then ns.len() else lim
+    for 0 : n - 1 to t {
+        int best = -1
+        for 0 : ns.len() - 1 to i {
+            if used[i] { continue }
+            if best < 0 or ns[i] > ns[best] { best = i }
+        }
+        if best < 0 { break }
+        used[best] = true
+        out.add({sid: keys[best], title: titles[best], artist: artists[best],
+                 source: sources[best], n: ns[best]})
+    }
+    return out
+}
+
 // GET /api/square（需登录）→ 广场数据
-//   {topPlay:[{title,artist,source,n}], topDownload:[...], users:[{id,nickname,aver,plays,downloads}]}
+//   {topPlay:[{sid,title,artist,source,n}],
+//    topDownload / topDownloadToday / topDownloadWeek: 同形（全部 / 24h / 7d）,
+//    feed:[{uid,nickname,aver,kind,title,artist,ts}],      ← 最近动态（广场底部动态流）
+//    users:[{id,nickname,aver,plays,downloads}]}
 //   为什么要求登录：广场会把**其他用户**的昵称和听歌量摆出来（用户明确要求"登录才能看" ✓）
 //   ⚠ 聚合在内存里做（取最近 5000 条事件）—— 理由同 api_stats：`GROUP BY` 经 all() 拿回来是空
+//   ★ 2026-11-04 重做广场：客户端要"实时热播 / 热门下载（今天·本周）/ 在线听众 / 动态流"，
+//     ⇒ 这里一次把四块数据都算好（客户端不再自己拼时间窗口，口径只有一处 ✓）
 func api_square(Dict req): Dict {
-    var rows = all("SELECT uid, kind, sid, title, artist, source FROM events "
+    int nowTs = nowSec()
+    var rows = all("SELECT uid, kind, sid, title, artist, source, ts FROM events "
                    + "ORDER BY id DESC LIMIT 5000", [])
 
-    // ---- 按 sid + kind 计数（分离播放榜 / 下载榜）----
+    // ---- 按 sid + kind 计数（分离播放榜 / 下载榜；下载榜再分 全部 / 今天 / 本周）----
     Array[string] pKey = []
     Array[string] pTitle = []
     Array[string] pArtist = []
@@ -486,6 +513,8 @@ func api_square(Dict req): Dict {
     Array[string] dArtist = []
     Array[string] dSource = []
     Array[int] dN = []
+    Array[int] dDay = []      // 24h 内次数
+    Array[int] dWeek = []     // 7d 内次数
     // 每个用户的播放 / 下载计数（键 = uid 文本）
     Dict[string, int] uPlay = {}
     Dict[string, int] uDown = {}
@@ -495,6 +524,7 @@ func api_square(Dict req): Dict {
         string sid = _str(r.get("sid", ""))
         string kind = _str(r.get("kind", ""))
         string uidS = _str(r.get("uid", "0"))
+        int ts = _int(_str(r.get("ts", "0")))
         if kind == "play" {
             uPlay.set(uidS, uPlay.get(uidS, 0) + 1)
             int hit = -1
@@ -514,45 +544,24 @@ func api_square(Dict req): Dict {
             for 0 : dKey.len() - 1 to k { if dKey[k] == sid { hit = k } }
             if hit >= 0 {
                 dN[hit] = dN[hit] + 1
+                if ts >= nowTs - 86400 { dDay[hit] = dDay[hit] + 1 }
+                if ts >= nowTs - 604800 { dWeek[hit] = dWeek[hit] + 1 }
             } else {
                 dKey.add(sid)
                 dTitle.add(_str(r.get("title", "")))
                 dArtist.add(_str(r.get("artist", "")))
                 dSource.add(_str(r.get("source", "")))
                 dN.add(1)
+                dDay.add(if ts >= nowTs - 86400 then 1 else 0)
+                dWeek.add(if ts >= nowTs - 604800 then 1 else 0)
             }
         }
     }
 
-    // ---- 取前 10（选择排序）----
-    Array[Dict] topPlay = []
-    Array[bool] usedP = []
-    for 0 : pN.len() - 1 to i { usedP.add(false) }
-    int limP = if pN.len() < 10 then pN.len() else 10
-    for 0 : limP - 1 to t {
-        int best = -1
-        for 0 : pN.len() - 1 to i {
-            if usedP[i] { continue }
-            if best < 0 or pN[i] > pN[best] { best = i }
-        }
-        if best < 0 { break }
-        usedP[best] = true
-        topPlay.add({title: pTitle[best], artist: pArtist[best], source: pSource[best], n: pN[best]})
-    }
-    Array[Dict] topDown = []
-    Array[bool] usedD = []
-    for 0 : dN.len() - 1 to i { usedD.add(false) }
-    int limD = if dN.len() < 10 then dN.len() else 10
-    for 0 : limD - 1 to t {
-        int best = -1
-        for 0 : dN.len() - 1 to i {
-            if usedD[i] { continue }
-            if best < 0 or dN[i] > dN[best] { best = i }
-        }
-        if best < 0 { break }
-        usedD[best] = true
-        topDown.add({title: dTitle[best], artist: dArtist[best], source: dSource[best], n: dN[best]})
-    }
+    Array[Dict] topPlay = top_rank(pKey, pTitle, pArtist, pSource, pN, 10)
+    Array[Dict] topDown = top_rank(dKey, dTitle, dArtist, dSource, dN, 10)
+    Array[Dict] topDownDay = top_rank(dKey, dTitle, dArtist, dSource, dDay, 10)
+    Array[Dict] topDownWeek = top_rank(dKey, dTitle, dArtist, dSource, dWeek, 10)
 
     // ---- 用户榜（按播放数降序，最多 20 个）----
     var uRows = all("SELECT id, username, nickname, aver FROM users ORDER BY id", [])
@@ -588,7 +597,44 @@ func api_square(Dict req): Dict {
                    plays: uPlays[best], downloads: uDowns[best]})
     }
 
-    return http.json({ok: true, topPlay: topPlay, topDownload: topDown, users: users})
+    // ---- 动态流：最近 12 条事件 + 对应用户昵称/头像版本（广场底部「谁在听什么」）----
+    //   昵称/aver 直接从上面的 uRows 里查（就地线性查：用户数是个位数，别为它再建索引 ✓）
+    //   ★ 两个"去噪"规则（2026-11-04 实测：不这样会连出 6 条同一个人的同一批操作 ✗）：
+    //     ① 同一用户最多 2 条 —— 动态流要看"很多人在听"，不是某个人的播放历史
+    //     ② 同 (用户, kind, sid) 只留最新一条 —— 反复听同一首不必刷屏
+    Array[Dict] feed = []
+    Dict[string, int] uSeen = {}
+    string dupKey = "|"
+    for 0 : rows.len() - 1 to i {
+        if feed.len() >= 12 { break }
+        var r = rows[i]
+        string uidS = _str(r.get("uid", "0"))
+        string kindS = _str(r.get("kind", ""))
+        string sidS = _str(r.get("sid", ""))
+        string nick = ""
+        int aver = 0
+        for 0 : uIds.len() - 1 to k {
+            if _str(uIds[k]) == uidS {
+                nick = uNames[k]
+                aver = uAvers[k]
+                break
+            }
+        }
+        if nick == "" { continue }
+        if uSeen.get(uidS, 0) >= 2 { continue }
+        string dk = "|" + uidS + "|" + kindS + "|" + sidS + "|"
+        if strings.has(dupKey, dk) { continue }
+        dupKey = dupKey + dk
+        uSeen.set(uidS, uSeen.get(uidS, 0) + 1)
+        feed.add({uid: uidS, nickname: nick, aver: aver,
+                  kind: kindS, sid: sidS,
+                  title: _str(r.get("title", "")), artist: _str(r.get("artist", "")),
+                  ts: _int(_str(r.get("ts", "0")))})
+    }
+
+    return http.json({ok: true, topPlay: topPlay, topDownload: topDown,
+                      topDownloadToday: topDownDay, topDownloadWeek: topDownWeek,
+                      feed: feed, users: users})
 }
 
 // GET /api/user/:id（需登录）→ 某用户的公开资料 + 最近在听
