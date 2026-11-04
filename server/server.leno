@@ -27,6 +27,7 @@ import "HTTP" as http
 import "Crypto" as crypto
 import "UUID" as uuid
 import "sqlite3" as sqlite3
+import "./admin_page.leno" as adminpg
 use sqlite3.Statement
 
 const VERSION = "0.1.1"
@@ -184,6 +185,12 @@ func plcover_dir(): string { return dirs.join(dirs.join(dirs.script_dir(), "data
 func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
 func err401(string msg): Dict { return http.jsonStatus(401, {ok: false, error: msg}) }
 func err403(string msg): Dict { return http.jsonStatus(403, {ok: false, error: msg}) }
+
+// GET /admin → 管理面板页面（HTML 在 admin_page.leno 里，单独一个文件 ✓）
+//   页面与 /api/* **同源** ⇒ 浏览器不会发跨域预检，也就不需要本地代理了
+func api_admin_page(Dict req): Dict {
+    return http.html(adminpg.html())
+}
 func err409(string msg): Dict { return http.jsonStatus(409, {ok: false, error: msg}) }
 
 // 请求体按 JSON 解析；坏 JSON / 空 body ⇒ 空 Dict（调用方按"字段缺失"统一回 400）
@@ -1353,6 +1360,78 @@ func promote_admins() {
     }
 }
 
+// ★ 2026-11-04：从 `<服务端目录>/admin.json` 读管理员账号 —— 没有就**自动创建**
+//   为什么加：`ARIA_ADMIN` 是环境变量，换机器/换人部署时经常忘了设 ⇒ 服务端起来了但没人能进后台 ✗
+//   现在改成"配置文件优先"：
+//     {
+//       "username": "cheng8214",
+//       "password": "至少 6 位",
+//       "question": "找回密码",     ← 可选（注册要求有密保，这里给默认值）
+//       "answer": "无"              ← 可选
+//     }
+//   · 文件不存在 ⇒ 生成一份空模板（填完重启即生效）
+//   · 账号不存在 ⇒ 直接建号并给 role=1（跳过注册的密保校验，密码照样加盐哈希 ✓）
+//   · 账号已存在 ⇒ 只把 role 提成 1，**不改密码**（避免每次重启把用户改过的密码顶掉）
+//   ⚠ 文件里是明文密码 ⇒ 别提交进仓库、别放到公开目录
+func ensure_admin_from_json() {
+    string p = dirs.join(dirs.script_dir(), "admin.json")
+    if not files.exists(p) {
+        try {
+            files.write(p, "{\n  \"username\": \"\",\n  \"password\": \"\",\n"
+                         + "  \"question\": \"找回密码\",\n  \"answer\": \"\"\n}\n")
+            print("[admin] 已生成模板 " + p + " —— 填 username / password 后重启生效")
+        } catch e0 {
+            print("[admin] 生成 admin.json 失败：" + _str(e0))
+        }
+        return
+    }
+    string uname = ""
+    string pass = ""
+    string q = "找回密码"
+    string ans = "无"
+    try {
+        var d = jsons.decode(files.read(p)) as Dict
+        if d != null {
+            uname = _str(d.get("username", "")).trim()
+            pass = _str(d.get("password", ""))
+            string q0 = _str(d.get("question", "")).trim()
+            string a0 = _str(d.get("answer", "")).trim()
+            if q0 != "" { q = q0 }
+            if a0 != "" { ans = a0 }
+        }
+    } catch e {
+        print("[admin] admin.json 解析失败（按没配置处理）：" + _str(e))
+        return
+    }
+    if uname == "" or pass == "" {
+        print("[admin] admin.json 里 username / password 为空 ⇒ 跳过（管理员仍可用 ARIA_ADMIN 配置）")
+        return
+    }
+    if not validName(uname) {
+        print("[admin] admin.json 的用户名不合法（需 3-20 位字母/数字/下划线）：" + uname)
+        return
+    }
+    if pass.byte_len() < 6 {
+        print("[admin] admin.json 的密码太短（至少 6 位）⇒ 跳过")
+        return
+    }
+    var ex = first("SELECT id, role FROM users WHERE username = ?", [uname])
+    if ex.len() == 0 {
+        string salt = uuid.short(16)
+        string asalt = uuid.short(16)
+        int now = nowSec()
+        run("INSERT INTO users(username, salt, kdf, pass_hash, created, last_login, q, a_salt, a_hash, role) "
+            + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            [uname, salt, KDF_TAG, hashPass(salt, pass), now, now, q, asalt, hashPass(asalt, ans)])
+        print("[admin] 已按 admin.json 创建管理员：" + uname)
+    } else {
+        if _int(_str(ex.get("role", "0"))) != 1 {
+            run("UPDATE users SET role = 1 WHERE username = ?", [uname])
+        }
+        print("[admin] admin.json 指定的账号已是管理员：" + uname)
+    }
+}
+
 // 当前请求者是不是管理员（`req["user"]` 由鉴权中间件写入 ✓）
 func is_admin_req(Dict req): bool {
     string name = _str(req.get("user", ""))
@@ -1477,7 +1556,8 @@ main() {
     GDB.busyTimeout(3000)
     backup_db(dbPath)             // 每次启动先留一份（保留最近 10 份 ✓）
     init_schema()
-    promote_admins()              // ARIA_ADMIN 里的账号提成管理员（已存在才提 ✓）
+    ensure_admin_from_json()      // admin.json 指定管理员；没有就自动建号（★ 优先于环境变量）
+    promote_admins()              // 兼容老办法：ARIA_ADMIN 环境变量里的账号也提成管理员 ✓
 
     var app = http.newApp()
     http.auth(app, auth_check)            // 只注册一次；路由标 auth: true 即可
@@ -1506,6 +1586,7 @@ main() {
         {method: "GET",  path: "/api/playliststats",    handler: api_playlist_stats, auth: true},
         {method: "POST", path: "/api/playlist/unshare", handler: api_playlist_unshare, auth: true},
         // ★ 2026-11-04：管理后台（全部要求 role=1）
+        {method: "GET",  path: "/admin",                     handler: api_admin_page},
         {method: "GET",  path: "/api/admin/stats",           handler: api_admin_stats, auth: true},
         {method: "GET",  path: "/api/admin/users",           handler: api_admin_users, auth: true},
         {method: "POST", path: "/api/admin/user/delete",     handler: api_admin_user_delete, auth: true},
@@ -1519,7 +1600,7 @@ main() {
         {method: "POST", path: "/api/playlist/comment/del", handler: api_playlist_comment_del, auth: true}
     ])
     print("路由注册：" + _str(n) + " 条")
-    if n != 31 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+    if n != 32 { print("路由注册异常：只成功 " + _str(n) + " 条") }
 
     print("Aria 服务端 v" + VERSION + "  库：" + dbPath)
     print("  监听 http://" + host + ":" + _str(port))

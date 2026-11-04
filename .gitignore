@@ -25,3 +25,6 @@ admin/*.log
 admin/*.err
 client.log
 client.err
+
+# 管理员账号密码（明文，别进仓库）
+server/admin.json
