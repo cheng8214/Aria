@@ -11,6 +11,14 @@ import dirs
 export const string VERSION = "0.1.1"
 export const int TOKEN_TTL = 30 * 24 * 3600      // token 30 天（桌面端"记住我"，不用天天登）
 export const int RL_LIMIT = 20                   // 同一 IP / 每分钟允许的登录+注册次数
+// 同一**账号** / 每分钟允许的登录+注册尝试次数
+//   ★ 2026-11-05 加：只有 IP 桶时，一个人爆破某个账号会把这个账号锁死，
+//     反代把所有请求算成一个 IP 时更会**连坐所有人**（用户实测 ✗）
+export const int RL_USER_LIMIT = 30
+// ★ 2026-11-05 兜底：反代**没**透传真实 IP 时，所有请求共享一个桶
+//   ⇒ 仍按 20/分钟就会"一封全站"（用户实测的正是这个场景 ✗）
+//   ⇒ 共享来源时把 IP 桶放宽到 200/分钟，主要防护交给账号桶（30/分钟/账号）
+export const int RL_SHARED_LIMIT = 200
 export const string KDF_TAG = "sha256-1"         // 密码方案标识（换算法时靠它做迁移）
 
 // 数据根目录：库 / 头像 / 歌单封面 / 安全日志 / 备份全在 <服务端目录>/data 下

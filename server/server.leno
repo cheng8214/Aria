@@ -1,22 +1,31 @@
-// server.leno — Aria 账号服务端入口（2026-11-05 按功能拆分后只剩启动流程）
+// server.leno — Aria 账号服务端入口（2026-11-05 拆分为多文件 + 线程池）
 // ----------------------------------------------------------------------------
 // 跑法（开发机）：
-//   d:\CLeno\Leno\build\leno.exe server\server.leno                    // 127.0.0.1:8090
-//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090               // 换端口
-//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090 0.0.0.0       // 允许内网穿透直连
+//   d:\CLeno\Leno\build\leno.exe server\server.leno                       // 127.0.0.1:8090, 4 workers
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090                  // 换端口
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090 0.0.0.0          // 允许直连
+//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090 127.0.0.1 8      // 8 个 worker
+//   ARIA_WORKERS=8 d:\CLeno\Leno\build\leno.exe server\server.leno        // 环境变量同上
 //
 // 数据库：data/aria.db（首启自动建表，无需手工初始化）
 //
 // 目录结构（按功能拆的，依赖方向单向：cfg ← util ← db ← auth ← api_* ← routes）：
 //   cfg.leno          常量 + data/ 路径
 //   util.leno         时间 / 安全整数解析 / 响应 / 安全日志 / 限流中间件
-//   db.leno           SQLite 连接 + SQL 小工具 + 建表 + 启动备份
+//   db.leno           SQLite 连接（**每线程一份**）+ SQL 小工具 + 建表 + 启动备份
 //   auth.leno         密码哈希 / token / 鉴权检查器
 //   api_account.leno  健康检查 / 注册 / 登录 / 找回 / 资料 / 头像
 //   api_report.leno   听歌上报 / 个人统计 / 广场 / 用户主页
 //   api_playlist.leno 歌单分享 / 列表 / 详情 / 封面 / 点赞 / 评论
 //   api_admin.leno    管理后台接口 + 管理员身份（admin.json / ARIA_ADMIN）
 //   routes.leno       路由表
+//
+// 并发模型（★ 2026-11-05 起：线程池）：
+//   `http.serveWorkers` —— 主线程只 accept，把连接 fd 交给 N 个 worker 线程处理。
+//   Leno 的线程是**隔离 VM**（独立 GC/堆），所以两条硬约束：
+//     ① 路由表里存的是 handler 闭包 ⇒ **app 必须在 worker 线程内构建**（buildApp 在 workerMain 里调）
+//     ② sqlite3 句柄是 Ptr，**不能跨线程** ⇒ 每个 worker 自己 open 一份（db.openWorker）
+//   另外模块级 `var` 是所有线程同一份且无锁 ⇒ 限流桶改成 `threads.local_*`（见 util.leno）✓
 //
 // 为什么这样设计：
 //   · 鉴权走 **Bearer token**：桌面客户端没有浏览器 cookie 语境，也不该有 CSRF 问题；
@@ -25,11 +34,10 @@
 //     真正该用 PBKDF2/argon2，而 LenoCrypto 目前没有（README 里列为「待收录」）。
 //     ⇒ 表里连 `kdf` 一起存，将来换算法时按 kdf 值做**逐用户迁移**，不用清库重注册 ✓
 //   · 所有 SQL 一律 `?` 占位 + 绑定（见 db.run/all/first），用户名/密码里带 `'` `--` 都只是数据
-//   · 单线程 `http.serve`：先求正确与好调试（用户量是"自己 + 朋友"）。
-//     要换 `serveWorkers` 时有一条硬约束 —— **每个 worker 必须自己 open 一份 DB**
-//     （sqlite3 句柄是 Ptr，不能跨线程），且 db 模块里的 GDB 得改成线程局部
+//   · 日志仍是单行 print（C 的 write 是行原子的），多线程下可能交错但不会撕行
 
 import dirs
+import threads
 import "HTTP" as http
 import "./cfg.leno" as cfg
 import "./util.leno" as util
@@ -38,17 +46,43 @@ import "./auth.leno" as auth
 import "./api_admin.leno" as admin
 import "./routes.leno" as routes
 
+// 构建本线程的 app（路由表里的 handler 是闭包 ⇒ 只能建在**使用它的线程**的堆上）
+func buildApp(): Dict {
+    var app = http.newApp()
+    http.auth(app, auth.auth_check)   // 每个线程一份，无需共享
+    http.before(app, util.guard)
+    var n = routes.install(app)
+    if n != 32 { print("[warn] 路由注册异常：只成功 " + _str(n) + " 条") }
+    return app
+}
+
+// worker 线程入口：必须是**具名模块函数**、arity 恰好 2（VM 直接调用，默认参数不会补）
+func workerMain(int idx, Channel conns): int {
+    if not db.openWorker() {
+        print("[db] worker " + _str(idx) + " 打不开数据库，线程退出")
+        return 0
+    }
+    return http.workerLoop(buildApp(), conns)
+}
+
 main() {
     db.initialize()
     var args = _args()
     int port = 8090
     string host = "127.0.0.1"
+    int workers = 4
     if args.len() > 0 { port = util.to_int(_str(args[0]), 8090) }
     if args.len() > 1 { host = _str(args[1]) }
+    var wEnv = _env("ARIA_WORKERS")
+    if wEnv != null and _str(wEnv).trim() != "" { workers = util.to_int(_str(wEnv), 4) }
+    if args.len() > 2 { workers = util.to_int(_str(args[2]), workers) }
+    if workers < 1 { workers = 1 }
+    if workers > 64 { workers = 64 }
 
     string dbDir = cfg.data_dir()
     dirs.mkdir_p(dbDir)
     string dbPath = dirs.join(dbDir, "aria.db")
+    db.configure(dbPath)
     if not db.openDb(dbPath) {
         print("打开数据库失败：" + db.errmsg())
         return
@@ -59,16 +93,21 @@ main() {
     admin.ensure_admin_from_json()    // admin.json 指定管理员；没有就自动建号（★ 优先于环境变量）
     admin.promote_admins()            // 兼容老办法：ARIA_ADMIN 环境变量里的账号也提成管理员 ✓
 
-    var app = http.newApp()
-    http.auth(app, auth.auth_check)   // 只注册一次；路由标 auth: true 即可
-    http.before(app, util.guard)
-    var n = routes.install(app)
-    print("路由注册：" + _str(n) + " 条")
-    if n != 32 { print("路由注册异常：只成功 " + _str(n) + " 条") }
+    util.configure(workers)           // 限流配额按线程数摊分（总配额不变）
+    var app = buildApp()              // 主线程这份只当 running 开关 + 打印路由数
+    Array routeArr = app["routes"] as Array
+    print("路由注册：" + _str(routeArr.len()) + " 条")
+    if routeArr.len() != 32 { print("路由注册异常：只成功 " + _str(routeArr.len()) + " 条") }
 
     print("Aria 服务端 v" + cfg.VERSION + "  库：" + dbPath)
-    print("  监听 http://" + host + ":" + _str(port))
+    print("  监听 http://" + host + ":" + _str(port) + "   worker 线程：" + _str(workers))
+    // 反代部署时**必须**能看到这一行：受信代理才会去读 X-Forwarded-For，
+    //   名单外的请求一律只看 remote（否则谁都能伪造头绕过限流 ✗）
+    Array[string] tp = util.trust_proxies()
+    string tps = ""
+    for tp to one { tps = tps + (if tps == "" then "" else ",") + one }
+    print("  受信代理：[" + (if tps == "" then "无（只用 remote）" else tps) + "]  ← ARIA_TRUST_PROXY")
     print("  试一下：curl http://127.0.0.1:" + _str(port) + "/health")
-    var r = http.serve(app, host, port)
+    var r = http.serveWorkers(app, host, port, workers, workerMain)
     if not (r["ok"] as bool) { print("启动失败：" + _str(r.get("err", ""))) }
 }

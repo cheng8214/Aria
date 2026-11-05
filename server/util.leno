@@ -8,6 +8,7 @@ import times
 import dirs
 import files
 import jsons
+import threads
 import "HTTP" as http
 import "./cfg.leno" as cfg
 
@@ -18,11 +19,15 @@ export func nowSec(): int { return _int(times.now()) }
 //   还往控制台打一整段调用栈（2026-11-05 实测：`GET /api/playlist/songs` 把日志刷满）。
 //   而 URL 段 / query / body 全是外部输入 —— 扫描器、旧版客户端、手抖都会送来非数字，
 //   这类请求的正确答案是 400/404，不是 500。
+//
+//   语言里本来就有**宽容版** `_int_or(v, 默认)`（失败给默认值，不抛异常）⇒ 直接用它，
+//   不用自己包 try/catch。这里只额外补两件事：
+//     · `_int_or` **不 trim**（`" 7 "` 会返回默认值），而请求里带空格很常见 ⇒ 先 trim ✓
+//     · 默认值别传负数：`_int_or("-1", -1)` 分不清"解析成功"还是"失败"（本文件的默认值都是 0/12/50… ✓）
+//   ⚠ `as int` 不是这条路：编译器会拦「as 不做字符串解析：string 无法 as int」
 //   ⚠ 只用于请求侧；库里的值是我们自己写进去的，仍可直接 _int()
 export func to_int(string s, int def): int {
-    string t = s.trim()
-    if t == "" { return def }
-    try { return _int(t) } catch e { return def }
+    return _int_or(s.trim(), def)
 }
 
 // ==================== 响应助手 ====================
@@ -52,17 +57,109 @@ export func be32(Array[int] b, int off): int {
 }
 
 // ==================== 请求来源 ====================
-// `remote` 是 "ip:port" ⇒ 取第一段。
-// ★ 2026-11-04 修**限流可绕过**：每次新建连接端口都不同 ⇒ 桶按端口分裂，
-//   等于每个请求各算一次，限流形同虚设（压力测试实测：30 个并发注册全部放行；
-//   而串行复用连接时第 19 个才开始 429 ✗）。
-//   ⇒ 取第一个 ':' 之前的部分当 IP（IPv4 足够；IPv6 的 [::1]:port 也能兜到 '[' 段）
+// ★ 2026-11-05 修**反代连坐**（用户实测）：反向代理转发后所有请求的 `remote`
+//   都是 127.0.0.1 ⇒ 限流桶只剩一个 ⇒ 一个人爆破就把**所有用户**一起封 1 分钟 ✗
+//   ⇒ 只有 remote 是**受信代理**时才读 X-Forwarded-For / X-Real-IP；
+//     直连部署时 remote 是公网 IP（不在名单里），伪造这两个头一律无效 ✓
+//
+// 信任名单来自环境变量 `ARIA_TRUST_PROXY`（逗号分隔 IP），默认 "127.0.0.1,::1"
+//   （本机反代是最常见部署）；写 "none" 关闭，全部只看 remote。
+//   ⚠ 四层转发（frp tcp / iptables DNAT）不会带这两个头 —— 那种部署拿不到真实 IP，
+//     要么改七层反代，要么上游开 PROXY protocol。
+
+// 把 "1.2.3.4:5678" / "[::1]:5678" / "::1" / " 1.2.3.4 " 归一成纯 IP；非法 ⇒ ""
+export func clean_ip(string s): string {
+    string t = s.trim()
+    if t == "" or t.byte_len() > 64 { return "" }
+    // [::1]:8080 → ::1
+    if t.has("[") and t.has("]") {
+        int a = t.find("[")
+        int b = t.find("]")
+        if a >= 0 and b > a { t = t.slice(a + 1, b - 1) }
+    }
+    var bs = t.to_bytes()
+    // 数冒号、找最后一个冒号：IPv4:port 只有一个冒号且尾部全数字 ⇒ 砍掉端口
+    int colons = 0
+    int last = -1
+    for 0 : bs.len() - 1 to i {
+        if bs[i] == 58 { colons = colons + 1; last = i }
+    }
+    if colons == 1 and last > 0 and last < bs.len() - 1 {
+        bool allnum = true
+        for last + 1 : bs.len() - 1 to i {
+            if bs[i] < 48 or bs[i] > 57 { allnum = false }
+        }
+        if allnum { t = t.byte_slice(0, last - 1) }
+    }
+    // 字符集白名单：0-9 a-f A-F . :  —— 挡住"把整段请求头塞进日志/限流键"
+    if t == "" or t.byte_len() > 45 { return "" }
+    for t.to_bytes() to ch {
+        if ch >= 48 and ch <= 57 { continue }
+        if ch >= 97 and ch <= 102 { continue }
+        if ch >= 65 and ch <= 70 { continue }
+        if ch == 46 or ch == 58 { continue }
+        return ""
+    }
+    return t
+}
+
+export func trust_proxies(): Array[string] {
+    var raw = _env("ARIA_TRUST_PROXY")
+    string s = if raw == null then "127.0.0.1,::1" else _str(raw).trim()
+    Array[string] out = []
+    if s == "" or s == "none" { return out }
+    for s.split(",") to one {
+        string ip = clean_ip(_str(one))
+        if ip != "" { out.add(ip) }
+    }
+    return out
+}
+
+export func is_trusted_proxy(string ip): bool {
+    if ip == "" { return false }
+    for trust_proxies() to t {
+        if t == ip { return true }
+    }
+    return false
+}
+
+// XFF 形如 "客户端自报, 代理1, 代理2"（每跳向右追加）。
+//   ⇒ 从右往左取**第一个非受信地址**：它最靠近服务端、最难伪造 ✓
+//   （最左边那一段是客户端能随便写的，绝不能直接拿来当键）
+func pick_forwarded(string xff): string {
+    string out = ""
+    for xff.split(",") to one {
+        string ip = clean_ip(_str(one))
+        if ip == "" { continue }
+        if is_trusted_proxy(ip) { continue }
+        out = ip
+    }
+    return out
+}
+
 export func req_ip(Dict req): string {
-    string ip = _str(req.get("remote", ""))
-    Array[string] parts = ip.split(":")
-    if parts.len() > 0 { ip = _str(parts[0]) }
-    if ip == "" { ip = "unknown" }
-    return ip
+    string remote = clean_ip(_str(req.get("remote", "")))
+    if remote != "" and is_trusted_proxy(remote) {
+        string fwd = pick_forwarded(_str(http.header(req, "x-forwarded-for", "")))
+        if fwd != "" { return fwd }
+        string real = clean_ip(_str(http.header(req, "x-real-ip", "")))
+        if real != "" and not is_trusted_proxy(real) { return real }
+    }
+    if remote == "" { return "unknown" }
+    return remote
+}
+
+// 这次请求的来源是不是**共享**的（反代没透传真实 IP）？
+//   判断：remote 是受信代理，但 XFF / X-Real-IP 都没给出可用地址
+//   ⇒ 所有用户共用一个限流桶：必须放宽阈值 + 打一次警告，否则一封全站 ✗
+export func ip_shared(Dict req): bool {
+    string remote = clean_ip(_str(req.get("remote", "")))
+    if remote == "" { return false }
+    if not is_trusted_proxy(remote) { return false }
+    if pick_forwarded(_str(http.header(req, "x-forwarded-for", ""))) != "" { return false }
+    string real = clean_ip(_str(http.header(req, "x-real-ip", "")))
+    if real != "" and not is_trusted_proxy(real) { return false }
+    return true
 }
 
 // 看起来像在探注入 / XSS 的请求（只做**记录**，不拦截 —— 参数绑定已经挡住了 ✓）
@@ -106,16 +203,75 @@ export func sec_log(string kind, string detail) {
 
 // ==================== 登录 / 注册限流 ====================
 // 只盯"会写库 + 会被爆破"的两个接口；读接口不限（否则正常使用会被误伤）
-var RL = {}
-export func rl_hit(string ip): bool {
+//
+// ★ 2026-11-05：**两个桶**，任一超限就 429
+//   ① IP 桶（RL_LIMIT/分钟）：挡"同一个来源狂刷"
+//   ② 账号桶（RL_USER_LIMIT/分钟）：挡"换 IP 爆破同一个账号"，也保证反代
+//      拿不到真实 IP 时，被封的只是**被爆破的那个账号**，不会连坐所有人 ✓
+// ★ 2026-11-05 多线程：模块级 `var` 是**所有线程同一份且无锁**（Leno 的模块全局语义）
+//   ⇒ 计数桶必须放进 `threads.local_*`（每线程一份，不会并发写坏 Dict）。
+//   代价：阈值按线程数摊分 —— 总配额仍 ≈ 原值，不会因为多线程把防护稀释掉 ✓
+var RL_WORKERS = 1
+export func configure(int workers) { RL_WORKERS = if workers < 1 then 1 else workers }
+
+// 每线程分到的配额（向上取整，至少 1）
+export func per_thread(int limit): int {
+    int n = (limit + RL_WORKERS - 1) / RL_WORKERS
+    return if n < 1 then 1 else n
+}
+
+// 取**本线程**的计数桶（懒创建；超过 2000 键换一个新的，防止只增不减吃内存）
+export func bucket(string name): Dict {
+    if threads.local_has(name) {
+        var d = threads.local_get(name, null) as Dict
+        if d != null {
+            if d.len() > 2000 {
+                var nd = {}
+                threads.local_set(name, nd)
+                return nd
+            }
+            return d
+        }
+    }
+    var nd2 = {}
+    threads.local_set(name, nd2)
+    return nd2
+}
+
+var WARNED_SHARED = false        // "反代没透传 IP"只警告一次（否则每个请求都刷屏）
+export func rl_hit(string ip, int limit): bool {
     int win = nowSec() / 60
     string key = ip + "#" + _str(win)
-    int n = _int(_str(RL.get(key, 0)))
-    if n >= cfg.RL_LIMIT { return true }
-    RL.set(key, n + 1)
-    // 桶只增不减会吃内存 ⇒ 超过一定规模整体清空（限流精度损失几秒，无所谓）
-    if RL.len() > 4000 { RL = {} }
+    Dict b = bucket("rl_ip")
+    int n = _int(_str(b.get(key, 0)))
+    if n >= per_thread(limit) { return true }
+    b.set(key, n + 1)
     return false
+}
+
+export func rl_hit_user(string uname): bool {
+    if uname == "" { return false }
+    int win = nowSec() / 60
+    string key = uname.to_lower() + "#" + _str(win)
+    Dict b = bucket("rl_user")
+    int n = _int(_str(b.get(key, 0)))
+    if n >= per_thread(cfg.RL_USER_LIMIT) { return true }
+    b.set(key, n + 1)
+    return false
+}
+
+// 静默从 body 里取 username（只给账号桶用）。
+//   不用 body_json：那个解析失败会 print，攻击者发一堆坏 JSON 就把日志刷满 ✗
+func peek_username(Dict req): string {
+    string body = _str(req.get("body", ""))
+    if body == "" or body.byte_len() > 4096 { return "" }
+    try {
+        var d = jsons.decode(body) as Dict
+        if d != null { return _str(d.get("username", "")).trim() }
+    } catch e {
+        return ""                       // 坏 JSON ⇒ 不参与账号限流（IP 桶还在）
+    }
+    return ""
 }
 
 // 全局管道：访问日志 + 登录/注册限流（返回 null = 放行）
@@ -131,9 +287,24 @@ export func guard(Dict req): Dict {
         sec_log("SUSPICIOUS", "ip=" + ip + " " + m + " " + probe)
     }
     if p == "/api/login" or p == "/api/register" {
-        if rl_hit(ip) {
-            sec_log("RATE_LIMIT", "ip=" + ip + " " + m + " " + p)
+        // 反代没透传真实 IP ⇒ 所有请求同一个桶 ⇒ 放宽阈值（靠账号桶防爆破），只警告一次
+        bool shared = ip_shared(req)
+        int limit = if shared then cfg.RL_SHARED_LIMIT else cfg.RL_LIMIT
+        if shared and not WARNED_SHARED {
+            WARNED_SHARED = true
+            print("[warn] 反代未透传真实 IP（X-Forwarded-For / X-Real-IP 都为空）⇒ 所有请求"
+                + "共用来源 " + ip + "，IP 限流放宽到 " + _str(limit) + "/分钟。"
+                + "请在反代设置 X-Forwarded-For（追加模式）或 X-Real-IP")
+        }
+        if rl_hit(ip, limit) {
+            sec_log("RATE_LIMIT", "ip=" + ip + " " + m + " " + p + " scope=ip"
+                + (if shared then " shared=1" else ""))
             return http.jsonStatus(429, {ok: false, error: "请求太频繁，稍后再试"})
+        }
+        string un = peek_username(req)
+        if rl_hit_user(un) {
+            sec_log("RATE_LIMIT", "ip=" + ip + " user=" + un + " " + m + " " + p + " scope=user")
+            return http.jsonStatus(429, {ok: false, error: "该账号尝试太频繁，稍后再试"})
         }
     }
     return null

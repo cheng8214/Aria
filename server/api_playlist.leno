@@ -21,14 +21,15 @@ import "./util.leno" as util
 
 // ==================== 分享 ====================
 // 分享频率：同一用户每分钟最多 5 次（防刷屏把广场占满 —— 评论有 30 秒限制，分享原本没有）
-var SHARE_RL = {}
+//   ★ 2026-11-05：桶放进线程局部存储（模块级 dict 多线程并发写会写坏），
+//     配额同样按 worker 数分摊（总配额仍是 5/分钟）✓
 func share_rl_hit(int uid): bool {
     int win = util.nowSec() / 60
     string key = _str(uid) + "#" + _str(win)
-    int n = _int(_str(SHARE_RL.get(key, 0)))
-    if n >= 5 { return true }
-    SHARE_RL.set(key, n + 1)
-    if SHARE_RL.len() > 2000 { SHARE_RL = {} }
+    Dict b = util.bucket("rl_share")
+    int n = _int(_str(b.get(key, 0)))
+    if n >= util.per_thread(5) { return true }
+    b.set(key, n + 1)
     return false
 }
 
