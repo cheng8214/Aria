@@ -274,7 +274,9 @@ export func api_user_info(Dict req): Dict {
         for 0 : seen.len() - 1 to k { if seen[k] == sid { dup = true } }
         if dup { continue }
         seen.add(sid)
-        recent.add({title: _str(r.get("title", "")), artist: _str(r.get("artist", "")),
+        // ★ 2026-11-05：**带上 sid** —— 客户端要把「最近在听」做成可点击播放的表格，
+        //   没有 sid 就只能按歌名去搜（搜出来可能是别的版本 ✗）。events 表本来就有 sid ✓
+        recent.add({sid: sid, title: _str(r.get("title", "")), artist: _str(r.get("artist", "")),
                     source: _str(r.get("source", "")), ts: _int(_str(r.get("ts", "0")))})
         if recent.len() >= 20 { break }
     }
