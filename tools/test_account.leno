@@ -1,8 +1,10 @@
-// test_account.leno — 账号链路的端到端自检（会**真的**打服务端，需先起 server）
+// test_account.leno — 账号链路的端到端自检（会**真的**打服务端）
 //
 // 跑法：
-//   d:\CLeno\Leno\build\leno.exe server\server.leno 8090      // 另开一个窗口
-//   d:\CLeno\Leno\build\leno.exe tools\test_account.leno
+//   d:\CLeno\Leno\build\leno.exe tools\test_account.leno                       // 打线上（DEFAULT_BASE）
+//   d:\CLeno\Leno\build\leno.exe tools\test_account.leno http://127.0.0.1:8090 // 打本地
+//
+// ⚠ 会写本机 account.json（第 ③ 步验证持久化），**覆盖你当前的登录态** —— 跑完需要重登。
 //
 // 断言的思路：每一步都打印 ok/msg，人工一眼能看出是哪一环断了；
 //   末尾「连不上服务器」那条用来确认错误提示是**人话**而不是空话 ✓
@@ -10,11 +12,17 @@ import times
 import "../lib/account.leno" as acc
 
 main() {
-    string base = "http://127.0.0.1:8090"
+    // 默认打**线上**服务端（lib/account.leno 的 DEFAULT_BASE）；
+    //   要测本地就传参：leno.exe tools\test_account.leno http://127.0.0.1:8090
+    var args = _args()
+    string base = acc.DEFAULT_BASE
+    if args.len() > 0 { base = _str(args[0]) }
     string user = "tester_" + _str(_int(times.ms()) % 100000)
+    print("base = " + base)
 
-    // ① 注册（重名 / 弱密码在服务端有校验，这里只走成功路径）
-    var r = acc.register(base, user, "secret123")
+    // ① 注册（重名 / 弱密码 / 缺密保在服务端都有校验，这里只走成功路径）
+    //   ★ 2026-11-05 补上密保参数：register 早就改成 5 参，这里一直没跟上（编译不过）
+    var r = acc.register(base, user, "secret123", "测试问题", "测试答案")
     print("① register ok=" + _str(r.ok) + " uid=" + _str(r.uid) + " user=" + r.username + " msg=" + r.msg)
 
     // ② 登录

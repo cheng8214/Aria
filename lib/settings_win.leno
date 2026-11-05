@@ -188,7 +188,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
 
     tabs.addToPage(3, SDL3.createLabel({text: "登录服务端地址", font_size: 13}), 0, 16)
     Edit baseEdit = SDL3.createEdit({text: ac.base, w: 420, h: 28, font_size: 12,
-                                     tip: "例：http://127.0.0.1:8090；只填域名会自动补 http://"})
+                                     tip: "例：https://s4.v100.vip:5767；只填域名会自动补 http://"})
     tabs.addToPage(3, baseEdit, 0, 40)
     Button accOut = SDL3.createButton({w: 96, h: 28, text: "退出登录", type: "dark", font_size: 12})
     accOut.set_tip("吊销服务端 token 并删除本地凭据")

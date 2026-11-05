@@ -5,7 +5,7 @@
 //   单独一个 account.json 也好"登出即删"。
 //
 // 存储：<配置目录>\account.json
-//   { "version": 1, "base": "http://127.0.0.1:8090", "token": "...",
+//   { "version": 1, "base": "https://s4.v100.vip:5767", "token": "...",
 //     "username": "...", "uid": 1, "expires": 1793714599 }
 //
 // ⚠ token 明文落盘 —— 桌面端没接系统钥匙串，这是**已知取舍**。
@@ -20,11 +20,15 @@ import "web_net" as net
 import "./settings.leno" as cfg
 use net.(HttpClient, Response)
 
-export const DEFAULT_BASE = "http://127.0.0.1:8090"
+// ★ 2026-11-05：默认服务端改成线上（服务端已部署 https://s4.v100.vip:5767）。
+//   本地开发时在「设置 → 登录服务端地址」改回 http://127.0.0.1:8090 即可 ✓
+export const DEFAULT_BASE = "https://s4.v100.vip:5767"
+// 旧的默认值：老配置里如果还是它，load() 时会自动升级到 DEFAULT_BASE
+export const LEGACY_LOCAL_BASE = "http://127.0.0.1:8090"
 
 // ==================== 状态 ====================
 export struct Account {
-    string base = "http://127.0.0.1:8090"
+    string base = "https://s4.v100.vip:5767"
     string token = ""
     string username = ""
     int uid = 0
@@ -132,6 +136,15 @@ export func load(): Account {
         a.bio = _str(d.get("bio", ""))
         a.aver = _int(_str(d.get("aver", "0")))
         if a.token == "" { a.base = normalize_base(_str(d.get("base", DEFAULT_BASE))) }
+        // ★ 2026-11-05：老配置里存的还是本地开发地址 ⇒ 自动升级到线上。
+        //   只认**旧的默认值**；用户自己填过的其它地址一律不动 ✓
+        if a.base == LEGACY_LOCAL_BASE {
+            a.base = DEFAULT_BASE
+            // 换了服务端 ⇒ 旧 token 一定是本地库发的，线上不认。
+            //   不清掉的话界面显示"已登录"、每个请求却 401（用户会以为服务端坏了 ✗）
+            a.token = ""
+            a.uid = 0
+        }
     } catch e {
         print("[account] 读取失败（按未登录处理）：" + _str(e))
     }
