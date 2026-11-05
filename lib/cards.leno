@@ -236,11 +236,9 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
                                        bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                        padding: 0.0, border: false, shadow: false,
                                        tip: "添加到歌单"})
-        // ⚠ 用**堆上的数组**当盒子，别写 `Song s4c = sg`：闭包会把栈变量连同它所在的
-        //   调用帧一起捕获，等用户真点下去时那块栈早被复用了 ⇒ 加进歌单的是别的歌
-        //   （用户实测：搜索里加「后来」，歌单里出现「晴天/周杰伦」✗）
-        Array[Song] s4box = [sg]
-        pb.on_click(func() { h.onAddPl(s4box[0]) })
+        // 闭包按**值**捕获 `sg`（实验证实：函数返回后很久再触发，读到的仍是这一首）
+        Song s4c = sg
+        pb.on_click(func() { h.onAddPl(s4c) })
         acts.add(pb, {grow: 0, shrink: 0, basis: btn, align: 1})
     }
 

@@ -175,13 +175,23 @@ extend pl.Player {
     func play_net_song(int i) {
         if i < 0 or i >= netSongs.len() { return }
         Song sg = netSongs[i]
-        // ★ 备用音源（ffapi）必须**先**分流：它的 sid 是网易云 id，
+        // [诊断] 把"点了哪一行 / 这行的 sid / 列表里的 id"记一笔（用户实测：播的是《真的爱你》，
+        //   标题却是《美丽的神话》⇒ 需要看这两个 id 是不是同一首 ✓）
+        dbg_log("[play] i=" + _str(i) + "  title=" + sg.title + "  sg.sid=[" + sg.sid +
+                "]  netIds[i]=[" + (if i < netIds.len() then netIds[i] else "<越界>") +
+                "]  src=[" + sg.src + "]  netN=" + _str(netSongs.len()) + "  netIdsN=" + _str(netIds.len()))
+        // ★★ 2026-11-04 修（用户实测：播放的是《真的爱你》，界面显示《美丽的神话》✗）：
+        //   原来**无条件** `sg.sid = netIds[i]` —— 而 `sg.sid` 在搜索解析时已经赋好了
+        //   （`sg.sid = r[6]`）。这行兜底一旦与 `netIds` 错位（追加/残留/换源），
+        //   就会拿**别的歌的 id** 去命中缓存并播放：音频是 A、标题是 B ✗
+        //   ⇒ 只在 sid 为空（老数据）时才兜底，其余一律信任 Song 自己的 sid ✓
+        if sg.sid == "" and i < netIds.len() { sg.sid = netIds[i] }
+        // ★★ 备用音源（ffapi）必须**先**分流：它的 sid 是网易云 id，
         //   丢进 `play_sid` 就是拿网易云 id 去问酷我要地址 ⇒ 必然"无法播放" ✗
         if sg.src == "ff" or sg.url != "" {
             play_url_song(sg)
             return
         }
-        if i < netIds.len() { sg.sid = netIds[i] }
         play_sid(sg)
     }
 

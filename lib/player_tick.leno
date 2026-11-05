@@ -2298,6 +2298,28 @@ extend pl.Player {
             print("[probe] shared demo ⇒ curNav=" + _str(curNav) + " 歌曲=" + _str(dn) + " 评论=" + _str(sq.cmts.len()))
         }
 
+        // [自测] ARIA_PLAYTEST=1：验证"搜索结果播放后 nowSong 是否跟着换"
+        //   场景（用户实测）：搜索里双击播「美丽的神话」，再点底栏「添加到歌单」，
+        //   加进去的却是上一首「童话/光良」✗ —— 底栏按钮读的是 `nowSong`，
+        //   而播放走的是 `play_net_song → play_sid`（不经过 play_song）
+        if _env("ARIA_PLAYTEST") == "1" {
+            Song old = new Song()
+            old.title = "童话"
+            old.artist = "光良"
+            old.sid = "2629004781"
+            nowSong = old                      // 模拟"上一次 play_song 留下的旧值"
+            Song fresh = new Song()
+            fresh.title = "美丽的神话"
+            fresh.artist = "韩红&孙楠"
+            fresh.sid = "1033391"
+            netSongs = [fresh]
+            netIds = ["1033391"]
+            print("[playtest] 播前 nowSong = " + nowSong.title + " / " + nowSong.artist)
+            play_net_song(0)
+            print("[playtest] 播后 nowSong = " + nowSong.title + " / " + nowSong.artist)
+            print("[playtest] 底栏按钮会加进去的 = " + nowSong.title)
+        }
+
         // [自测] ARIA_META_TEST=1：验证"残缺的歌"能被 borrow_meta 补齐（加歌时统一走这里 ✓）
         if _env("ARIA_META_TEST") == "1" {
             Song poor = new Song()

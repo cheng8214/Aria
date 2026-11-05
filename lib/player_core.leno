@@ -654,17 +654,12 @@ extend pl.Player {
             toast("这首歌没有歌名，加不了")
             return
         }
-        // [诊断] 定位"加错歌"：打印传进来的到底是哪首 + 当前页面 / 搜索结果条数
-        dbg_log("[addpl] 传入: " + sgIn.title + " / " + sgIn.artist + "  sid=" + sgIn.sid +
-                "  curNav=" + _str(curNav) + "  netSongs=" + _str(netSongs.len()) +
-                "  netRows=" + _str(netRows.len()))
-        // ★★ 2026-11-04 关键修复（用户实测：搜索里给「后来」点"添加到歌单"，
-        //   歌单里出现的却是「晴天/周杰伦」✗）：
-        //   下面 `pick_list` 的回调是**异步**的（等用户在弹窗里点某一行才跑），
-        //   而 `sgIn` 是**栈上的函数参数** —— 本函数返回后栈就被后续调用复用，
-        //   回调里再读 `sg` 拿到的已经是别人的数据（串成最近播放过的那首）。
-        //   ⇒ 把歌放进**堆上的数组**里当盒子，回调只从盒子里取（引用稳定 ✓）
-        Array[data.Song] box = [sgIn]
+        // 注：`sgIn` 是**值**传进来的（闭包捕获同样按值），所以下面那个异步回调里
+        //   读到的一定是这一首 —— 不需要额外"装箱"。
+        //   ⚠ 曾经怀疑"闭包捕获栈参数会被后续调用覆盖"并试过 `Array[Song] box = [sgIn]`，
+        //     实测否定了该假设（两种写法都对）。当时真正的 bug 在别处：
+        //     底栏「添加到歌单」读的是 `nowSong`，而 `play_sid()` 当时**没更新**它
+        //     ⇒ 换歌后加的仍是上一首（已在 `play_sid` 里补 `nowSong = sg` ✓）
         // 每项：[歌单名, "N 首", 封面路径] —— 封面取法与侧栏 / 卡片一致（自选 → 首曲 → 默认 ✓）
         Array[Array[string]] rows = []
         for 0 : myLists.len() - 1 to i {
@@ -675,10 +670,7 @@ extend pl.Player {
         }
         pickwin.pick_list("添加到歌单", rows, func(int idx) {
             if idx < 0 or idx >= myLists.len() { return }
-            // 从盒子里取（**不要**直接读函数参数 sgIn，见上面的说明 ✗）
-            data.Song sg = box[0]
-            dbg_log("[addpl] 实际写入: " + sg.title + " / " + sg.artist + "  sid=" + sg.sid +
-                    "  -> 歌单[" + _str(idx) + "] " + myLists[idx].name)
+            data.Song sg = sgIn          // 值捕获，安全 ✓
             // ⚠ 弹窗期间侧栏可能被重建，索引仍对同一份 myLists ⇒ 直接取 ✓
             plist.Playlist p = myLists[idx]
             if is_in_playlist(p, sg) {
@@ -697,11 +689,19 @@ extend pl.Player {
         })
     }
 
-    // [诊断·临时] 写一行到 <缓存根>/debug.log
-    //   为什么不直接 print：stdout 重定向到文件时是**全缓冲**的，进程里看不到、被强杀还会丢 ✗
+    // 诊断日志：写一行到 <缓存根>/debug.log
+    //   为什么不用 print：**窗口程序（SDL）在 Windows 下没有控制台**，重定向到文件也收不到
+    //   （print 本身有 fflush，不是缓冲问题 —— io.c:326 已验证 ✓）
+    //   超过 2MB 自动清空，避免无限增长
     func dbg_log(string s) {
         try {
             string p = dirs.join(ui.cacheRoot(), "debug.log")
+            if files.exists(p) {
+                var f0 = files.open(p, "r")
+                int sz = f0.len()
+                f0.close()
+                if sz > 2000000 { files.delete(p) }
+            }
             var f = files.open(p, "a")
             f.writeln("[" + times.format(times.now(), "%H:%M:%S") + "] " + s)
             f.close()
