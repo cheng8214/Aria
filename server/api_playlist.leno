@@ -211,7 +211,7 @@ export func api_playlists(Dict req): Dict {
     if lim <= 0 or lim > 30 { lim = 12 }
     // ⚠ 排序串只能是**代码里选定的常量**，绝不拼用户输入（防注入）
     string order = if sort == "new" then "p.updated DESC, p.id DESC" else "p.plays DESC, p.updated DESC"
-    var rows = db.all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, "
+    var rows = db.all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                    + "u.username, u.nickname, u.aver FROM shared_playlists p "
                    + "JOIN users u ON u.id = p.uid ORDER BY " + order + " LIMIT ?", [lim])
     Array[Dict] out = []
@@ -228,7 +228,7 @@ export func api_playlist_info(Dict req): Dict {
     //   （2026-11-05 实测：扫描器一打就刷满调用栈）。非数字 = 没有这张歌单 ⇒ 404 ✓
     int pid = util.to_int(_str(pr.get("id", "0")), 0)
     if pid <= 0 { return http.status(404, "no such playlist") }
-    var r = db.first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, "
+    var r = db.first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
                   + "JOIN users u ON u.id = p.uid WHERE p.id = ?", [pid])
     if r.len() == 0 { return http.status(404, "no such playlist") }
