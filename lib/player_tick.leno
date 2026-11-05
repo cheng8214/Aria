@@ -775,6 +775,7 @@ extend pl.Player {
         // 封面优先用作者上传的那张（服务端 /api/playlist/:id/cover），没上传才按首曲 sid 取 ✓
         string covImg = ""
         if sq.shpId != "" { covImg = acc.playlist_cover_path(acc.current().base, sq.shpId, ui.cacheRoot()) }
+        bool ownCov = covImg != ""           // 用的是作者上传的封面（不能被首曲封面覆盖 ✓）
         if covImg == "" { covImg = sq_cover_of(coverSid) }
         AnchorBox covWrap = SDL3.createAnchorBox({x: 0, y: 0, w: 120, h: 120})
         ImageView covIv = SDL3.createImageView({w: 120, h: 120, radius: 14, bg_color: #EFE3EDFF,
@@ -788,7 +789,8 @@ extend pl.Player {
             if all.len() > 0 { play_from(all, 0) }
         })
         covWrap.add(covHit, {left: 0, top: 0, w: 120, h: 120})
-        if coverSid != "" { sq.covViews.add(covIv); sq.covSids.add(coverSid) }
+        // ★ 2026-11-05：有上传封面时**不登记**异步贴图 —— 否则首曲封面到货会把它盖掉 ✗
+        if coverSid != "" and not ownCov { sq.covViews.add(covIv); sq.covSids.add(coverSid) }
         hero.add(covWrap, {grow: 0, shrink: 0, basis: 120, align: 1})
 
         // meta 高度给足 132：名称(30) + 分享者(20) + 描述(20) + 按钮行(28) + 间距(18) = 116，
@@ -1305,7 +1307,13 @@ extend pl.Player {
         //   `fit_w` 只管宽，高必须自己给；ScrollView 按 content 高度算滚动范围 ✓
         float ch = content.measure_h()
         if ch < 200.0 { ch = 200.0 }
-        content.set_size(_float(cardSize.content_w() + pl.PAD * 2), ch)
+        // ★ 2026-11-05 修**多出来一条横向滚动条**：内容宽必须用 ScrollView 的 `fit_w` 值
+        //   （= 视图宽 − 滚动条宽）。原来写 `content_w() + PAD*2` 正好等于**视图宽**，
+        //   竖滚动条一出现、视口就窄了 12px ⇒ 内容永远比视口宽一条滚动条 ⇒ 底部挂着横条 ✗
+        //   （只超 12px，横条拇指几乎满宽，看着像"莫名其妙的横条"）
+        float cw = sv.get_content_w()
+        if cw <= 0.0 { cw = _float(cardSize.content_w() + pl.PAD * 2) }
+        content.set_size(cw, ch)
         SDL3.markFrameRedraw()
     }
 
@@ -2078,9 +2086,23 @@ extend pl.Player {
                     if d2 > 0.0 { dur = d2; durKnown = true; totTime.set_text(ui.fmtTime(dur)) }
                 }
             } else {
+                // 没有音频对象（无头自检 / 演示数据）时的假进度
                 pos = pos + 0.2
+                if pos >= dur { pos = 0.0 }
             }
-            if pos >= dur { pos = 0.0 }
+            // ★ 2026-11-05：**放完自动切歌**。之前这里只有 `if pos >= dur { pos = 0 }`，
+            //   播完就停在那儿 ⇒ 单曲循环 / 列表循环都只是按钮图标在变，实际从没生效 ✗
+            //   `isAtEnd()` 靠 `_started + not isPlaying()` 判断；只在 `playing` 为真时检查，
+            //   所以"用户暂停"不会误触发 ✓；再用 pos 贴住 dur 兜一层，避免刚起播那一拍误判。
+            if sndOk and durKnown and pos >= dur - 1.0 and snd.isAtEnd() {
+                if loopOne {
+                    play_song(nowSong)          // 单曲循环：重开这一首
+                } else if queue.len() > 0 {
+                    play_next()                 // 列表循环：队列首尾相接（见 play_next）
+                } else {
+                    on_play_ended()             // 没有队列 ⇒ 就停在这首的结尾
+                }
+            }
             // ★ 每拍（100ms）都刷进度条 —— 原来"只在整秒变化时刷"，一秒跳一格看着**一顿一顿** ✗
             //   文字仍在 sync_play_ui 里按秒门控（没必要 10 次/秒重设同一个字符串 ✓）
             sync_play_ui()
@@ -2209,6 +2231,20 @@ extend pl.Player {
         }
         sndHasFile = false
         playing = false
+    }
+
+    // 播放**自然结束**（不是用户按暂停）：停住、进度归零、按钮切回"播放"
+    //   ⚠ `stop()` 会保留播放位置 ⇒ 必须 `seek(0)`，否则下次点播放会立刻又判"放完" ✗
+    func on_play_ended() {
+        playing = false
+        pos = 0.0
+        if sndOk {
+            snd.stop()
+            snd.seek(0.0)
+        }
+        playBtn.set_image(ui.ico("play.png"))
+        sync_play_ui()
+        SDL3.markFrameRedraw()
     }
 
     // ==================== 事件 ====================

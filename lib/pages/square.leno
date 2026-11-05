@@ -453,11 +453,18 @@ func shared_card(Array[string] s, float cw, SquareCtx c): VBox {
     string nick = s[4]
     string cnt = s[6]
     string coverSid = if s.len() > 8 then s[8] else ""
-    string hasCov = if s.len() > 9 then s[9] else "0"
     // 封面优先用作者上传的那张（对方机器上没有本地文件 ⇒ 必须从服务端取）；
     //   没上传过才退回"第一首歌的酷我封面" ✓
+    //   ★ 2026-11-05：**不再看 `has_cover` 字段**，直接试 `/cover`（与详情页同口径）。
+    //     那个字段要求服务端 SQL 真的 SELECT 了 p.cover，漏一列就恒为 0
+    //     ⇒ 卡片一直显示首曲封面，而详情页（无条件试）却是对的 ✗（用户实测）
+    //     没有封面的歌单会 404 一次，之后由 account 的 miss 缓存记住，不会反复问 ✓
     string img = ""
-    if hasCov == "1" { img = acc.playlist_cover_path(acc.current().base, pid, ui.cacheRoot()) }
+    bool ownCover = false
+    if pid != "" {
+        img = acc.playlist_cover_path(acc.current().base, pid, ui.cacheRoot())
+        ownCover = img != ""
+    }
     if img == "" { img = cover_path(coverSid) }
     float sz = 104.0
     if sz > cw { sz = cw }
@@ -472,8 +479,11 @@ func shared_card(Array[string] s, float cw, SquareCtx c): VBox {
     func(string, string):void os = c.onOpenShared
     hit.on_click(func() { if os != null { os(pid, nm) } })
     wrap.add(hit, {left: 0, top: 0, w: sz, h: sz})
+    // ★ 2026-11-05：**已经用上传封面的卡片不能再登记**。
+    //   登记的是"按 cover_sid 异步下载酷我封面，到货后 set_image"这条链路
+    //   ⇒ 卡片先显示上传封面、一秒后被首曲封面覆盖（用户实测"开始是好的，一秒又变了"✗）
     func(ImageView, string):void tc = c.onTrackCover
-    if tc != null { tc(iv, coverSid) }
+    if tc != null and not ownCover { tc(iv, coverSid) }
     card.add(wrap, {grow: 0, shrink: 0, basis: sz, align: 1})
     card.add(ui.lblFit(nm, 12, TXT, false), {grow: 0, shrink: 0, basis: 17, align: 3})
     card.add(ui.lblFit(nick + " · " + cnt + " 首", 9.5, TXT_DIM, false),

@@ -885,6 +885,8 @@ extend pl.Player {
         if nid != "" {
             string cvCache = dirs.join(dirs.join(ui.cacheRoot(), "playlist_covers"), "shared_" + nid + ".png")
             if files.exists(cvCache) { files.delete(cvCache) }
+            // 顺带作废"没有封面"的记忆 —— 这次可能刚上传了封面 ✓
+            acc.clear_cover_cache()
         }
         // ★ 记下"这张歌单已分享"：之后加歌 / 删歌 / 改名才会自动重传给服务端
         myLists[pi].shared = true

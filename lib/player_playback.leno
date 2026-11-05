@@ -438,7 +438,10 @@ extend pl.Player {
         // ---- 中：只有三个按钮（上一首 / 播放暂停 / 下一首）----
         HBox ctrl = SDL3.createHBox({x: 0, y: 0, w: 260, h: 54, pad_x: 0, pad_y: 0,
                                      spacing: 20, justify: 1})
-        ctrl.add(img_btn("prev.png", "上一首", 32, 16.0), {grow: 0, shrink: 0, basis: 32, align: 1})
+        // ★ 2026-11-05：这两颗原来**只建了按钮、没绑 on_click** ⇒ 点了完全没反应（用户实测 ✗）
+        Button prevBtn = img_btn("prev.png", "上一首", 32, 16.0)
+        prevBtn.on_click(func() { play_prev() })
+        ctrl.add(prevBtn, {grow: 0, shrink: 0, basis: 32, align: 1})
         playBtn = SDL3.createButton({image_path: ui.ico("play.png"), image_size: 30,
                                      w: 44, h: 44, radius: 22,
                                      bg_color: #FFFFFFD8, hover_color: #FFFFFFFF,
@@ -446,7 +449,9 @@ extend pl.Player {
                                      tip: "播放 / 暂停"})
         playBtn.on_click(func() { toggle_play() })
         ctrl.add(playBtn, {grow: 0, shrink: 0, basis: 44, align: 1})
-        ctrl.add(img_btn("next.png", "下一首", 32, 16.0), {grow: 0, shrink: 0, basis: 32, align: 1})
+        Button nextBtn = img_btn("next.png", "下一首", 32, 16.0)
+        nextBtn.on_click(func() { play_next() })
+        ctrl.add(nextBtn, {grow: 0, shrink: 0, basis: 32, align: 1})
         bar.add(ctrl, {grow: 1, shrink: 1, align: 1})
 
         // ---- 右：时间 + 循环 + 音量 + 列表 ----
@@ -700,6 +705,24 @@ extend pl.Player {
         qIdx = idx
         play_song(queue[idx])
         if qOpen { build_queue_rows() }
+    }
+
+    // 上一首 / 下一首：沿队列前后挪，首尾循环
+    //   ★ 2026-11-05：底栏那两颗按钮**原来根本没绑 on_click**（只建了图标 + tip）
+    //     ⇒ 点了完全没反应（用户实测 ✗）。这里补上动作。
+    //   队列空（比如直接 play_song 播了单曲）时什么也不做，别把当前播放打断 ✓
+    func play_next() {
+        if queue.len() == 0 { return }
+        int nx = qIdx + 1
+        if nx >= queue.len() { nx = 0 }
+        play_from_index(nx)
+    }
+
+    func play_prev() {
+        if queue.len() == 0 { return }
+        int nx = qIdx - 1
+        if nx < 0 { nx = queue.len() - 1 }
+        play_from_index(nx)
     }
 
     // 「跳动音柱」已搬到 `lib/pages/overlays.leno` 的 `make_beat(phase)`（拆分第七步 ✓）

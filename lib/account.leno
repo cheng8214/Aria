@@ -588,8 +588,13 @@ export func share_playlist(Account a, string pid, string name, string desc,
     Array rows = []
     for songs to s {
         if s.len() < 2 or s[0] == "" or s[1] == "" { continue }
-        rows.add([s[0], s[1], if s.len() > 2 then s[2] else "",
-                  if s.len() > 3 then s[3] else ""])
+        // ⚠ 6 项全保留：第 5 项=时长、第 6 项=格式。之前这里只收前 4 项，
+        //   服务端明明存得下 6 项（见 api_playlist_share），对方页面却丢了「时长」列和「无损」标 ✗
+        rows.add([s[0], s[1],
+                  if s.len() > 2 then s[2] else "",
+                  if s.len() > 3 then s[3] else "",
+                  if s.len() > 4 then s[4] else "",
+                  if s.len() > 5 then s[5] else ""])
     }
     if rows.len() == 0 { return null }
     Dict body = {pid: pid, name: name, desc: desc, songs: rows}
@@ -599,6 +604,10 @@ export func share_playlist(Account a, string pid, string name, string desc,
     try { return r.json() } catch e { return null }
 }
 
+// 已知"服务端没有这张封面"的歌单 id（404 过一次就别反复问 —— 每次重建卡片都发 404 太浪费）
+//   ★ 2026-11-05：卡片改成"直接试 /cover"后加；分享/更新封面后清空（见 clear_cover_cache ✓）
+var _coverMiss = {}
+
 // 分享歌单的封面本地路径（没有就现下）：GET /api/playlist/:id/cover
 //   没有上传过封面 ⇒ 服务端 404 ⇒ 返回 ""（调用方退回"按第一首歌取酷我封面"✓）
 export func playlist_cover_path(string base, string pid, string cacheDir): string {
@@ -606,8 +615,12 @@ export func playlist_cover_path(string base, string pid, string cacheDir): strin
     string dir = dirs.join(cacheDir, "playlist_covers")
     string f = dirs.join(dir, "shared_" + pid + ".png")
     if files.exists(f) { return f }
+    if _coverMiss.has(pid) { return "" }
     Response r = do_get(base, "/api/playlist/" + pid + "/cover", "")
-    if not r.ok() { return "" }
+    if not r.ok() {
+        _coverMiss.set(pid, true)       // 服务端确实没有 ⇒ 记下来，别再问
+        return ""
+    }
     try {
         dirs.mkdir_p(dir)
         files.write(f, r.body)
@@ -617,6 +630,9 @@ export func playlist_cover_path(string base, string pid, string cacheDir): strin
         return ""
     }
 }
+
+// 分享/更新封面后调用：下次重新问服务端（简单清空，几十条标记而已 ✓）
+export func clear_cover_cache() { _coverMiss = {} }
 
 // 全站分享的歌单：sort = "hot"（点开次数最多）/ "new"（最新分享）
 export func shared_playlists(Account a, string sort, int limit): Array[Dict] {
