@@ -1,0 +1,290 @@
+// api_report.leno — 听歌/下载上报 + 个人统计 + 广场（2026-11-05 从 server.leno 拆出）
+// ----------------------------------------------------------------------------
+// 为什么用**一张** events 表而不是 listens + downloads 两张：
+//   两者字段九成重合（歌、源、档位、时间），分开就要维护两套 SQL；
+//   一张表 + `kind` 过滤，配上 (uid, kind, ts) 索引足够快（个人数据量级很小 ✓）
+//
+// ⚠ 隐私红线：**只记"源 + 档位 + 是否成功"**，绝不接收音源直链
+//   （直链会过期、带签名，传上去既没用又有版权风险 ✗）
+
+import strings
+import "HTTP" as http
+import "./db.leno" as db
+import "./util.leno" as util
+
+// POST /api/report（需鉴权）
+//   {"kind":"play"|"download", "sid":"...", "title":"", "artist":"",
+//    "source":"kuwo"|"ff", "quality":"flac", "fmt":"mp3", "size":123, "completed":1}
+export func api_report(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    string kind = _str(b.get("kind", "play"))
+    if kind != "play" and kind != "download" { return util.err400("kind 只能是 play / download") }
+    string sid = _str(b.get("sid", "")).trim()
+    if sid == "" { return util.err400("缺少 sid") }
+    string title = _str(b.get("title", "")).trim()
+    if title.byte_len() > 200 { title = title.slice(0, 199) }
+
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+
+    db.run("INSERT INTO events(uid, kind, sid, title, artist, source, quality, fmt, size, completed, ts) "
+        + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [uid, kind, sid, title,
+         _str(b.get("artist", "")).trim(), _str(b.get("source", "")), _str(b.get("quality", "")),
+         _str(b.get("fmt", "")), util.to_int(_str(b.get("size", "0")), 0),
+         util.to_int(_str(b.get("completed", "0")), 0), util.nowSec()])
+    return http.json({ok: true})
+}
+
+// GET /api/stats（需鉴权）→ 个人统计
+//   {plays, downloads, hours, sources:[{name,n}], top:[{title,artist,n,source}]}
+export func api_stats(Dict req): Dict {
+    string name = _str(req["user"])
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+
+    var p = db.first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'play'", [uid])
+    var d = db.first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'download'", [uid])
+
+    // 音源分布 + 最常听 Top5：**用 SQL 聚合**（GROUP BY）
+    //   ⚠ 之前误判"GROUP BY 经 all() 拿回来是空"，其实用 tools/diag_groupby.leno 实测
+    //     `SELECT source, COUNT(*) AS n ... GROUP BY source` 完全正常（rows=1 n=22）——
+    //     那次空结果是跑到了旧进程 / 旧缓存，不是 SQL 的问题 ✓
+    //   ⇒ 保持一处 SQL 做聚合（数据量再大也不用把明细全拉回来）
+    var srcRows = db.all("SELECT source, COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'play' "
+                      + "AND source != '' GROUP BY source ORDER BY n DESC", [uid])
+    Array[Dict] srcs = []
+    for 0 : srcRows.len() - 1 to i {
+        var r = srcRows[i]
+        srcs.add({name: _str(r.get("source", "")), n: _int(_str(r.get("n", "0")))})
+    }
+
+    // 最常听：按 sid 聚合（同一首歌在不同源下 sid 不同 ⇒ 分两条，符合"音源"口径 ✓）
+    var topRows = db.all("SELECT sid, title, artist, source, COUNT(*) AS n FROM events "
+                      + "WHERE uid = ? AND kind = 'play' GROUP BY sid ORDER BY n DESC LIMIT 5", [uid])
+    Array[Dict] top = []
+    for 0 : topRows.len() - 1 to k {
+        var row0 = topRows[k]
+        top.add({title: _str(row0.get("title", "")), artist: _str(row0.get("artist", "")),
+                 source: _str(row0.get("source", "")), n: _int(_str(row0.get("n", "0")))})
+    }
+
+    return http.json({ok: true,
+                      plays: _int(_str(p.get("n", "0"))),
+                      downloads: _int(_str(d.get("n", "0"))),
+                      sources: srcs, top: top})
+}
+
+// 从并行数组里取前 lim 名 → [{sid,title,artist,source,n}]（选择排序；量级 ≤ 几千，够用 ✓）
+func top_rank(Array[string] keys, Array[string] titles, Array[string] artists,
+              Array[string] sources, Array[int] ns, int lim): Array[Dict] {
+    Array[Dict] out = []
+    Array[bool] used = []
+    for 0 : ns.len() - 1 to i { used.add(false) }
+    int n = if ns.len() < lim then ns.len() else lim
+    for 0 : n - 1 to t {
+        int best = -1
+        for 0 : ns.len() - 1 to i {
+            if used[i] { continue }
+            if best < 0 or ns[i] > ns[best] { best = i }
+        }
+        if best < 0 { break }
+        used[best] = true
+        out.add({sid: keys[best], title: titles[best], artist: artists[best],
+                 source: sources[best], n: ns[best]})
+    }
+    return out
+}
+
+// GET /api/square（需登录）→ 广场数据
+//   {topPlay:[{sid,title,artist,source,n}],
+//    topDownload / topDownloadToday / topDownloadWeek: 同形（全部 / 24h / 7d）,
+//    feed:[{uid,nickname,aver,kind,title,artist,ts}],      ← 最近动态（广场底部动态流）
+//    users:[{id,nickname,aver,plays,downloads}]}
+//   为什么要求登录：广场会把**其他用户**的昵称和听歌量摆出来（用户明确要求"登录才能看" ✓）
+//   ⚠ 聚合在内存里做（取最近 5000 条事件）—— 理由同 api_stats
+//   ★ 2026-11-04 重做广场：客户端要"实时热播 / 热门下载（今天·本周）/ 在线听众 / 动态流"，
+//     ⇒ 这里一次把四块数据都算好（客户端不再自己拼时间窗口，口径只有一处 ✓）
+export func api_square(Dict req): Dict {
+    int nowTs = util.nowSec()
+    var rows = db.all("SELECT uid, kind, sid, title, artist, source, ts FROM events "
+                      + "ORDER BY id DESC LIMIT 5000", [])
+
+    // ---- 按 sid + kind 计数（分离播放榜 / 下载榜；下载榜再分 全部 / 今天 / 本周）----
+    Array[string] pKey = []
+    Array[string] pTitle = []
+    Array[string] pArtist = []
+    Array[string] pSource = []
+    Array[int] pN = []
+    Array[string] dKey = []
+    Array[string] dTitle = []
+    Array[string] dArtist = []
+    Array[string] dSource = []
+    Array[int] dN = []
+    Array[int] dDay = []      // 24h 内次数
+    Array[int] dWeek = []     // 7d 内次数
+    // 每个用户的播放 / 下载计数（键 = uid 文本）
+    Dict[string, int] uPlay = {}
+    Dict[string, int] uDown = {}
+
+    for 0 : rows.len() - 1 to i {
+        var r = rows[i]
+        string sid = _str(r.get("sid", ""))
+        string kind = _str(r.get("kind", ""))
+        string uidS = _str(r.get("uid", "0"))
+        int ts = _int(_str(r.get("ts", "0")))
+        if kind == "play" {
+            uPlay.set(uidS, uPlay.get(uidS, 0) + 1)
+            int hit = -1
+            for 0 : pKey.len() - 1 to k { if pKey[k] == sid { hit = k } }
+            if hit >= 0 {
+                pN[hit] = pN[hit] + 1
+            } else {
+                pKey.add(sid)
+                pTitle.add(_str(r.get("title", "")))
+                pArtist.add(_str(r.get("artist", "")))
+                pSource.add(_str(r.get("source", "")))
+                pN.add(1)
+            }
+        } else if kind == "download" {
+            uDown.set(uidS, uDown.get(uidS, 0) + 1)
+            int hit = -1
+            for 0 : dKey.len() - 1 to k { if dKey[k] == sid { hit = k } }
+            if hit >= 0 {
+                dN[hit] = dN[hit] + 1
+                if ts >= nowTs - 86400 { dDay[hit] = dDay[hit] + 1 }
+                if ts >= nowTs - 604800 { dWeek[hit] = dWeek[hit] + 1 }
+            } else {
+                dKey.add(sid)
+                dTitle.add(_str(r.get("title", "")))
+                dArtist.add(_str(r.get("artist", "")))
+                dSource.add(_str(r.get("source", "")))
+                dN.add(1)
+                dDay.add(if ts >= nowTs - 86400 then 1 else 0)
+                dWeek.add(if ts >= nowTs - 604800 then 1 else 0)
+            }
+        }
+    }
+
+    Array[Dict] topPlay = top_rank(pKey, pTitle, pArtist, pSource, pN, 10)
+    Array[Dict] topDown = top_rank(dKey, dTitle, dArtist, dSource, dN, 10)
+    Array[Dict] topDownDay = top_rank(dKey, dTitle, dArtist, dSource, dDay, 10)
+    Array[Dict] topDownWeek = top_rank(dKey, dTitle, dArtist, dSource, dWeek, 10)
+
+    // ---- 用户榜（按播放数降序，最多 20 个）----
+    var uRows = db.all("SELECT id, username, nickname, aver FROM users ORDER BY id", [])
+    Array[int] uIds = []
+    Array[string] uNames = []
+    Array[int] uAvers = []
+    Array[int] uPlays = []
+    Array[int] uDowns = []
+    for 0 : uRows.len() - 1 to i {
+        var u = uRows[i]
+        int id = _int(_str(u.get("id", "0")))
+        string nm = _str(u.get("nickname", ""))
+        if nm == "" { nm = _str(u.get("username", "")) }
+        uIds.add(id)
+        uNames.add(nm)
+        uAvers.add(_int(_str(u.get("aver", "0"))))
+        uPlays.add(uPlay.get(_str(id), 0))
+        uDowns.add(uDown.get(_str(id), 0))
+    }
+    Array[Dict] users = []
+    Array[bool] usedU = []
+    for 0 : uIds.len() - 1 to i { usedU.add(false) }
+    int limU = if uIds.len() < 20 then uIds.len() else 20
+    for 0 : limU - 1 to t {
+        int best = -1
+        for 0 : uIds.len() - 1 to i {
+            if usedU[i] { continue }
+            if best < 0 or uPlays[i] > uPlays[best] { best = i }
+        }
+        if best < 0 { break }
+        usedU[best] = true
+        users.add({id: uIds[best], nickname: uNames[best], aver: uAvers[best],
+                   plays: uPlays[best], downloads: uDowns[best]})
+    }
+
+    // ---- 动态流：最近 12 条事件 + 对应用户昵称/头像版本（广场底部「谁在听什么」）----
+    //   昵称/aver 直接从上面的 uRows 里查（就地线性查：用户数是个位数，别为它再建索引 ✓）
+    //   ★ 两个"去噪"规则（2026-11-04 实测：不这样会连出 6 条同一个人的同一批操作 ✗）：
+    //     ① 同一用户最多 2 条 —— 动态流要看"很多人在听"，不是某个人的播放历史
+    //     ② 同 (用户, kind, sid) 只留最新一条 —— 反复听同一首不必刷屏
+    Array[Dict] feed = []
+    Dict[string, int] uSeen = {}
+    string dupKey = "|"
+    for 0 : rows.len() - 1 to i {
+        if feed.len() >= 12 { break }
+        var r = rows[i]
+        string uidS = _str(r.get("uid", "0"))
+        string kindS = _str(r.get("kind", ""))
+        string sidS = _str(r.get("sid", ""))
+        string nick = ""
+        int aver = 0
+        for 0 : uIds.len() - 1 to k {
+            if _str(uIds[k]) == uidS {
+                nick = uNames[k]
+                aver = uAvers[k]
+                break
+            }
+        }
+        if nick == "" { continue }
+        if uSeen.get(uidS, 0) >= 2 { continue }
+        string dk = "|" + uidS + "|" + kindS + "|" + sidS + "|"
+        if strings.has(dupKey, dk) { continue }
+        dupKey = dupKey + dk
+        uSeen.set(uidS, uSeen.get(uidS, 0) + 1)
+        feed.add({uid: uidS, nickname: nick, aver: aver,
+                  kind: kindS, sid: sidS,
+                  title: _str(r.get("title", "")), artist: _str(r.get("artist", "")),
+                  ts: _int(_str(r.get("ts", "0")))})
+    }
+
+    return http.json({ok: true, topPlay: topPlay, topDownload: topDown,
+                      topDownloadToday: topDownDay, topDownloadWeek: topDownWeek,
+                      feed: feed, users: users})
+}
+
+// GET /api/user/:id（需登录）→ 某用户的公开资料 + 最近在听
+//   「最近在听」= 按 sid 去重后的最近 20 首（只给歌名/歌手/源/时间）
+//   ⚠ 不给的东西：token、密保、邮箱之类一律不出现；直链从来就没存过 ✓
+export func api_user_info(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    int uid = util.to_int(_str(pr.get("id", "0")), 0)
+    // 非数字（`/api/user/abc`）与不存在同等对待 ⇒ 404，不是 500
+    if uid <= 0 { return http.status(404, "no such user") }
+    var u = db.first("SELECT id, username, nickname, bio, aver FROM users WHERE id = ?", [uid])
+    if u.len() == 0 { return http.status(404, "no such user") }
+
+    var evs = db.all("SELECT sid, title, artist, source, ts FROM events "
+                  + "WHERE uid = ? AND kind = 'play' ORDER BY id DESC LIMIT 200", [uid])
+    var totalP = db.first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'play'", [uid])
+    var totalD = db.first("SELECT COUNT(*) AS n FROM events WHERE uid = ? AND kind = 'download'", [uid])
+
+    // 按 sid 去重（同一首歌反复听只显示一次，保留**最近**那次的时间 ✓）
+    Array[string] seen = []
+    Array[Dict] recent = []
+    for 0 : evs.len() - 1 to i {
+        var r = evs[i]
+        string sid = _str(r.get("sid", ""))
+        bool dup = false
+        for 0 : seen.len() - 1 to k { if seen[k] == sid { dup = true } }
+        if dup { continue }
+        seen.add(sid)
+        recent.add({title: _str(r.get("title", "")), artist: _str(r.get("artist", "")),
+                    source: _str(r.get("source", "")), ts: _int(_str(r.get("ts", "0")))})
+        if recent.len() >= 20 { break }
+    }
+
+    string nm = _str(u.get("nickname", ""))
+    if nm == "" { nm = _str(u.get("username", "")) }
+    return http.json({ok: true,
+                      user: {id: uid, nickname: nm, bio: _str(u.get("bio", "")),
+                             aver: _int(_str(u.get("aver", "0"))),
+                             plays: _int(_str(totalP.get("n", "0"))),
+                             downloads: _int(_str(totalD.get("n", "0")))},
+                      recent: recent})
+}

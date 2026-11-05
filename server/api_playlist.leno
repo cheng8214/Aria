@@ -1,0 +1,384 @@
+// api_playlist.leno — 歌单分享 / 广场歌单 / 点赞 / 评论（2026-11-05 从 server.leno 拆出）
+// ----------------------------------------------------------------------------
+// 为什么每首歌都要 sid **和**歌名：
+//   · 只存 sid ⇒ 酷我那边下架/改名时，界面只剩一串数字（连"这是什么歌"都不知道 ✗）
+//   · 只存歌名 ⇒ 客户端没法播（它靠 sid 取直链 ✗）
+// ⚠ 不存封面图（默认）：本地封面是用户磁盘上的文件，服务端存不了 ⇒ 展示时用**第一首歌的封面**
+//   （客户端按 sid 从酷我缓存取，零上传成本 ✓）；作者主动上传的自选封面才落盘到 data/plcovers ✓
+//
+// ⚠ 路径设计：`GET /api/playlist/:id` 是**万能段**，会吃掉所有未注册的
+//   `/api/playlist/xxx`；所以"自己的分享状态"必须走 `/api/playliststats?pid=`（独立前缀），
+//   而不是 `/api/playlist/stats` —— 后者会被 `:id` 抢走 ✗
+
+import strings
+import dirs
+import files
+import jsons
+import "HTTP" as http
+import "./cfg.leno" as cfg
+import "./db.leno" as db
+import "./util.leno" as util
+
+// ==================== 分享 ====================
+// 分享频率：同一用户每分钟最多 5 次（防刷屏把广场占满 —— 评论有 30 秒限制，分享原本没有）
+var SHARE_RL = {}
+func share_rl_hit(int uid): bool {
+    int win = util.nowSec() / 60
+    string key = _str(uid) + "#" + _str(win)
+    int n = _int(_str(SHARE_RL.get(key, 0)))
+    if n >= 5 { return true }
+    SHARE_RL.set(key, n + 1)
+    if SHARE_RL.len() > 2000 { SHARE_RL = {} }
+    return false
+}
+
+// POST /api/playlist/share（需鉴权）{"pid","name","desc","songs":[[sid,歌名,歌手],…]}
+//   同一 (uid, pid) 再分享 = **更新**（歌单改了重新分享，不会在广场留下两个重复项 ✓）
+export func api_playlist_share(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    string pid = _str(b.get("pid", "")).trim()
+    string pname = _str(b.get("name", "")).trim()
+    string pdesc = _str(b.get("desc", "")).trim()
+    if pid == "" { return util.err400("缺少歌单 id") }
+    if pname == "" { return util.err400("歌单名不能为空") }
+    if pname.byte_len() > 80 { return util.err400("歌单名太长（≤80 字节）") }
+    if pdesc.byte_len() > 200 { return util.err400("描述太长（≤200 字节）") }
+
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+
+    // ★ 分享频率限制（2026-11-04）：同一用户每分钟最多 5 次，防止刷屏占满广场
+    if share_rl_hit(uid) {
+        util.sec_log("SHARE_FLOOD", "ip=" + util.req_ip(req) + " uid=" + _str(uid))
+        return http.jsonStatus(429, {ok: false, error: "分享太频繁，歇一会儿再试"})
+    }
+
+    // 歌曲：只收 [sid, 歌名, 歌手]；最多 200 首（够用，也防有人塞超大负载）
+    Array rows = []
+    var raw = b.get("songs") as Array
+    if raw != null {
+        for 0 : raw.len() - 1 to i {
+            if rows.len() >= 200 { break }
+            var one = raw[i] as Array
+            if one == null or one.len() < 2 { continue }
+            string sid = _str(one[0]).trim()
+            string t = _str(one[1]).trim()
+            if sid == "" or t == "" { continue }
+            string ar = if one.len() > 2 then _str(one[2]) else ""
+            // 第 4 项 = 音源（"ff" = 小易 / "" = 小酷）。**必须存**：两张源的 id 是两套编号，
+            //   丢了这一项对方就会拿网易云 id 去请求酷我 ⇒ "该资源无法播放"（实测 ✗）
+            string srcS = if one.len() > 3 then _str(one[3]) else ""
+            // 第 5 项 = 时长文本（"4:29"）、第 6 项 = 格式（flac / mp3）
+            //   都是"让对方页面和本地歌单页一模一样"用的：时长列 / 行内「无损」标
+            string durS = if one.len() > 4 then _str(one[4]) else ""
+            string extS = if one.len() > 5 then _str(one[5]) else ""
+            rows.add([sid, t, ar, srcS, durS, extS])
+        }
+    }
+    if rows.len() == 0 { return util.err400("歌单是空的，没什么可分享的") }
+    string songsJson = jsons.encode(rows)
+    int now = util.nowSec()
+
+    // 自选封面（可选）：客户端把歌单封面图转 base64 传上来
+    //   约定：**没传** = 保留原封面；传 "" = 清除；传图 = 覆盖 ✓（用 has 区分，get 分不出这两者）
+    //   ⚠ 用"取出来非空"判断，别用 `Dict.has`：实测 `has("cover")` 对刚 set 进去的键回了 false，
+    //     导致封面一直没存（库里 has_cover 永远 0 ✗）—— 空串就当没传，语义上也够用 ✓
+    string coverB64 = _str(b.get("cover", ""))
+    bool coverGiven = coverB64 != ""
+
+    var ex = db.first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, pid])
+    int oid = 0
+    bool isUpd = false
+    if ex.len() > 0 {
+        oid = _int(_str(ex.get("id", "0")))
+        isUpd = true
+        db.run("UPDATE shared_playlists SET name = ?, desc = ?, songs = ?, updated = ? WHERE id = ?",
+            [pname, pdesc, songsJson, now, oid])
+        print("[share] uid=" + _str(uid) + " 更新歌单「" + pname + "」 " + _str(rows.len()) + " 首")
+    } else {
+        db.run("INSERT INTO shared_playlists(uid, pid, name, desc, songs, plays, created, updated) "
+            + "VALUES(?, ?, ?, ?, ?, 0, ?, ?)", [uid, pid, pname, pdesc, songsJson, now, now])
+        oid = db.lastId()
+        print("[share] uid=" + _str(uid) + " 分享歌单「" + pname + "」 " + _str(rows.len()) + " 首")
+    }
+    // 封面：跟着 id 落盘（文件名带 id ⇒ 换封面直接覆盖同一个文件 ✓）
+    string cvName = ""
+    if coverGiven {
+        cvName = save_pl_cover(oid, coverB64)
+        db.run("UPDATE shared_playlists SET cover = ? WHERE id = ?", [cvName, oid])
+    }
+    bool hasCv = false
+    if coverGiven {
+        hasCv = cvName != ""
+    } else {
+        var cr = db.first("SELECT cover FROM shared_playlists WHERE id = ?", [oid])
+        hasCv = _str(cr.get("cover", "")) != ""
+    }
+    return http.json({ok: true, id: oid, updated: (if isUpd then 1 else 0),
+                      count: rows.len(), has_cover: (if hasCv then 1 else 0)})
+}
+
+// 把客户端传来的 base64 封面写进 data/plcovers/；返回文件名（失败/空 ⇒ ""）
+func save_pl_cover(int lid, string b64): string {
+    if b64 == "" { return "" }
+    // base64 上限放到 1.2MB（原图约 900KB）—— 之前 600KB 会把客户端 474KB 的原图挡掉 ✗
+    if b64.byte_len() > 1200000 { print("[share] 封面太大（base64 > 1.2MB）⇒ 忽略"); return "" }
+    try {
+        string bytes = strings.from_base64(b64)
+        if bytes.byte_len() < 64 { return "" }
+        string dir = cfg.plcover_dir()
+        dirs.mkdir_p(dir)
+        string fn = "pl_" + _str(lid) + ".png"
+        files.write(dirs.join(dir, fn), bytes)
+        return fn
+    } catch e {
+        print("[share] 写歌单封面失败：" + _str(e))
+        return ""
+    }
+}
+
+// POST /api/playlist/unshare（需鉴权）{"id"} 或 {"pid"} → 取消分享（只有作者能删）
+//   ★ 2026-11-04：支持按**本地歌单 id**（pid）删 —— 客户端删歌单时手上只有本地 id，
+//     它并不记服务端那条的 id（那是分享时返回的，没落盘）⇒ 只传 id 的话删不掉，
+//     广场里会一直留着这张已经删掉的歌单（用户实测 ✗）
+export func api_playlist_unshare(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    int sid = util.to_int(_str(b.get("id", "0")), 0)
+    string lpid = _str(b.get("pid", "")).trim()
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    //   ★ 越权要给出**准确的状态码**（原来无论删没删都回 200 ⇒ 调用方以为成功 ✗）：
+    //     别人的 / 不存在的歌单 ⇒ 404，不做"静默成功"
+    if sid > 0 {
+        var own = db.first("SELECT id FROM shared_playlists WHERE id = ? AND uid = ?", [sid, uid])
+        if own.len() == 0 {
+            util.sec_log("IDOR", "ip=" + util.req_ip(req) + " uid=" + _str(uid) + " tried unshare id=" + _str(sid))
+            return http.status(404, "not yours or not found")
+        }
+        db.run("DELETE FROM shared_playlists WHERE id = ? AND uid = ?", [sid, uid])
+    } else if lpid != "" {
+        var own2 = db.first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
+        if own2.len() == 0 { return http.status(404, "not shared") }
+        db.run("DELETE FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
+    } else {
+        return util.err400("缺 id 或 pid")
+    }
+    return http.json({ok: true})
+}
+
+// ==================== 列表 / 详情 ====================
+// 一行的展示形态（列表 / 详情共用）：封面 sid 取第一首，避免传图 ✓
+export func shared_row(Dict r): Dict {
+    string songsJson = _str(r.get("songs", "[]"))
+    string coverSid = ""
+    int cnt = 0
+    try {
+        var arr = jsons.decode(songsJson) as Array
+        if arr != null {
+            cnt = arr.len()
+            if cnt > 0 {
+                var one = arr[0] as Array
+                if one != null and one.len() > 0 { coverSid = _str(one[0]) }
+            }
+        }
+    } catch e {
+        print("[share] 解析 songs 失败：" + _str(e))
+    }
+    string nick = _str(r.get("nickname", ""))
+    if nick == "" { nick = _str(r.get("username", "")) }
+    // has_cover：作者分享时带了自己的封面图（客户端优先用它，没有才按 cover_sid 取酷我封面 ✓）
+    bool hasCv = _str(r.get("cover", "")) != ""
+    return {id: _int(_str(r.get("id", "0"))), name: _str(r.get("name", "")),
+            desc: _str(r.get("desc", "")), uid: _int(_str(r.get("uid", "0"))),
+            nickname: nick, aver: _int(_str(r.get("aver", "0"))),
+            count: cnt, plays: _int(_str(r.get("plays", "0"))),
+            likes: _int(_str(r.get("likes", "0"))),          // 点赞数（卡片/详情都显示 ✓）
+            cover_sid: coverSid, has_cover: (if hasCv then 1 else 0),
+            created: _int(_str(r.get("created", "0"))),
+            updated: _int(_str(r.get("updated", "0")))}
+}
+
+// GET /api/playlists?sort=hot|new&limit=N（需登录）→ 全站分享的歌单
+//   hot = 点开次数最多的（"最多播放歌单"）；new = 最近分享/更新的（"最新歌单"）
+export func api_playlists(Dict req): Dict {
+    string sort = http.query(req, "sort", "hot")
+    int lim = util.to_int(http.query(req, "limit", "12"), 12)
+    if lim <= 0 or lim > 30 { lim = 12 }
+    // ⚠ 排序串只能是**代码里选定的常量**，绝不拼用户输入（防注入）
+    string order = if sort == "new" then "p.updated DESC, p.id DESC" else "p.plays DESC, p.updated DESC"
+    var rows = db.all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, "
+                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
+                   + "JOIN users u ON u.id = p.uid ORDER BY " + order + " LIMIT ?", [lim])
+    Array[Dict] out = []
+    for 0 : rows.len() - 1 to i { out.add(shared_row(rows[i])) }
+    return http.json({ok: true, sort: sort, playlists: out})
+}
+
+// GET /api/playlist/:id（需登录）→ 某张分享歌单的详情（含歌曲列表）
+//   顺带 +1 "点开次数"：这就是"最多播放歌单"的排序依据
+export func api_playlist_info(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    // ⚠ `:id` 是**万能段**：`/api/playlist/songs`、`/api/playlist/create`、`/api/playlist/abc`
+    //   都会落到这里。之前直接 `_int()` ⇒ 抛「无法将字符串转换为整数」被兜成 500
+    //   （2026-11-05 实测：扫描器一打就刷满调用栈）。非数字 = 没有这张歌单 ⇒ 404 ✓
+    int pid = util.to_int(_str(pr.get("id", "0")), 0)
+    if pid <= 0 { return http.status(404, "no such playlist") }
+    var r = db.first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, "
+                  + "u.username, u.nickname, u.aver FROM shared_playlists p "
+                  + "JOIN users u ON u.id = p.uid WHERE p.id = ?", [pid])
+    if r.len() == 0 { return http.status(404, "no such playlist") }
+    db.run("UPDATE shared_playlists SET plays = plays + 1 WHERE id = ?", [pid])
+
+    Array rows = []
+    try {
+        var arr = jsons.decode(_str(r.get("songs", "[]"))) as Array
+        if arr != null {
+            for 0 : arr.len() - 1 to i {
+                var one = arr[i] as Array
+                if one == null or one.len() < 2 { continue }
+                rows.add([_str(one[0]), _str(one[1]),
+                          if one.len() > 2 then _str(one[2]) else "",
+                          if one.len() > 3 then _str(one[3]) else "",
+                          if one.len() > 4 then _str(one[4]) else "",
+                          if one.len() > 5 then _str(one[5]) else ""])
+            }
+        }
+    } catch e {
+        print("[share] 详情解析 songs 失败：" + _str(e))
+    }
+    Dict meta = shared_row(r)
+    meta.set("plays", _int(_str(r.get("plays", "0"))) + 1)   // 返回里的次数与刚才 +1 后的库内值一致 ✓
+    return http.json({ok: true, playlist: meta, songs: rows})
+}
+
+// GET /api/playlist/:id/cover → 直接回图片字节（与 /api/avatar/:uid 同一套 ✓）
+//   只有作者分享时带了自己的封面才有；没有就 404（客户端退回"按第一首歌取酷我封面"）
+export func api_playlist_cover(Dict req): Dict {
+    Dict pr = req["params"] as Dict
+    int pid = util.to_int(_str(pr.get("id", "0")), 0)
+    if pid <= 0 { return http.status(404, "bad id") }
+    var r = db.first("SELECT cover FROM shared_playlists WHERE id = ?", [pid])
+    if r.len() == 0 { return http.status(404, "no such playlist") }
+    string fn = _str(r.get("cover", ""))
+    if fn == "" { return http.status(404, "no cover") }
+    string p = dirs.join(cfg.plcover_dir(), fn)
+    if not files.exists(p) { return http.status(404, "cover file missing") }
+    return {status: 200, body: files.read(p), contentType: "image/png",
+            headers: {"Cache-Control": "public, max-age=31536000"}}
+}
+
+// ==================== 点赞 ====================
+// POST /api/playlist/like（需鉴权）{"id", "on"} → 点赞 / 取消点赞
+//   一个用户对一张歌单只算一次（表 playlist_likes 主键 (sid, uid) ⇒ 重复点不会刷数 ✓）
+export func api_playlist_like(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    int sid = util.to_int(_str(b.get("id", "0")), 0)
+    bool on = _str(b.get("on", "1")) != "0"
+    if sid <= 0 { return util.err400("歌单 id 不合法") }
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    var ex = db.first("SELECT id FROM shared_playlists WHERE id = ?", [sid])
+    if ex.len() == 0 { return http.status(404, "no such playlist") }
+    var had = db.first("SELECT sid FROM playlist_likes WHERE sid = ? AND uid = ?", [sid, uid])
+    if on and had.len() == 0 {
+        db.run("INSERT INTO playlist_likes(sid, uid, ts) VALUES(?, ?, ?)", [sid, uid, util.nowSec()])
+        db.run("UPDATE shared_playlists SET likes = likes + 1 WHERE id = ?", [sid])
+    } else if not on and had.len() > 0 {
+        db.run("DELETE FROM playlist_likes WHERE sid = ? AND uid = ?", [sid, uid])
+        db.run("UPDATE shared_playlists SET likes = likes - 1 WHERE id = ? AND likes > 0", [sid])
+    }
+    var r = db.first("SELECT likes FROM shared_playlists WHERE id = ?", [sid])
+    return http.json({ok: true, likes: _int(_str(r.get("likes", "0"))),
+                      liked: (if on then 1 else 0)})
+}
+
+// GET /api/playliststats?pid=<本地歌单 id>（需登录）→ 自己分享的那张的播放/点赞
+//   **路径不能写成 /api/playlist/stats**：那会和 `/api/playlist/:id`（GET）抢匹配 ✗
+//   本地歌单页手上只有本地 id（它没存服务端那条的 id）⇒ 按 (uid, pid) 查 ✓
+export func api_playlist_stats(Dict req): Dict {
+    string name = _str(req["user"])
+    string lpid = http.query(req, "pid", "")
+    if lpid == "" { return util.err400("缺 pid") }
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    var r = db.first("SELECT id, plays, likes, name FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
+    if r.len() == 0 { return http.json({ok: true, found: 0}) }
+    return http.json({ok: true, found: 1, id: _int(_str(r.get("id", "0"))),
+                      plays: _int(_str(r.get("plays", "0"))),
+                      likes: _int(_str(r.get("likes", "0")))})
+}
+
+// ==================== 评论 ====================
+//   `sid` = **分享歌单在服务端的 id**（不是本地 pid）—— 评论是对"广场里这张歌单"说的 ✓
+
+// POST /api/playlist/comment {id, content} → 发一条
+export func api_playlist_comment(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    int sid = util.to_int(_str(b.get("id", "0")), 0)
+    string ct = _str(b.get("content", "")).trim()
+    if sid <= 0 { return util.err400("歌单 id 不合法") }
+    if ct == "" { return util.err400("评论不能为空") }
+    if ct.byte_len() > 300 { return util.err400("评论太长（≤300 字节）") }
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    var ex = db.first("SELECT id FROM shared_playlists WHERE id = ?", [sid])
+    if ex.len() == 0 { return http.status(404, "no such playlist") }
+    // 同一人同一张歌单 30 秒只能发一条（最简单的刷屏防护 ✓）
+    var last = db.first("SELECT ts FROM playlist_comments WHERE sid = ? AND uid = ? ORDER BY id DESC LIMIT 1",
+                     [sid, uid])
+    if last.len() > 0 and util.nowSec() - _int(_str(last.get("ts", "0"))) < 30 {
+        return util.err400("发得太快了，歇 30 秒再发")
+    }
+    db.run("INSERT INTO playlist_comments(sid, uid, content, ts) VALUES(?, ?, ?, ?)",
+        [sid, uid, ct, util.nowSec()])
+    return http.json({ok: true, id: db.lastId()})
+}
+
+// GET /api/playlist/comments?id=N&limit=50 → 最新的在前
+export func api_playlist_comments(Dict req): Dict {
+    int sid = util.to_int(http.query(req, "id", "0"), 0)
+    int lim = util.to_int(http.query(req, "limit", "50"), 50)
+    if sid <= 0 { return util.err400("歌单 id 不合法") }
+    if lim <= 0 or lim > 100 { lim = 50 }
+    var rows = db.all("SELECT c.id, c.uid, c.content, c.ts, u.nickname, u.username, u.aver "
+                   + "FROM playlist_comments c JOIN users u ON u.id = c.uid "
+                   + "WHERE c.sid = ? ORDER BY c.id DESC LIMIT ?", [sid, lim])
+    Array[Dict] out = []
+    for 0 : rows.len() - 1 to i {
+        var r = rows[i]
+        string nick = _str(r.get("nickname", ""))
+        if nick == "" { nick = _str(r.get("username", "")) }
+        out.add({id: _int(_str(r.get("id", "0"))), uid: _int(_str(r.get("uid", "0"))),
+                 nickname: nick, aver: _int(_str(r.get("aver", "0"))),
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+    }
+    return http.json({ok: true, comments: out})
+}
+
+// POST /api/playlist/comment/del {cid} → 只能删自己的
+export func api_playlist_comment_del(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    int cid = util.to_int(_str(b.get("cid", "0")), 0)
+    if cid <= 0 { return util.err400("评论 id 不合法") }
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    // 只能删自己的：别人的 / 不存在的 ⇒ 404（别回 200 让调用方误以为成功 ✗）
+    var own = db.first("SELECT id FROM playlist_comments WHERE id = ? AND uid = ?", [cid, uid])
+    if own.len() == 0 {
+        util.sec_log("IDOR", "ip=" + util.req_ip(req) + " uid=" + _str(uid) + " tried delete comment cid=" + _str(cid))
+        return http.status(404, "not yours or not found")
+    }
+    db.run("DELETE FROM playlist_comments WHERE id = ? AND uid = ?", [cid, uid])
+    return http.json({ok: true})
+}

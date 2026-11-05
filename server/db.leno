@@ -1,0 +1,200 @@
+// db.leno — SQLite 连接、SQL 小工具、建表、启动备份（2026-11-05 从 server.leno 拆出）
+// ----------------------------------------------------------------------------
+// 为什么把连接藏在本模块里（不 export GDB）：
+//   `sqlite3.Database` 是带 Ptr 的类型，跨模块导出容易踩"类型解析 / 句柄跨线程"的坑；
+//   而且所有 SQL 都该走同一套绑定参数的入口。这里导出 **函数**，句柄保持文件私有 ✓
+//
+// ⚠ 单线程模型：单线程 `http.serve` 下模块级连接安全。
+//   要换 `serveWorkers` 时有一条硬约束 —— **每个 worker 必须自己 open 一份 DB**
+//   （sqlite3 句柄是 Ptr，不能跨线程），且 GDB 得改成线程局部
+
+import dirs
+import files
+import "sqlite3" as sqlite3
+import "./cfg.leno" as cfg
+import "./util.leno" as util
+use sqlite3.Statement
+
+var GDB = sqlite3.openMemory()
+
+// ==================== 连接生命周期 ====================
+export func initialize() { sqlite3.initialize() }
+
+export func openDb(string path): bool {
+    GDB = sqlite3.open(path)
+    return GDB.isOk()
+}
+
+export func errmsg(): string { return GDB.errmsg() }
+
+export func busyTimeout(int ms) { GDB.busyTimeout(ms) }
+
+// ==================== SQL 小工具（全部绑定参数）====================
+// ⚠ 统一 `column_text` 取值：SQLite 对 INTEGER 列调 column_text 也会给十进制文本，
+//   这里只在文本层面流转、需要数字时再 to_int()，避免"某列类型变了整块逻辑崩"
+export func all(string sql, Array params): Array[Dict] {
+    Array[Dict] out = []
+    GDB.queryWithParams(sql, params, func(Statement s): bool {
+        Dict d = {}
+        for 0:s.columnCount() - 1 to i { d.set(s.columnName(i), s.column_text(i)) }
+        out.add(d)
+        return true
+    })
+    return out
+}
+
+export func first(string sql, Array params): Dict {
+    Dict d = {}
+    GDB.queryWithParams(sql, params, func(Statement s): bool {
+        for 0:s.columnCount() - 1 to i { d.set(s.columnName(i), s.column_text(i)) }
+        return false                      // 只要第一行
+    })
+    return d
+}
+
+export func run(string sql, Array params): int {
+    var st = GDB.prepare(sql)
+    if not st.isOk() { return -1 }
+    for 0:params.len() - 1 to i { st.bind(i + 1, params[i]) }
+    var rc = st.step()
+    st.finalize()
+    return rc
+}
+
+// 只有 DDL / PRAGMA 用得上（不绑定参数、不检查返回值的那种）
+export func exec(string sql) { GDB.exec(sql) }
+
+export func lastId(): int { return GDB.lastInsertRowid() }
+
+// ==================== 启动备份 ====================
+// 启动时给数据库做一份备份（保留最近 10 份）
+//   ★ 2026-11-04 为什么加：一次误操作把 aria.db 清空，用户 / 歌单 / 听歌记录全没了，
+//     而且**没有第二份可恢复**（git 不跟踪 db、系统卷影也没开）⇒ 数据毁一次就是永久损失。
+//     这里在"打开数据库之前"复制，备份的是上一次运行结束时的完整状态 ✓
+export func backup(string dbPath) {
+    if not files.exists(dbPath) { return }
+    string dir = dirs.join(cfg.data_dir(), "backups")
+    try {
+        dirs.mkdir_p(dir)
+        string stamp = _str(util.nowSec())
+        files.write(dirs.join(dir, "aria_" + stamp + ".db"), files.read(dbPath))
+        // 只留最近 10 份（文件名里的时间戳按字典序就能排出先后 ✓）
+        Array[string] olds = []
+        for dirs.listdir(dir) to nm {
+            string s = _str(nm)
+            if s.has(".db") { olds.add(s) }
+        }
+        for 0 : olds.len() - 1 to i {
+            for i + 1 : olds.len() - 1 to j {
+                if olds[j] < olds[i] {
+                    string t = olds[i]
+                    olds[i] = olds[j]
+                    olds[j] = t
+                }
+            }
+        }
+        while olds.len() > 10 {
+            try { files.delete(dirs.join(dir, olds[0])) }
+            catch e2 { print("[backup] 删旧备份失败：" + _str(e2)) }
+            Array[string] keep = []
+            for 1 : olds.len() - 1 to k { keep.add(olds[k]) }
+            olds = keep
+        }
+        print("[backup] 已备份数据库 → data/backups/aria_" + stamp + ".db")
+    } catch e {
+        print("[backup] 备份失败：" + _str(e))
+    }
+}
+
+// ==================== 建表 ====================
+// 老库补列：SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS ⇒ 直接执行，列已存在时返回错误码，
+//   这里**故意忽略返回值**（不做异常处理也是因为 exec 本身不抛）。新库由 CREATE 一次建全 ✓
+func ensure_col(string sql) { GDB.exec(sql) }
+
+export func initSchema() {
+    GDB.exec("CREATE TABLE IF NOT EXISTS users ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "username TEXT UNIQUE NOT NULL,"
+        + "salt TEXT NOT NULL,"
+        + "kdf TEXT NOT NULL,"
+        + "pass_hash TEXT NOT NULL,"
+        + "created INTEGER NOT NULL,"
+        + "last_login INTEGER NOT NULL DEFAULT 0,"
+        + "nickname TEXT NOT NULL DEFAULT '',"
+        + "bio TEXT NOT NULL DEFAULT '',"
+        + "avatar TEXT NOT NULL DEFAULT '',"
+        + "aver INTEGER NOT NULL DEFAULT 0,"
+        + "q TEXT NOT NULL DEFAULT '',"
+        + "a_salt TEXT NOT NULL DEFAULT '',"
+        + "a_hash TEXT NOT NULL DEFAULT '',"
+        + "role INTEGER NOT NULL DEFAULT 0)")     // 0=普通 1=超级管理员（见 admin_names ✓）
+    // 老库补列：超级管理员
+    ensure_col("ALTER TABLE users ADD COLUMN role INTEGER NOT NULL DEFAULT 0")
+    // ★ 2026-11-03：密保（找回密码）+ 个人资料 + 头像 —— 老库（只有 6 列）要补上
+    ensure_col("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN aver INTEGER NOT NULL DEFAULT 0")
+    ensure_col("ALTER TABLE users ADD COLUMN q TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN a_salt TEXT NOT NULL DEFAULT ''")
+    ensure_col("ALTER TABLE users ADD COLUMN a_hash TEXT NOT NULL DEFAULT ''")
+    // uid 上不设外键：SQLite 默认不校验外键，写了也只是装饰，还拖慢插入
+    GDB.exec("CREATE TABLE IF NOT EXISTS tokens ("
+        + "token TEXT PRIMARY KEY,"
+        + "uid INTEGER NOT NULL,"
+        + "created INTEGER NOT NULL,"
+        + "expires INTEGER NOT NULL,"
+        + "ua TEXT NOT NULL DEFAULT '')")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_tokens_uid ON tokens(uid)")
+    // ★ 2026-11-03 P1：听歌 / 下载事件（一张表 + kind 区分，理由见 api_report 上方注释）
+    GDB.exec("CREATE TABLE IF NOT EXISTS events ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "uid INTEGER NOT NULL,"
+        + "kind TEXT NOT NULL,"
+        + "sid TEXT NOT NULL,"
+        + "title TEXT NOT NULL DEFAULT '',"
+        + "artist TEXT NOT NULL DEFAULT '',"
+        + "source TEXT NOT NULL DEFAULT '',"
+        + "quality TEXT NOT NULL DEFAULT '',"
+        + "fmt TEXT NOT NULL DEFAULT '',"
+        + "size INTEGER NOT NULL DEFAULT 0,"
+        + "completed INTEGER NOT NULL DEFAULT 0,"
+        + "ts INTEGER NOT NULL)")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_events_uid_kind ON events(uid, kind, ts)")
+    // ★ 2026-11-04 P2：分享到广场的歌单
+    //   `pid` = 客户端本地歌单 id：同一个人重复分享同一张歌单时**更新**而不是堆一堆重复项
+    //   `songs` 存 JSON：[[sid, 歌名, 歌手], …]（**sid 和歌名都要**，理由见 api_playlist_share）
+    GDB.exec("CREATE TABLE IF NOT EXISTS shared_playlists ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "uid INTEGER NOT NULL,"
+        + "pid TEXT NOT NULL,"
+        + "name TEXT NOT NULL,"
+        + "desc TEXT NOT NULL DEFAULT '',"
+        + "cover TEXT NOT NULL DEFAULT '',"
+        + "songs TEXT NOT NULL DEFAULT '[]',"
+        + "plays INTEGER NOT NULL DEFAULT 0,"
+        + "likes INTEGER NOT NULL DEFAULT 0,"
+        + "created INTEGER NOT NULL,"
+        + "updated INTEGER NOT NULL)")
+    // 老库补列（2026-11-04 加自选封面：客户端上传的图存在 data/plcovers/ 下 ✓）
+    ensure_col("ALTER TABLE shared_playlists ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
+    // 点赞数（2026-11-04）：单独一张表记 (歌单, 用户)，避免重复点把数刷上去
+    ensure_col("ALTER TABLE shared_playlists ADD COLUMN likes INTEGER NOT NULL DEFAULT 0")
+    GDB.exec("CREATE TABLE IF NOT EXISTS playlist_likes ("
+        + "sid INTEGER NOT NULL,"
+        + "uid INTEGER NOT NULL,"
+        + "ts INTEGER NOT NULL,"
+        + "PRIMARY KEY(sid, uid))")
+    // 歌单评论（★ 2026-11-04）：sid = 分享歌单的服务端 id
+    GDB.exec("CREATE TABLE IF NOT EXISTS playlist_comments ("
+        + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        + "sid INTEGER NOT NULL,"
+        + "uid INTEGER NOT NULL,"
+        + "content TEXT NOT NULL,"
+        + "ts INTEGER NOT NULL)")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_pc_sid ON playlist_comments(sid, id)")
+    GDB.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")
+    GDB.exec("CREATE INDEX IF NOT EXISTS idx_spl_plays ON shared_playlists(plays)")
+    // WAL：读写不互相阻塞（后面上报接口会频繁写，先开好）
+    GDB.exec("PRAGMA journal_mode=WAL")
+}

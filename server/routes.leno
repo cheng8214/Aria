@@ -1,0 +1,59 @@
+// routes.leno — 路由表（2026-11-05 从 server.leno 拆出）
+// ----------------------------------------------------------------------------
+// 为什么要独立一个文件：拆成 api_* 之后，路由表是唯一需要"同时知道所有模块"的地方。
+//   把它留在 server.leno 里，主文件就又变成一个汇总清单 ⇒ 单独放这里，
+//   加接口时只改这一处 + 对应 api_* 模块 ✓
+//
+// ⚠ 顺序有讲究（LenoHTTP 的 dispatch：精确路由 → 参数路由 → 静态 → 405）：
+//   · `GET /api/playlist/:id` 是万能段，**别**在它之后加 `/api/playlist/xxx` 的 GET；
+//     精确路由优先只是"同方法"时成立，方法不符时仍会落到 `:id`（返回 404）
+//   · 所以"自己的分享状态"用独立前缀 `/api/playliststats`（见 api_playlist 的注释）
+//
+// ⚠ auth: true ⇒ 由 http.auth 注册的检查器（auth.auth_check）判定；
+//   没标 = 公开（/health、/api/register、/api/login、/api/reset、头像、歌单封面、/admin 页面）
+
+import "HTTP" as http
+import "./api_account.leno" as acc
+import "./api_report.leno" as rep
+import "./api_playlist.leno" as pl
+import "./api_admin.leno" as admin
+
+export func install(Dict app): int {
+    return http.routes(app, [
+        {method: "GET",  path: "/health",       handler: acc.health},
+        {method: "GET",  path: "/api/health",   handler: acc.health},
+        {method: "POST", path: "/api/register", handler: acc.api_register},
+        {method: "POST", path: "/api/login",    handler: acc.api_login},
+        {method: "POST", path: "/api/reset",    handler: acc.api_reset},          // 密保找回密码（公开）
+        {method: "GET",  path: "/api/me",       handler: acc.api_me,     auth: true},
+        {method: "POST", path: "/api/logout",   handler: acc.api_logout, auth: true},
+        {method: "POST", path: "/api/profile",  handler: acc.api_profile, auth: true},
+        {method: "POST", path: "/api/avatar",   handler: acc.api_avatar_upload, auth: true},
+        {method: "GET",  path: "/api/avatar/:uid", handler: acc.api_avatar_get},  // 公开（ImageView 直接拉）
+        {method: "POST", path: "/api/report",   handler: rep.api_report, auth: true},   // 听歌/下载上报
+        {method: "GET",  path: "/api/stats",    handler: rep.api_stats,  auth: true},   // 个人统计
+        {method: "GET",  path: "/api/square",   handler: rep.api_square, auth: true},   // 广场（需登录）
+        {method: "GET",  path: "/api/user/:id", handler: rep.api_user_info, auth: true}, // 某用户主页（需登录）
+        // ★ 2026-11-04 P2：歌单分享（广场里能看到别人分享的歌单）
+        {method: "POST", path: "/api/playlist/share",   handler: pl.api_playlist_share, auth: true},
+        {method: "GET",  path: "/api/playlists",        handler: pl.api_playlists, auth: true},
+        {method: "GET",  path: "/api/playlist/:id",     handler: pl.api_playlist_info, auth: true},
+        {method: "GET",  path: "/api/playlist/:id/cover", handler: pl.api_playlist_cover},
+        {method: "POST", path: "/api/playlist/like",    handler: pl.api_playlist_like, auth: true},
+        {method: "GET",  path: "/api/playliststats",    handler: pl.api_playlist_stats, auth: true},
+        {method: "POST", path: "/api/playlist/unshare", handler: pl.api_playlist_unshare, auth: true},
+        // ★ 2026-11-04：管理后台（全部要求 role=1）
+        {method: "GET",  path: "/admin",                     handler: admin.api_admin_page},
+        {method: "GET",  path: "/api/admin/stats",           handler: admin.api_admin_stats, auth: true},
+        {method: "GET",  path: "/api/admin/users",           handler: admin.api_admin_users, auth: true},
+        {method: "POST", path: "/api/admin/user/delete",     handler: admin.api_admin_user_delete, auth: true},
+        {method: "POST", path: "/api/admin/user/update",     handler: admin.api_admin_user_update, auth: true},
+        {method: "GET",  path: "/api/admin/playlists",       handler: admin.api_admin_playlists, auth: true},
+        {method: "POST", path: "/api/admin/playlist/delete", handler: admin.api_admin_playlist_delete, auth: true},
+        {method: "POST", path: "/api/admin/comment/delete",  handler: admin.api_admin_comment_delete, auth: true},
+        // ★ 2026-11-04：歌单评论
+        {method: "POST", path: "/api/playlist/comment",     handler: pl.api_playlist_comment, auth: true},
+        {method: "GET",  path: "/api/playlist/comments",    handler: pl.api_playlist_comments, auth: true},
+        {method: "POST", path: "/api/playlist/comment/del", handler: pl.api_playlist_comment_del, auth: true}
+    ])
+}

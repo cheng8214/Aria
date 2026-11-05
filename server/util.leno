@@ -1,0 +1,140 @@
+// util.leno — 通用小工具（2026-11-05 从 server.leno 拆出）
+// ----------------------------------------------------------------------------
+// 这里只放"与业务无关"的东西：时间、数字解析、响应包装、请求体、安全日志、
+//   访问日志中间件、登录限流。任何 api_* 模块都可以依赖它，它**不依赖任何业务模块**
+//   （依赖方向：cfg ← util ← db ← auth ← api_* ← routes）⇒ 不会出现循环 import ✓
+
+import times
+import dirs
+import files
+import jsons
+import "HTTP" as http
+import "./cfg.leno" as cfg
+
+export func nowSec(): int { return _int(times.now()) }
+
+// 把**来自请求的**字符串安全转成整数：解析不了就回默认值，绝不抛异常。
+//   为什么必须这样做：`_int("abc")` / `_int("1.5")` 会 throw ⇒ 被 _run_route 兜成 500，
+//   还往控制台打一整段调用栈（2026-11-05 实测：`GET /api/playlist/songs` 把日志刷满）。
+//   而 URL 段 / query / body 全是外部输入 —— 扫描器、旧版客户端、手抖都会送来非数字，
+//   这类请求的正确答案是 400/404，不是 500。
+//   ⚠ 只用于请求侧；库里的值是我们自己写进去的，仍可直接 _int()
+export func to_int(string s, int def): int {
+    string t = s.trim()
+    if t == "" { return def }
+    try { return _int(t) } catch e { return def }
+}
+
+// ==================== 响应助手 ====================
+export func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
+export func err401(string msg): Dict { return http.jsonStatus(401, {ok: false, error: msg}) }
+export func err403(string msg): Dict { return http.jsonStatus(403, {ok: false, error: msg}) }
+export func err409(string msg): Dict { return http.jsonStatus(409, {ok: false, error: msg}) }
+
+// 请求体按 JSON 解析；坏 JSON / 空 body ⇒ 空 Dict（调用方按"字段缺失"统一回 400）
+export func body_json(Dict req): Dict {
+    string body = _str(req.get("body", ""))
+    if body.len() == 0 { return {} }
+    try {
+        var d = jsons.decode(body)
+        var dd = d as Dict
+        if dd != null { return dd }
+    } catch e {
+        print("[body] JSON 解析失败：" + _str(e))
+    }
+    return {}
+}
+
+// 大端 4 字节读（PNG 的 IHDR 宽高就是这个口径）
+export func be32(Array[int] b, int off): int {
+    if off + 3 >= b.len() { return 0 }
+    return (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]
+}
+
+// ==================== 请求来源 ====================
+// `remote` 是 "ip:port" ⇒ 取第一段。
+// ★ 2026-11-04 修**限流可绕过**：每次新建连接端口都不同 ⇒ 桶按端口分裂，
+//   等于每个请求各算一次，限流形同虚设（压力测试实测：30 个并发注册全部放行；
+//   而串行复用连接时第 19 个才开始 429 ✗）。
+//   ⇒ 取第一个 ':' 之前的部分当 IP（IPv4 足够；IPv6 的 [::1]:port 也能兜到 '[' 段）
+export func req_ip(Dict req): string {
+    string ip = _str(req.get("remote", ""))
+    Array[string] parts = ip.split(":")
+    if parts.len() > 0 { ip = _str(parts[0]) }
+    if ip == "" { ip = "unknown" }
+    return ip
+}
+
+// 看起来像在探注入 / XSS 的请求（只做**记录**，不拦截 —— 参数绑定已经挡住了 ✓）
+export func looks_suspicious(string s): bool {
+    string t = s.to_lower()
+    if t.has("'") or t.has("\"") { return true }
+    if t.has("--") or t.has(";") { return true }
+    if t.has("union") or t.has("drop ") or t.has("select ") { return true }
+    if t.has("<script") or t.has("javascript:") { return true }
+    return false
+}
+
+// ==================== 安全日志 ====================
+// 记"值得回头看"的东西：认证失败、限流、越权、可疑输入、异常。
+//   落在 `data/security_YYYYMMDD.log`（按天一个文件，本地小服务不用滚动）
+//   ⚠ files 模块没有 append 之外的便捷接口 ⇒ 这里用 open("a") 追加写。
+//     单线程处理请求，不存在并发写坏的问题 ✓
+export func sec_log(string kind, string detail) {
+    var t = times.format(times.now(), "%Y-%m-%d %H:%M:%S")
+    print("[sec] [" + kind + "] " + detail)        // 控制台也留一份
+    try {
+        string dir = cfg.data_dir()
+        dirs.mkdir_p(dir)
+        string day = times.format(times.now(), "%Y%m%d")
+        string p = dirs.join(dir, "security_" + day + ".log")
+        // 单个文件超过 4MB 就删掉重来（按天分文件 + 这个上限 ⇒ 够用且不会吃满磁盘）
+        if files.exists(p) {
+            var f0 = files.open(p, "r")
+            int sz = f0.len()
+            f0.close()
+            if sz > 4000000 { files.delete(p) }
+        }
+        // 追加模式（docs/module_files.md：`"a"` = 追加，不存在则创建 ✓）
+        var f = files.open(p, "a")
+        f.writeln("[" + t + "] [" + kind + "] " + detail)
+        f.close()
+    } catch e {
+        print("[sec] 写安全日志失败：" + _str(e))
+    }
+}
+
+// ==================== 登录 / 注册限流 ====================
+// 只盯"会写库 + 会被爆破"的两个接口；读接口不限（否则正常使用会被误伤）
+var RL = {}
+export func rl_hit(string ip): bool {
+    int win = nowSec() / 60
+    string key = ip + "#" + _str(win)
+    int n = _int(_str(RL.get(key, 0)))
+    if n >= cfg.RL_LIMIT { return true }
+    RL.set(key, n + 1)
+    // 桶只增不减会吃内存 ⇒ 超过一定规模整体清空（限流精度损失几秒，无所谓）
+    if RL.len() > 4000 { RL = {} }
+    return false
+}
+
+// 全局管道：访问日志 + 登录/注册限流（返回 null = 放行）
+export func guard(Dict req): Dict {
+    string m = _str(req["method"])
+    string p = _str(req["path"])
+    string ip = req_ip(req)
+    var t = times.format(times.now(), "%H:%M:%S")
+    print("[" + t + "] " + m + " " + p)
+    // 可疑输入只记一笔（不拦：参数绑定已经挡住注入，拦了反而误伤正常输入 ✓）
+    string probe = _str(req.get("target", ""))
+    if looks_suspicious(probe) {
+        sec_log("SUSPICIOUS", "ip=" + ip + " " + m + " " + probe)
+    }
+    if p == "/api/login" or p == "/api/register" {
+        if rl_hit(ip) {
+            sec_log("RATE_LIMIT", "ip=" + ip + " " + m + " " + p)
+            return http.jsonStatus(429, {ok: false, error: "请求太频繁，稍后再试"})
+        }
+    }
+    return null
+}
