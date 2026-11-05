@@ -19,6 +19,7 @@ import "kuwo_lyric.leno" as klyr      // 官方 newlyric 接口（逐字 lrcx=1 
 import "kuwo_cover.leno" as cover
 import "ffapi_core.leno" as ff        // 飞飞解析站（高音质试听 / 下载 ✓）
 import "account.leno" as acc          // 账号上报（P1：听歌 / 下载记录 ✓）
+import "avatar_crop.leno" as avcrop   // 头像裁剪（纯 CPU，可在线程里跑 ✓）
 import strings
 import dirs
 import files
@@ -519,18 +520,19 @@ export func cover_shard(Array[string] ids, string cacheDir, Channel ch) {
 //   · 逐字解不出来 ⇒ 退回标准 LRC ✓（LenoMusic 的既有规矩：绝不把歌词搞没）
 //   · 两次都失败 ⇒ 回空数组（UI 显示"没有歌词"）
 export func lyric(string sid, Channel ch) {
-    Array[string] out = []
+    string txt = ""
     try {
-        string txt = klyr.fetchlyric_lrcx(sid)
+        txt = klyr.fetchlyric_lrcx(sid)
         bool word = txt != ""
         if txt == "" { txt = klyr.fetchlyric(sid) }
-        if txt != "" { out.add(txt) }
         print("[lyric-worker] sid=" + sid + " 逐字=" + _str(word) + " 字节=" + _str(txt.byte_len()))
     } catch e {
-        out = []
+        txt = ""
         print("[lyric-worker] 异常：" + _str(e))
     }
-    ch.send(out)
+    // ★ 2026-11-05：回信第一项带上 sid —— 快切歌时"上一首的迟到回信"会被 UI 丢掉，
+    //   否则旧歌词会贴到新歌上（并让新歌的标题被旧歌词的 [ti:] 覆盖 ✗）
+    ch.send([sid, txt])
 }
 
 // ==================== 手动「搜索歌词」（★ 2026-10-30）====================
@@ -712,6 +714,28 @@ export func comments_fetch(acc.Account a, string sid, Channel ch) {
 export func playlist_stats_fetch(acc.Account a, string pid, Channel ch) {
     var d = acc.playlist_stats(a, pid)
     ch.send(["stats", pid, d])
+}
+
+// 头像更换（工作线程）：裁剪 + 上传，一步到位
+//   入参 `job` = [src, sx0, sy0, sww, shh]（`avcrop.pick` 交出来的裁剪参数）
+//   回信：["OK", 版本号, 本地路径] / ["ERR", 原因, ""]
+//   ★ 2026-11-05（用户实测）：400×400 的 box 采样 + HTTPS 上传 全在 UI 线程跑 ⇒
+//     点「使用这张」要卡 2 秒。拆到线程后窗口立刻关、资料页显示"上传中…"✓
+export func avatar_apply(acc.Account a, Array[any] job, Channel ch) {
+    var r = avcrop.crop_job(job)
+    if r[0] == "" {
+        ch.send(["ERR", r[1], ""])
+        return
+    }
+    string p = r[0]
+    int ver = acc.upload_avatar(a, p)
+    // 裁出来的临时图用完就删（失败也删，别在 Temp 里堆 ✓）
+    try { files.delete(p) } catch e { print("[avatar] 删裁剪图失败：" + _str(e)) }
+    if ver > 0 {
+        ch.send(["OK", _str(ver), p])
+    } else {
+        ch.send(["ERR", if ver < 0 then "图片太大（超过 450 KB）" else "上传失败，检查网络 / 服务端", p])
+    }
 }
 
 // 广场头像（工作线程）：下载一个用户的头像 → 回 `[key, 本地路径]`

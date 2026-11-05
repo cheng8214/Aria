@@ -76,6 +76,62 @@ extend pl.Player {
         return ""
     }
 
+    // 取 LRC 头部标签（`[ti:歌名]` / `[ar:歌手]`）：返回标签内容，没有 ⇒ ""
+    //   ⚠ 只在**开头**找（歌名标签永远在最前几行），别把正文里的方括号当标签 ✓
+    func lrc_tag(string t, string tag): string {
+        if t == "" or tag == "" { return "" }
+        string key = "[" + tag + ":"
+        int i = t.find(key)
+        if i < 0 or i > 300 { return "" }
+        int j = t.find("]", i)
+        if j <= i { return "" }
+        return t.slice(i + key.len(), j - 1).trim()
+    }
+
+    // ★ 2026-11-05：用歌词的 `[ti:]`/`[ar:]` 校正"sid 与歌名错配"的显示
+    //
+    //   为什么需要：历史脏数据（`play_net_song` 曾用错位的 `netIds[i]` 覆盖 sid）会让
+    //   「最近在听」里存着 `sid=真的爱你 + title=美丽的神话`。播放按 sid 走 ⇒ 音频、封面、
+    //   歌词都是《真的爱你》，只有标题栏写着《美丽的神话》（用户实测 ✗）。
+    //   歌词是按 sid 取的，它的 `[ti:]` 就是这首歌的官方名字 ⇒ 以它为准最省事、零额外请求 ✓
+    //
+    //   ⚠ 只改**显示用**的 `nowSong.title/artist`，不动 sid：
+    //     收藏/歌单都按 `ui.like_key(sg)`（= sid）记，改名字不影响任何关联 ✓
+    func correct_title_from_lyric(string t) {
+        if t == "" or nowSid == "" { return }
+        string ti = lrc_tag(t, "ti")
+        string ar = lrc_tag(t, "ar")
+        if ti.byte_len() < 2 or ti.byte_len() > 80 { return }
+        // 明显的占位值别当真
+        if ti == "未知" or ti.to_lower() == "unknown" or ti == "无" { return }
+        // 有些源的 ti 写成"歌名 - 歌手"，直接拿来当标题会重复
+        if ti.has(" - ") { return }
+        string cur = nowSong.title.trim()
+        if ti == cur {
+            // 歌名对得上，但歌手可能错（少见）⇒ 只在当前歌手为空时补
+            if ar != "" and nowSong.artist.trim() == "" {
+                nowSong.artist = ar
+                nowArtist.set_text(ar)
+                SDL3.markFrameRedraw()
+            }
+            return
+        }
+        nowSong.title = ti
+        if ar != "" { nowSong.artist = ar }
+        nowTitle.set_text(ti)
+        nowArtist.set_text(nowSong.artist)
+        // 顺带把「最近播放」里同一 sid 的那条也改掉（下拉列表里别留旧名字 ✓）
+        for 0 : recentSongs.len() - 1 to i {
+            if recentSongs[i].sid == nowSid {
+                recentSongs[i].title = ti
+                if ar != "" { recentSongs[i].artist = ar }
+            }
+        }
+        save_library()
+        toast("歌名已按音源校正：" + ti)
+        SDL3.markFrameRedraw()
+    }
+
     // 取歌词（后台线程；同一首不重复取 ✓）
     func request_lyric() {
         // ★ 高音质音源：歌词在**搜索时**就随解析结果落盘了（`ff_<id>.lrc`）

@@ -21,7 +21,22 @@ import "./net_workers.leno" as workers
 import "threads" as th
 import "./ui_kit.leno" as ui
 import files
+import dirs
+import times
 import strings
+
+// 诊断日志（窗口程序看不到 print）：写 <脚本目录>/cache/debug.log
+func _alog(string s) {
+    try {
+        string dir = dirs.join(_str(dirs.script_dir()), "cache")
+        dirs.mkdir_p(dir)
+        var f = files.open(dirs.join(dir, "debug.log"), "a")
+        f.writeln("[" + times.format(times.now(), "%H:%M:%S") + "] [avatar] " + s)
+        f.close()
+    } catch e {
+        return
+    }
+}
 use SDL3.(Event, Renderer, TitleBar, Label, Button, Edit, HBox, VBox, AnchorBox, ImageView,
           Scancode, TabControl, CheckBox, Color)
 
@@ -133,6 +148,13 @@ export func show(func():void onChanged = null) {
     //   同步拉会让"点开账号窗"明显延迟 ✗ 这里先画默认文案，结果到了再改状态条 ✓
     Channel stCh = th.channel(2)
     Array[bool] stDone = [false]
+    // 头像任务（裁剪 + 上传）回信通道：一次一条 ✓
+    //   ★ 2026-11-05：这两步都很慢（1~2s），放到工作线程后 UI 不再卡；
+    //     控件引用用单元素数组带出去，供 onRender 里的收信分支更新 ✓
+    Channel avCh = th.channel(2)
+    Array[bool] avBusy = [false]
+    Array[ImageView] avImgBox = []
+    Array[Button] avTxtBox = []
 
     if logged {
         th.start(workers.stats_fetch, cur, stCh)
@@ -160,6 +182,9 @@ export func show(func():void onChanged = null) {
                                           text_color: #FFFFFFFF, border: false, shadow: false})
         avTxt.set_visible(avatarPath[0] == "")
         avWrap.add(avTxt, {left: 0, top: 0, w: 66, h: 66})
+        // 交给 onRender 的收信分支更新（局部变量进不了外面的闭包 ⇒ 用数组带出去 ✓）
+        avImgBox.add(avImg)
+        avTxtBox.add(avTxt)
         // ★ 2026-11-03：头像本身就是"更换头像"的按钮（原来的“更换头像…”按钮已删 ✓）
         //   盖一层透明 Button 当点击层：ImageView 不收点击，这样"图 / 首字"两种状态都能点 ✓
         Button avHit = SDL3.createButton({w: 66, h: 66, radius: 33, padding: 0.0,
@@ -264,7 +289,11 @@ export func show(func():void onChanged = null) {
             fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
                 if paths == null or paths.len() == 0 { return }
                 // 选完文件先进**裁剪窗**（拖 / 滚轮缩放 / 圆框所见即所得），裁好才上传 ✓
-                avcrop.pick(paths[0], func(string cropped, string err) {
+                // ★ 2026-11-05 第三轮（用户实测"点使用这张卡 2 秒"）：
+                //   裁剪（400×400 box 采样 1~2s）+ 上传（HTTPS）全部挪到**工作线程**，
+                //   UI 只做两件事：立刻显示"处理中"，结果回来再换图 ✓
+                avcrop.pick(paths[0], func(Array[any] job, string err) {
+                    _alog("pick cb jobLen=" + _str(job.len()) + " err=[" + err + "]")
                     if err != "" {
                         // 乱选（txt / 视频 / 损坏图）⇒ 原生弹框提示，比一行小字显眼得多 ✓
                         //   flags 0x10 = SDL_MESSAGEBOX_ERROR（Windows 上是带感叹号的错误框 ✓）
@@ -275,42 +304,28 @@ export func show(func():void onChanged = null) {
                         SDL3.markFrameRedraw()
                         return
                     }
-                    if cropped == "" {
+                    if job.len() < 5 {
                         statusBar.set_bg_color(TRANS)
                         statusLbl.set_text_color(TXT_MID)
                         statusLbl.set_text("已取消头像选择")
                         SDL3.markFrameRedraw()
                         return
                     }
+                    // ---- 提交给工作线程（UI 立刻返回，不卡）----
+                    avBusy[0] = true
                     statusBar.set_bg_color(BUSY_BG)
                     statusLbl.set_text_color(TXT_MID)
-                    statusLbl.set_text("正在上传头像…")
-                    SDL3.markFrameRedraw()
-                    // 裁剪输出是 400×400 方图（显示端按圆裁）⇒ 体积本来就只有几十 KB ✓
-                    int ver = acc.upload_avatar(meBox[0], cropped)
-                    try { files.delete(cropped) } catch e { print("[avatar] 删裁剪图失败：" + _str(e)) }
-                    if ver <= 0 {
-                        statusBar.set_bg_color(ERR_BG)
-                        statusLbl.set_text_color(ERR_TX)
-                        statusLbl.set_text("头像上传失败：只支持 PNG / JPG，尺寸不超过 1024×1024")
-                    } else {
-                    acc.Account a = meBox[0]
-                    a.aver = ver
-                    meBox[0] = a
-                    acc.remember(a, true)
-                    string np = acc.avatar_path(a.base, a.uid, ver, cacheDir)
-                    if np != "" {
-                        avatarPath[0] = np
-                        avImg.set_image(np)          // 立刻换图（不必关窗重开 ✓）
-                        avImg.set_visible(true)
-                        avTxt.set_visible(false)
-                    }
-                    statusBar.set_bg_color(OK_BG)
-                    statusLbl.set_text_color(OK_TX)
-                    statusLbl.set_text("头像已更新")
-                    if onChanged != null { onChanged() }
+                    statusLbl.set_text("正在处理头像…")
+                    // 头像位置盖一层半透明 + "…"，让人一眼看出在忙（用户要求 ✓）
+                    if avTxtBox.len() > 0 {
+                        Button t0 = avTxtBox[0]
+                        t0.set_text("…")
+                        t0.set_bg_color(#00000066)
+                        t0.set_visible(true)
+                        if avImgBox.len() > 0 { avImgBox[0].set_visible(true) }
                     }
                     SDL3.markFrameRedraw()
+                    th.start(workers.avatar_apply, meBox[0], job, avCh)
                 })                                // avcrop.pick 回调闭合
             }, {default_location: "",
                 // ★ 2026-11-03：加扩展名过滤 —— 不设的话用户能选 .txt 进来，
@@ -622,6 +637,49 @@ export func show(func():void onChanged = null) {
                                                + " 首 · 下载 " + _str(_int(_str(d.get("downloads", "0")))) + " 首")
                             SDL3.markFrameRedraw()
                         }
+                    }
+                }
+            }
+            // 头像任务回信（每帧非阻塞看一眼）：工作线程干完 → 这里换图 / 报错 ✓
+            if avBusy[0] {
+                var mm = avCh.try_receive()
+                if mm != null {
+                    avBusy[0] = false
+                    var av = mm as Array
+                    if av != null and av.len() >= 2 {
+                        string tag = _str(av[0])
+                        if tag == "OK" {
+                            int ver = _int(_str(av[1]))
+                            acc.Account a2 = meBox[0]
+                            a2.aver = ver
+                            meBox[0] = a2
+                            acc.remember(a2, true)
+                            string np = acc.avatar_path(a2.base, a2.uid, ver, cacheDir)
+                            if avTxtBox.len() > 0 { avTxtBox[0].set_visible(false) }
+                            if np != "" and avImgBox.len() > 0 {
+                                avatarPath[0] = np
+                                avImgBox[0].set_image(np)
+                                avImgBox[0].set_visible(true)
+                                statusBar.set_bg_color(OK_BG)
+                                statusLbl.set_text_color(OK_TX)
+                                statusLbl.set_text("头像已更新")
+                            } else {
+                                // 服务端存成功了、本地取不下来（网络/反代）
+                                if avTxtBox.len() > 0 { avTxtBox[0].set_visible(avatarPath[0] == "") }
+                                statusBar.set_bg_color(ERR_BG)
+                                statusLbl.set_text_color(ERR_TX)
+                                statusLbl.set_text("头像已上传，但本地显示没取到（检查网络后重开资料页）")
+                            }
+                            if onChanged != null { onChanged() }
+                        } else {
+                            // 失败：头像恢复原样（有图显示图，没图显示首字）
+                            if avTxtBox.len() > 0 { avTxtBox[0].set_visible(avatarPath[0] == "") }
+                            if avImgBox.len() > 0 { avImgBox[0].set_visible(avatarPath[0] != "") }
+                            statusBar.set_bg_color(ERR_BG)
+                            statusLbl.set_text_color(ERR_TX)
+                            statusLbl.set_text("头像上传失败：" + _str(av[1]))
+                        }
+                        SDL3.markFrameRedraw()
                     }
                 }
             }

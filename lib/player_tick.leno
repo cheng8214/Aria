@@ -1151,24 +1151,58 @@ extend pl.Player {
         }
         root.add(ui.lbl(nm, 17, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 28, align: 0})
         root.add(ui.lbl(stat, 11, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 18, align: 0})
-        root.add(ui.lbl("最近在听", 13, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 26, align: 0})
+        // ---- 最近在听：标题行（带操作提示）----
+        HBox recentHead = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 26,
+                                           pad_x: 0, pad_y: 0, spacing: 8})
+        recentHead.add(ui.lbl("最近在听", 13, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 72, align: 1})
+        recentHead.add(ui.lbl("单击任意一行播放", 10, pl.C_TXT_DIM, false),
+                       {grow: 1, shrink: 1, align: 1})
+        root.add(recentHead, {grow: 0, shrink: 0, basis: 26, align: 3})
 
+        // ---- 最近在听：表格（与歌单页/排行榜同一套观感，★ 2026-11-05 用户要求）----
+        //   为什么用 Table 而不是一排 HBox：表头对齐、hover/选中反馈、行内省略号都是现成的，
+        //   而且以后要加「专辑/时长」列只改 headers 与 col_ratios ✓
         Array[Array[string]] rows = []
         if d != null { rows = parse_recent(d.get("recent")) }
         if rows.len() == 0 {
-            root.add(ui.lbl("还没有听歌记录", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 26, align: 0})
-        }
-        // 最多显示 12 首（这一屏够看；再多要滚动条，先不做 ✓）
-        int lim = if rows.len() < 12 then rows.len() else 12
-        for 0 : lim - 1 to i {
-            HBox r = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 26, pad_x: 8, pad_y: 0, spacing: 8,
-                                      bg_color: if i % 2 == 0 then #FFFFFF60 else pl.C_TRANS,
-                                      bg_radius: 6})
-            r.add(ui.lbl(_str(i + 1), 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 22, align: 1})
-            r.add(ui.lbl(rows[i][0], 12.5, pl.C_TXT, false), {grow: 1, shrink: 1, align: 1})
-            r.add(ui.lbl(rows[i][1], 11, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 130, align: 1})
-            r.add(ui.lbl(rows[i][2], 10, pl.C_ACCENT, false), {grow: 0, shrink: 0, basis: 50, align: 1})
-            root.add(r, {grow: 0, shrink: 0, basis: 26, align: 3})
+            root.add(ui.lbl("还没有听歌记录", 12, pl.C_TXT_DIM, false),
+                     {grow: 0, shrink: 0, basis: 26, align: 0})
+        } else {
+            int lim = if rows.len() < 12 then rows.len() else 12
+            float tw = _float(dw - 36)
+            Table bt = SDL3.createTable({x: 0, y: 0, w: tw, h: _float(lim * 30 + 28),
+                                         item_h: 30, header_h: 28, font_size: 12,
+                                         headers: ["", "歌曲", "歌手", "来源"],
+                                         row_numbers: false,
+                                         col_ratios: [0.08, 0.54, 0.30, 0.08],
+                                         aligns: [1, 0, 0, 1], header_aligns: [1, 0, 0, 1],
+                                         sortable: false, zebra: false, resizable: false,
+                                         text_color: pl.C_TXT, bg_color: pl.C_TRANS,
+                                         header_color: pl.C_TRANS,
+                                         row_radius: 8, row_pad_x: 8,
+                                         sel_color: #E6DCF7CC, hover_color: #EDE7FBD9,
+                                         solid_sel: false, sep_color: pl.C_TRANS, border: false,
+                                         empty_text: "还没有听歌记录"})
+            Array[Array[string]] trs = []
+            for 0 : lim - 1 to i {
+                trs.add([_str(i + 1), rows[i][0], rows[i][1], rows[i][2]])
+            }
+            bt.set_rows(trs)
+            // 单击任意单元格 = 播这一首（sid 由服务端 recent 一起给出 ⇒ 不用再搜 ✓）
+            bt.on_cell(func(int row, int col) {
+                if row < 0 or row >= lim { return }
+                if rows[row].len() < 5 or rows[row][4] == "" {
+                    toast("这首歌没有音源 id（服务端是旧版？）")
+                    return
+                }
+                Song sg = new Song()
+                sg.sid = rows[row][4]
+                sg.title = rows[row][0]
+                sg.artist = rows[row][1]
+                if rows[row][2] == "ff" { sg.src = "ff" }    // 小易的歌别拿酷我 id 播 ✗
+                play_song(sg)
+            })
+            root.add(bt, {grow: 1, shrink: 1, align: 3})
         }
 
         root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
@@ -1198,7 +1232,8 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
-    // 服务端 recent：[{title,artist,source,ts}] → [[标题,歌手,源,时间]]
+    // 服务端 recent：[{sid,title,artist,source,ts}] → [[标题,歌手,源,时间,sid]]
+    //   ★ 2026-11-05：末尾补 sid（老服务端没有这个字段 ⇒ 空串，点击时提示没音源 ✓）
     func parse_recent(any raw): Array[Array[string]] {
         Array[Array[string]] out = []
         var arr = raw as Array
@@ -1207,7 +1242,7 @@ extend pl.Player {
             var e = arr[i] as Dict
             if e == null { continue }
             out.add([_str(e.get("title", "")), _str(e.get("artist", "")), _str(e.get("source", "")),
-                     _str(e.get("ts", ""))])
+                     _str(e.get("ts", "")), _str(e.get("sid", ""))])
         }
         return out
     }
@@ -1922,9 +1957,18 @@ extend pl.Player {
             var lmsg = lyrCh.try_receive()
             while lmsg != null {
                 var rawLines = lmsg as Array[string]
-                if rawLines != null and not lyric.fakeOn {
-                    if rawLines.len() > 0 {
-                        lyric.set_text(rawLines[0])
+                if rawLines != null and not lyric.fakeOn and rawLines.len() >= 2 {
+                    // ★ 2026-11-05：第一项是 sid ⇒ 不是当前这首就丢弃（快切歌时的迟到回信，
+                    //   否则旧歌词会贴到新歌上，连标题都会被旧歌词的 [ti:] 改掉 ✗）
+                    if rawLines[0] != nowSid {
+                        lmsg = lyrCh.try_receive()
+                        continue
+                    }
+                    string ltxt = rawLines[1]
+                    if ltxt != "" {
+                        lyric.set_text(ltxt)
+                        // 用歌词的 [ti:]/[ar:] 校正"sid 与歌名错配"（历史脏数据，见该函数注释 ✓）
+                        correct_title_from_lyric(ltxt)
                     } else {
                         lyric.clear()
                     }

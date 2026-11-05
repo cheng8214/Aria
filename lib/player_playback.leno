@@ -387,7 +387,7 @@ extend pl.Player {
         barBox.add(bar, {grow: 1, shrink: 1, align: 3})
 
         // ---- 左：封面 + 「歌名 ♥ ☰」+ 第二行 ----
-        HBox left = SDL3.createHBox({x: 0, y: 0, w: 330, h: 50, pad_x: 0, pad_y: 0, spacing: 12})
+        HBox left = SDL3.createHBox({x: 0, y: 0, w: 384, h: 50, pad_x: 0, pad_y: 0, spacing: 12})
         // 底色走 `fillRoundedRect`（radius>0）⇒ 圆角；图片现在也会自己裁圆角（见 sdl_imageview ✓）
         // 圆形"唱片"头像：radius = 边长一半 ⇒ 正圆；播放时自转（见 sync_play_ui 的 set_spin ✓）
         //   ⚠ 旋转要靠**圆角合成纹理**转，直接把方图转起来四个角会露出来 ✗
@@ -401,8 +401,9 @@ extend pl.Player {
         //   ① 歌名/歌手**显式限宽 + 省略号**（原来没 truncate，只靠 shrink 会画到按钮上 ✗）
         //   ② ♥ / ≡ 从"文字行里"挪到**整行右端** —— 标题区只放文字，按钮永远贴右侧，
         //      两者之间天然有空隙，不会再挤在一起 ✓
-        //   文字区宽 = 330 − 封面 46 − 间距 12×3 − 按钮 24×2 = 200（**必须算准**，
+        //   文字区宽 = 384 − 封面 46 − 间距 12×4 − 按钮 30×3 = 200（**必须算准**，
         //   算大了整个 left 会溢出、封面和标题被挤出可视区 ✗）
+        //   （按钮 24×3 / left 366 时同样是 200；2026-11-05 放大到 30×3 / 384 后仍然 200 ✓）
         VBox info = SDL3.createVBox({x: 0, y: 0, w: 200, h: 50, pad_x: 0, pad_y: 2, spacing: 1})
         // 超出就**跑马灯**（truncate: 2 = TRUNCATE_SCROLL；scroll_always 不等悬停 ✓）
         nowTitle = SDL3.createLabel({text: "未在播放", font_size: 13.5, text_color: pl.C_TXT,
@@ -417,23 +418,24 @@ extend pl.Player {
         left.add(info, {grow: 1, shrink: 1, align: 1})
 
         // ♥ 用卡片同款心形图标（sc.png 未喜欢 / sc1.png 已喜欢）
-        likeBtn = img_btn("sc.png", "我喜欢", 24, 15.0)   // 初值随后由 sync_play_ui → sync_like_icon 校正 ✓
+        // ★ 2026-11-05：整排按钮 24 → 30、图标跟着放大（用户反馈"爱心和歌词太小了"）
+        //   ♥ 源图 24px ⇒ 画 22px 仍是缩小的，清晰 ✓
+        likeBtn = img_btn("sc.png", "我喜欢", 30, 22.0)   // 初值随后由 sync_play_ui → sync_like_icon 校正 ✓
         likeBtn.on_click(func() { toggle_like() })
-        left.add(likeBtn, {grow: 0, shrink: 0, basis: 24, align: 1})
-        // ☰ = 打开当前这首歌的页面（歌词/相关歌曲都在那儿 ✓ 不说话的空按钮不要）
+        left.add(likeBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
         // 歌词/歌曲页按钮：原来是用文字 "≡" 画出来的，现在换成图标 lyrics.png
-        //   尺寸跟旁边的 ♥ 对齐（都是 24）—— 小了看着不协调
-        //   ⚠ 这张源图只有 16×16，放到 24 会有轻微发虚；想要锐利给一张 48×48 的替换即可 ✓
-        Button lyBtn = img_btn("lyrics.png", "歌曲页（歌词 / 相关）", 24, 24.0)
+        //   ⚠ 这张源图只有 16×16，画到 26 会发虚；要更锐利就换一张 48×48 的
+        //     （同目录的 music.png 是 48px 音符，视觉上最接近，但换了图标长相会变 ⇒ 先不动）
+        Button lyBtn = img_btn("lyrics.png", "歌曲页（歌词 / 相关）", 30, 26.0)
         // 歌词按钮 = 进歌词页（跟点头像同一个入口 ✓）
         lyBtn.on_click(func() { open_lyrics(true) })
-        left.add(lyBtn, {grow: 0, shrink: 0, basis: 24, align: 1})
-        // ★ 2026-11-04：播放条也加「添加到歌单」（用户要求）——
-        //   放在 ☰ 右边第 4 颗；left 宽 330 → 366 容纳（info 文字区仍 200，其余按 12 间距加一颗 24）
-        Button plBtn = img_btn("add_playlist.png", "添加到歌单", 24, 24.0)
+        left.add(lyBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
+        // ★ 2026-11-04：播放条也加「添加到歌单」（用户要求）
+        //   ⚠ 源图同样只有 16×16，放大后略糊（同上，换 48px 源图即可 ✓）
+        Button plBtn = img_btn("add_playlist.png", "添加到歌单", 30, 26.0)
         plBtn.on_click(func() { add_to_playlist(nowSong) })
-        left.add(plBtn, {grow: 0, shrink: 0, basis: 24, align: 1})
-        bar.add(left, {grow: 0, shrink: 0, basis: 366, align: 1})
+        left.add(plBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
+        bar.add(left, {grow: 0, shrink: 0, basis: 384, align: 1})
 
         // ---- 中：只有三个按钮（上一首 / 播放暂停 / 下一首）----
         HBox ctrl = SDL3.createHBox({x: 0, y: 0, w: 260, h: 54, pad_x: 0, pad_y: 0,

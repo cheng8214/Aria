@@ -372,17 +372,27 @@ export func update_profile(Account a, string nick, string bio): AuthResult {
 }
 
 // 上传头像（本地图片路径）：返回新版本号 >0 = 成功；-1 = 图太大；0 = 其它失败
+//   ★ 2026-11-05：失败原因写进 `avatar_err` —— 原来调用方只能显示一句固定文案，
+//     "服务端到底拒了什么"完全看不到（用户报"换了没生效"时没法定位 ✗）
+export var avatar_err = ""
+
 export func upload_avatar(Account a, string path): int {
-    if a.token == "" { return 0 }
+    avatar_err = ""
+    if a.token == "" { avatar_err = "请先登录"; return 0 }
     string bytes = ""
     try {
         bytes = files.read(path)
     } catch e {
+        avatar_err = "读不到裁剪结果：" + _str(e)
         print("[account] 读头像文件失败：" + _str(e))
         return 0
     }
-    if bytes.byte_len() < 64 { return 0 }
+    if bytes.byte_len() < 64 {
+        avatar_err = "图片内容为空（" + _str(bytes.byte_len()) + " 字节）"
+        return 0
+    }
     if bytes.byte_len() > 450000 {
+        avatar_err = "图片太大（" + _str(bytes.byte_len() / 1024) + " KB，上限 450 KB）"
         print("[account] 头像太大（" + _str(bytes.byte_len()) + " 字节 > 450KB）")
         return -1
     }
@@ -390,13 +400,20 @@ export func upload_avatar(Account a, string path): int {
     string b64 = strings.to_base64(bytes)
     Response r = do_post(a.base, "/api/avatar", jsons.encode({data: b64}), a.token)
     if not r.ok() {
+        avatar_err = err_text(r)          // 服务端原话（"只支持 PNG / JPG" 之类）
         print("[account] 上传头像失败：" + err_text(r))
         return 0
     }
     try {
         var d = r.json()
-        if d != null { return _int(_str(d.get("aver", "0"))) }
+        if d != null {
+            int v = _int(_str(d.get("aver", "0")))
+            if v > 0 { return v }
+            avatar_err = "服务端没返回新版本号"
+            return 0
+        }
     } catch e {
+        avatar_err = "解析服务端回信失败"
         print("[account] 解析头像回信失败：" + _str(e))
     }
     return 0

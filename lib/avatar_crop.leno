@@ -1,19 +1,15 @@
-// avatar_crop.leno — 头像裁剪对话框（拖动选区域 / 滚轮缩放 / 圆框预览）
+// avatar_crop.leno — 头像裁剪窗：拖动 + 滚轮缩放，圆框所见即所得
 // ----------------------------------------------------------------------------
-// 为什么要有它（用户要求）：
-//   直接上传原图 ⇒ 头像被"居中裁正方形"（见 avatar_util.shrink），
-//   用户的构图常常不在正中（人像偏左、月亮在角落）⇒ 裁出来就是歪的 ✗
-//   ⇒ 让用户自己拖、自己缩，画框中间的**圆**就是最终头像的可见区域 ✓
-//
-// 交互：
-//   · 鼠标拖动画布 ⇒ 平移图片
-//   · 滚轮             ⇒ 以画框中心缩放（0.2x ~ 8x）
-//   · 确定             ⇒ 把画框内容读成像素 → 存临时 JPG → 回调给调用方上传
-//   · 取消 / Esc / 关窗 ⇒ 回调空串
-//
-// 为什么"读方形而不是读圆形"：
-//   头像是**显示端**用 ImageView 的 radius 裁圆的（服务端只存方图）⇒
-//   这里读一个正方形（圆的外接方）就够，圆框只是给用户看的参考 ✓
+// 2026-11-05 重写（用户实测：点「使用这张」毫无反应，最后提示「已取消头像选择」）：
+//   ① 旧实现是"点击 → 设 capture → **等下一帧渲染回调**里 readPixelsAt → 关窗"。
+//      模态循环是事件驱动的，点完不动鼠标就没有新事件 ⇒ 既不重绘也不检查关闭标志 ✗
+//   ② 即使重绘，`SDL_RenderReadPixels` 读的是 backbuffer（present 之后内容未定义），本身不可靠。
+//   ⇒ 改成**纯 CPU 裁剪**（口径照 tools/resize_png.leno）：
+//      `pngFileToPixels`（IMG_Load，任意格式 → ARGB8888）+ 自己按画框算源矩形做采样
+//      + `createSurfaceFromRaw` + `saveImageJPG`。点一下同步出结果，不再依赖渲染时序 ✓
+//   ③ 交互状态（缩放/偏移/结果）全部改成**模块级**：同时只会开一个裁剪窗，
+//      这样控件回调与函数收尾读到的必然是同一份，不受闭包捕获细节影响 ✓
+import ffi
 import "SDL3" as SDL3
 import dirs
 import files
@@ -24,19 +20,258 @@ const int BOX = 400              // 画框边长（也是输出边长）
 const float MIN_SCALE = 0.15
 const float MAX_SCALE = 8.0
 
-// 模块级：纹理只可能有一份（同时只开一个裁剪窗）⇒ 用单元素数组承载（Leno 不支持可空模块级 Ptr）
-Array[Ptr[u8]] _texBox = []
-Array[float] _twBox = [0.0]
-Array[float] _thBox = [0.0]
+// ==================== 模块级状态（同时只开一个裁剪窗 ⇒ 安全 ✓）====================
+Array[Ptr[u8]] _texBox = []      // 预览纹理（只可能有一份）
+Array[float] _twBox = [0.0]      // 原图宽
+Array[float] _thBox = [0.0]      // 原图高
 
-// onDone(path, err)：裁好 ⇒ path=临时 JPG、err=""；用户取消 ⇒ ("", "")；
-//   选的文件不是图片 ⇒ ("", "人话原因") —— 调用方据此弹提示（★ 2026-11-03 用户要求）
-//   ⚠ 回调是**异步**的：`runModal` 在主循环已跑时立即返回 ⇒ 拿不到"用户的最终选择"
-export func pick(string src, func(string, string):void onDone) {
-    if src == "" or not files.exists(src) {
-        onDone("", "找不到这个文件（可能已经被移动或删除）")
+Array[float] _sc = [1.0]         // 当前缩放
+Array[float] _offX = [0.0]       // 相对画框中心的偏移
+Array[float] _offY = [0.0]
+Array[bool] _closing = [false]   // 该关窗了
+Array[bool] _done = [false]      // 回调是否已经发过（okBtn / 取消 / 关窗 只能有一个生效）
+// ★ 2026-11-05 第二次返工：结果**不再放在模块级数组**里交给 pick 收尾
+//   （实测：okBtn 闭包里读到 [C:\...jpg]，pick 收尾却读到空 —— 跨"控件回调 → 函数体"
+//     这条路径上的可变状态不可靠）。改为**写文件**，文件系统是唯一稳的跨作用域媒介 ✓
+const string RESULT_FILE = "avatar_crop_result.txt"   // 第 1 行 = 路径，第 2 行 = 错误
+Array[float] _bx = [0.0]         // 画框在窗口里的绝对坐标（每帧刷新）
+Array[float] _by = [0.0]
+Array[float] _bw = [1.0]
+Array[float] _bh = [1.0]
+Array[bool] _tried = [false]     // 只尝试解码一次
+
+// 诊断日志：窗口程序看不到 `print` ⇒ 写 <脚本目录>/cache/debug.log
+func _log(string s) {
+    try {
+        string dir = dirs.join(_str(dirs.script_dir()), "cache")
+        dirs.mkdir_p(dir)
+        var f = files.open(dirs.join(dir, "debug.log"), "a")
+        f.writeln("[" + times.format(times.now(), "%H:%M:%S") + "] [crop] " + s)
+        f.close()
+    } catch e {
         return
     }
+}
+
+// 结果文件路径（与 debug.log 同目录）
+func _result_path(): string {
+    string dir = dirs.join(_str(dirs.script_dir()), "cache")
+    return dirs.join(dir, RESULT_FILE)
+}
+
+func _write_result(string path, string err) {
+    try {
+        dirs.mkdir_p(dirs.join(_str(dirs.script_dir()), "cache"))
+        files.write(_result_path(), path + "\n" + err + "\n")
+    } catch e {
+        print("[crop] 写结果文件失败：" + _str(e))
+    }
+}
+
+// 读结果：[路径, 错误]（文件不存在 ⇒ 两个空串）
+func _read_result(): Array[string] {
+    try {
+        string s = files.read(_result_path())
+        var lines = s.split("\n")
+        string p = if lines.len() > 0 then _str(lines[0]).trim() else ""
+        string e = if lines.len() > 1 then _str(lines[1]).trim() else ""
+        return [p, e]
+    } catch e2 {
+        return ["", ""]
+    }
+}
+
+// 0..255 夹取（float → int，四舍五入）
+func _c255(float v): int {
+    int n = _int(v + 0.5)
+    if n < 0 { return 0 }
+    if n > 255 { return 255 }
+    return n
+}
+
+// 从源图 `src` 的 (sx0, sy0, sww, shh) 区域采样到 dst 的 dw×dh（ARGB8888，**按 pitch 走**）
+//   · 缩小（kx/ky ≥ 1）用 box 平均 ⇒ 不丢细节
+//   · 放大用最近邻单点（头像场景基本用不到）
+//   · 颜色按 **alpha 预乘**累加，否则透明边缘会被"透明黑"拉暗 ✗（同 tools/lib/image_ops.leno）
+func _cropSample(Ptr[u8] src, int spitch, int sw, int sh,
+                 float sx0, float sy0, float sww, float shh,
+                 int dw, int dh, Ptr[u8] dst) {
+    int dpitch = dw * 4
+    float kx = sww / _float(dw)
+    float ky = shh / _float(dh)
+    bool boxMode = kx >= 1.0 and ky >= 1.0
+    for 0 : dh - 1 to y {
+        float y0 = sy0 + _float(y) * ky
+        for 0 : dw - 1 to x {
+            float x0 = sx0 + _float(x) * kx
+            float sr = 0.0; float sg = 0.0; float sb = 0.0
+            float sa = 0.0; float ws = 0.0
+            if boxMode {
+                int iy0 = _int(y0)
+                int iy1 = _int(y0 + ky)
+                int ix0 = _int(x0)
+                int ix1 = _int(x0 + kx)
+                if iy1 < iy0 { iy1 = iy0 }
+                if ix1 < ix0 { ix1 = ix0 }
+                for iy0 : iy1 to ty {
+                    if ty < 0 or ty >= sh { continue }
+                    for ix0 : ix1 to tx {
+                        if tx < 0 or tx >= sw { continue }
+                        int so = ty * spitch + tx * 4
+                        float a = _float(ffi.read_byte(src, so + 3)) / 255.0
+                        sb = sb + _float(ffi.read_byte(src, so)) * a
+                        sg = sg + _float(ffi.read_byte(src, so + 1)) * a
+                        sr = sr + _float(ffi.read_byte(src, so + 2)) * a
+                        sa = sa + a
+                        ws = ws + 1.0
+                    }
+                }
+            } else {
+                int cx = _int(x0)
+                int cy = _int(y0)
+                if cx < 0 { cx = 0 }
+                if cx > sw - 1 { cx = sw - 1 }
+                if cy < 0 { cy = 0 }
+                if cy > sh - 1 { cy = sh - 1 }
+                int so = cy * spitch + cx * 4
+                float a = _float(ffi.read_byte(src, so + 3)) / 255.0
+                sb = _float(ffi.read_byte(src, so)) * a
+                sg = _float(ffi.read_byte(src, so + 1)) * a
+                sr = _float(ffi.read_byte(src, so + 2)) * a
+                sa = a
+                ws = 1.0
+            }
+            int doff = y * dpitch + x * 4
+            if ws <= 0.0 or sa <= 0.0 {
+                ffi.write_byte(dst, doff, 0)
+                ffi.write_byte(dst, doff + 1, 0)
+                ffi.write_byte(dst, doff + 2, 0)
+                ffi.write_byte(dst, doff + 3, 0)
+                continue
+            }
+            ffi.write_byte(dst, doff, _c255(sb / sa))
+            ffi.write_byte(dst, doff + 1, _c255(sg / sa))
+            ffi.write_byte(dst, doff + 2, _c255(sr / sa))
+            ffi.write_byte(dst, doff + 3, _c255(sa / ws * 255.0))
+        }
+    }
+}
+
+// 纯函数版裁剪：**不碰任何模块级状态** ⇒ 可以在工作线程里跑 ✓
+//   job = [src, sx0, sy0, sww, shh]（源图上要裁的区域，浮点像素坐标）
+//   返回 [路径, 错误]；成功时路径非空
+//   ★ 2026-11-05：从 `_do_crop` 抽出来 —— 用户反馈"点使用这张要卡 2 秒"，
+//     就是因为 400×400 的 box 采样在 UI 线程同步跑；现在交给线程 ✓
+export func crop_job(Array[any] job): Array[string] {
+    if job.len() < 5 { return ["", "裁剪参数不完整"] }
+    string src = _str(job[0])
+    float sx0 = _float(job[1])
+    float sy0 = _float(job[2])
+    float sww = _float(job[3])
+    float shh = _float(job[4])
+    var pd = SDL3.pngFileToPixels(src)
+    if pd.len() == 0 { return ["", "读原图失败（" + SDL3.getError() + "）"] }
+    int sw = pd.get("w", 0)
+    int sh = pd.get("h", 0)
+    int pitch = pd.get("pitch", 0)
+    int fmt = pd.get("fmt", 0)
+    Ptr[u8] px = pd.get("pixels", null) as Ptr[u8]
+    if px == null or sw <= 0 or sh <= 0 or pitch <= 0 {
+        return ["", "原图像素不可用"]
+    }
+    Ptr[u8] out = ffi.malloc(BOX * BOX * 4)
+    if out == null {
+        ffi.free(px)
+        return ["", "内存不足"]
+    }
+    _cropSample(px, pitch, sw, sh, sx0, sy0, sww, shh, BOX, BOX, out)
+    ffi.free(px)
+    Ptr[u8] surf = SDL3.createSurfaceFromRaw(BOX, BOX, fmt, out, BOX * 4)
+    string tmp = dirs.join(_tmpdir(), "aria_crop_" + _str(_int(times.ms())) + ".jpg")
+    bool saved = false
+    if surf != null {
+        saved = SDL3.saveImageJPG(surf, tmp, 85)
+        SDL3.destroySurface(surf)
+    }
+    ffi.free(out)
+    if saved { return [tmp, ""] }
+    return ["", "裁剪图保存失败（" + SDL3.getError() + "）"]
+}
+
+// 把当前缩放/偏移换算成 crop_job 的参数（**只读 UI 侧状态**，微秒级 ✓）
+//   返回 [src, sx0, sy0, sww, shh]
+func _crop_args(string src): Array[any] {
+    // 画框（屏幕坐标）→ 源图坐标，与 on_draw 里画图用同一套公式 ✓
+    float s0 = _sc[0]
+    if s0 <= 0.0 { s0 = 1.0 }
+    float tw0 = if _twBox[0] > 0.0 then _twBox[0] else 1.0
+    float th0 = if _thBox[0] > 0.0 then _thBox[0] else 1.0
+    float dw2 = tw0 * s0
+    float dh2 = th0 * s0
+    float dx = _bx[0] + _bw[0] / 2.0 - dw2 / 2.0 + _offX[0]
+    float dy = _by[0] + _bh[0] / 2.0 - dh2 / 2.0 + _offY[0]
+    return [src, (_bx[0] - dx) / s0, (_by[0] - dy) / s0, _bw[0] / s0, _bh[0] / s0]
+}
+
+// UI 线程版（自测/selftest 用）：算参数 → 裁 → 写结果文件
+func _do_crop(string src): bool {
+    _write_result("", "")               // 先清掉上一次的
+    var r = crop_job(_crop_args(src))
+    if r[0] != "" {
+        _write_result(r[0], "")
+        _log("crop ok -> " + r[0])
+        return true
+    }
+    _write_result("", r[1])
+    _log("crop failed: " + r[1])
+    return false
+}
+
+// 自测入口（不需要 GUI）：直接跑一次"裁剪 + 写结果文件"，返回 [path, err]
+//   给 tools/ 下的脚本验证算法与文件链路用；参数与真实路径一致（框 400×400、缩放 1.0）✓
+export func selftest(string src): Array[string] {
+    _sc[0] = 1.0
+    _offX[0] = 0.0
+    _offY[0] = 0.0
+    _bx[0] = 0.0; _by[0] = 0.0
+    _bw[0] = _float(BOX); _bh[0] = _float(BOX)
+    _twBox[0] = 0.0; _thBox[0] = 0.0
+    _do_crop(src)
+    return _read_result()
+}
+
+// onDone(job, err)：
+//   用户点了「使用这张」⇒ job = [src, sx0, sy0, sww, shh]（**裁剪参数**，不是图片）
+//   用户取消 ⇒ ([], "")；选的文件不是图片 ⇒ ([], "人话原因")
+//
+// ⚠ 两个必须知道的事实（都是 2026-11-05 实测踩出来的）：
+//   ① `runModal` 在主循环已跑时**立即返回** ⇒ 回调必须挂在按钮/关闭路径上，
+//      不能在 pick 末尾统一回调（否则窗口刚建好就回调了一次空值 ✗）
+//   ② 裁剪**不在窗口里做**：400×400 的 box 采样要 1~2 秒，放在这里会让 UI 卡住。
+//      窗口只负责"算出源矩形"，真正的裁剪 + 上传由调用方起线程做 ✓
+//      配套函数：`crop_job(job)`（纯 CPU，可在线程里跑）
+export func pick(string src, func(Array[any], string):void onDone) {
+    if src == "" or not files.exists(src) {
+        onDone([], "找不到这个文件（可能已经被移动或删除）")
+        return
+    }
+    // 主循环已在跑 ⇒ 下面的 runModal 只注册窗口就返回（窗口异步显示），
+    //   所以回调必须挂在按钮/关闭路径上（见下面 okBtn 的注释）✓
+    _log("pick start loopActive=" + _str(SDL3.isRunLoopActive()))
+    // 每次打开都重置状态（模块级 ⇒ 必须显式清 ✓）
+    //   `_done` 尤其重要：不清的话第二次打开会认为"已经回调过"，直接不出结果 ✗
+    _done[0] = false
+    _sc[0] = 1.0
+    _offX[0] = 0.0
+    _offY[0] = 0.0
+    _closing[0] = false
+    _write_result("", "")            // 清掉上一次的裁剪结果
+    _bx[0] = 0.0; _by[0] = 0.0; _bw[0] = _float(BOX); _bh[0] = _float(BOX)
+    _tried[0] = false
+    _texBox = []
+    _twBox[0] = 0.0
+    _thBox[0] = 0.0
+
     int dw = 460
     int dh = 540
     int tbH = SDL3.DIALOG_TB_H
@@ -45,24 +280,15 @@ export func pick(string src, func(string, string):void onDone) {
     var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 12, spacing: 8})
     dlg.setRootAt(root, 0, tb.get_h())
 
-    // 交互状态（闭包要按引用改 ⇒ 一律单元素数组 ✓）
-    Array[float] sc = [1.0]          // 当前缩放
-    Array[float] offX = [0.0]        // 相对画框中心的偏移
-    Array[float] offY = [0.0]
-    Array[bool] closing = [false]
-    Array[bool] capture = [false]    // 下一帧读像素
-    Array[bool] done = [false]       // 是否已经回调过（防重复）
-    Array[string] resultBox = [""]   // 裁剪产物路径
-    Array[string] errBox = [""]      // 失败原因（非空 ⇒ 调用方弹提示）
-
     Canvas cv = SDL3.createCanvas({w: BOX, h: BOX, bg_color: #201A24FF, border: false})
     root.add(cv, {grow: 0, shrink: 0, basis: BOX, align: 3})
 
-    Array[bool] tried = [false]      // 只尝试解码一次（失败就别每帧重试 ✓）
     cv.on_draw(func(Renderer r, float x, float y, float w, float h) {
+        // 画框位置每帧记下来：点「使用这张」时要用它把屏幕坐标反推回原图坐标 ✓
+        _bx[0] = x; _by[0] = y; _bw[0] = w; _bh[0] = h
         // 首次绘制时加载纹理（拿得到 renderer 的唯一时机）
-        if _texBox.len() == 0 and not tried[0] {
-            tried[0] = true
+        if _texBox.len() == 0 and not _tried[0] {
+            _tried[0] = true
             var t = SDL3.loadImageTexture(r.handle, src)
             if t != null {
                 var[float, float](tw, th) = r.getTextureSize(t)
@@ -72,16 +298,16 @@ export func pick(string src, func(string, string):void onDone) {
                     _thBox[0] = th
                     // 初始缩放：短边正好盖满画框（cover）⇒ 一进来圆里就是满的，不空 ✓
                     float cover = if tw < th then w / tw else h / th
-                    sc[0] = cover
+                    _sc[0] = cover
                 } else {
                     SDL3.destroyTexture(t)
                 }
             } else {
                 // 选了 txt / 视频 / 加密图 ⇒ 解码失败：别让用户对着空画框发呆，直接关窗 + 回错误 ✓
-                print("[crop] 解码失败：" + SDL3.getError())
-                errBox[0] = "这个文件不是图片（或已损坏），请选择 PNG / JPG / WEBP / BMP" +
-                            "\n\n路径：" + src
-                closing[0] = true
+                _log("decode failed: " + SDL3.getError())
+                _write_result("", "这个文件不是图片（或已损坏），请选择 PNG / JPG / WEBP / BMP"
+                                  + "\n\n路径：" + src)
+                _closing[0] = true
             }
         }
         // ⚠ 别写 `var tex = if ... then ptr else null`（两个分支类型不同 ⇒ 推断成 any，报警告 ✓）
@@ -90,46 +316,29 @@ export func pick(string src, func(string, string):void onDone) {
             if tex != null {
                 float tw = _twBox[0]
                 float th = _thBox[0]
-                float dw2 = tw * sc[0]
-                float dh2 = th * sc[0]
-                float dx = x + w / 2.0 - dw2 / 2.0 + offX[0]
-                float dy = y + h / 2.0 - dh2 / 2.0 + offY[0]
+                float dw2 = tw * _sc[0]
+                float dh2 = th * _sc[0]
+                float dx = x + w / 2.0 - dw2 / 2.0 + _offX[0]
+                float dy = y + h / 2.0 - dh2 / 2.0 + _offY[0]
                 r.drawTextureFromTo(tex, 0.0, 0.0, tw, th, dx, dy, dw2, dh2)
             }
         }
-        // 圆框：画框内切圆，白色 2px 描边（**capture 时不画**，免得白圈被截进头像 ✓）
-        if not capture[0] {
-            float r0 = w / 2.0 - 6.0
-            r.setColor(#FFFFFFFF)
-            r.drawRoundedRect(x + w / 2.0 - r0, y + h / 2.0 - r0, r0 * 2.0, r0 * 2.0, r0)
-        }
-        if capture[0] {
-            capture[0] = false
-            var s = r.readPixelsAt(_int(x), _int(y), _int(w), _int(h))
-            string out = ""
-            if s != null {
-                string tmp = dirs.join(_tmpdir(), "aria_crop_" + _str(_int(times.ms())) + ".jpg")
-                // q=85：400×400 的动漫图实测 200KB→120KB 量级，肉眼几乎无差（服务端上限 400KB ✓）
-                if SDL3.saveImageJPG(s, tmp, 85) { out = tmp }
-                else { print("[crop] 保存裁剪图失败：" + SDL3.getError()) }
-            } else {
-                print("[crop] 读像素失败：" + SDL3.getError())
-            }
-            resultBox[0] = out
-            closing[0] = true
-        }
+        // 圆框：画框内切圆，白色 2px 描边（纯视觉参考，不进产物 ✓）
+        float r0 = w / 2.0 - 6.0
+        r.setColor(#FFFFFFFF)
+        r.drawRoundedRect(x + w / 2.0 - r0, y + h / 2.0 - r0, r0 * 2.0, r0 * 2.0, r0)
     })
 
     cv.on_drag(func(float cxp, float cyp, float dx, float dy) {
-        offX[0] = offX[0] + dx
-        offY[0] = offY[0] + dy
+        _offX[0] = _offX[0] + dx
+        _offY[0] = _offY[0] + dy
         SDL3.markFrameRedraw()
     })
     cv.on_wheel(func(float wx, float wy, float dx, float dy) {
         float f = if dy > 0.0 then 1.12 else 0.89
-        sc[0] = sc[0] * f
-        if sc[0] < MIN_SCALE { sc[0] = MIN_SCALE }
-        if sc[0] > MAX_SCALE { sc[0] = MAX_SCALE }
+        _sc[0] = _sc[0] * f
+        if _sc[0] < MIN_SCALE { _sc[0] = MIN_SCALE }
+        if _sc[0] > MAX_SCALE { _sc[0] = MAX_SCALE }
         SDL3.markFrameRedraw()
     })
 
@@ -143,16 +352,38 @@ export func pick(string src, func(string, string):void onDone) {
     row.add(okBtn, {grow: 0, shrink: 0, basis: 140, align: 1})
     root.add(row, {grow: 0, shrink: 0, basis: 34, align: 3})
 
+    // ★★ 2026-11-05 根因修复：`runModal` 在主循环已跑时**立即返回**
+    //   （sdl_window.run：`if _runLoopActive { return }`）⇒ 下面的 `pick` 会在**窗口刚建好、
+    //   用户还没点**的时候一路跑到末尾。旧代码在那里统一回调 onDone，于是界面立刻显示
+    //   "已取消头像选择"；等用户点「使用这张」，pick 早就返回了，结果无处可交 ✗
+    //   ⇒ 回调改为**各按钮/关闭路径自己触发**，`_done` 保证只发一次 ✓
     cancelBtn.on_click(func() {
-        closing[0] = true
+        _log("cancel clicked")
+        if not _done[0] {
+            _done[0] = true
+            onDone([], "")
+        }
+        _closing[0] = true
         dlg.requestClose()
     })
     okBtn.on_click(func() {
-        capture[0] = true
-        SDL3.markFrameRedraw()
+        // ★ 只**算参数**（微秒级），不裁剪：400×400 的 box 采样要 1~2 秒，
+        //   在这里跑就是"点一下卡住"（用户实测 ✗）⇒ 交给调用方起线程 ✓
+        _log("ok clicked, deliver crop args")
+        if not _done[0] {
+            _done[0] = true
+            onDone(_crop_args(src), "")
+        }
+        _closing[0] = true
+        bool okc = dlg.requestClose()
+        _log("requestClose -> " + _str(okc))
     })
     tb.on_close(func() {
-        closing[0] = true
+        if not _done[0] {
+            _done[0] = true
+            onDone([], "")
+        }
+        _closing[0] = true
         dlg.requestClose()
     })
 
@@ -160,30 +391,35 @@ export func pick(string src, func(string, string):void onDone) {
         func(Event ev): bool {
             if ev.isQuit() { return false }
             if ev.isWindowClose() {
-                closing[0] = true
+                if not _done[0] {
+                    _done[0] = true
+                    onDone([], "")
+                }
+                _closing[0] = true
                 return false
             }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
-                closing[0] = true
+                if not _done[0] {
+                    _done[0] = true
+                    onDone([], "")
+                }
+                _closing[0] = true
                 return false
             }
-            if closing[0] { return false }
+            if _closing[0] { return false }
             return true
         },
         func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
 
     // 收尾：纹理归还（窗口关掉后不再用）
+    //   ⚠ **这里绝不能回调 onDone** —— `runModal` 可能在窗口还没显示时就返回了（见上）
     if _texBox.len() > 0 {
         SDL3.destroyTexture(_texBox[0])
         _texBox = []
         _twBox[0] = 0.0
         _thBox[0] = 0.0
     }
-    // 统一出口：成功 (path, "") / 取消 ("", "") / 失败 ("", 原因)
-    //   ⚠ 只在这里回调一次（各条退出路径只设 closing，各自 onDone 会重复触发 ✗）
-    if not done[0] {
-        done[0] = true
-        onDone(resultBox[0], errBox[0])
-    }
+    // 走到这里只说明"窗口注册完了"（主循环在跑时 runModal 立刻返回），**不代表用户已经操作**
+    //   ⇒ 不回调、不清理状态；真正的回调在上面各条路径里 ✓
     SDL3.markFrameRedraw()
 }
