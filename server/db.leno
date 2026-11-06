@@ -251,6 +251,13 @@ export func initSchema() {
         + "uid INTEGER NOT NULL,"
         + "ts INTEGER NOT NULL,"
         + "PRIMARY KEY(cid, uid))")
+    // ★ 2026-11-06：用户手动删掉的通知（不删真评论，只让这条通知不再出现 ✓）
+    conn().exec("CREATE TABLE IF NOT EXISTS notice_deletes ("
+        + "uid INTEGER NOT NULL,"
+        + "kind TEXT NOT NULL,"          // "reply" / "like"
+        + "cid INTEGER NOT NULL,"
+        + "ts INTEGER NOT NULL,"
+        + "PRIMARY KEY(uid, kind, cid))")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_sid ON playlist_comments(sid, id)")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_parent ON playlist_comments(parent)")
     conn().exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")

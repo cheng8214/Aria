@@ -27,15 +27,21 @@ export func api_notices(Dict req): Dict {
 
     // ① 别人回复了我的评论
     //   `reply_uid = 我` 覆盖"回复了我的回复"；`parent` 指向我发的顶层评论覆盖"直接在楼里回我"
+    // `replied` = 我**已经回复过**这条通知的来源人（同一楼里、回复对象是他）
+    //   ★ 2026-11-06 用户要求：回过的显示"已回复"，避免重复回
     var reps = db.all("SELECT c.id AS cid, c.parent AS parent, c.sid AS sid, c.content AS content,"
                     + " c.ts AS ts, u.nickname AS nick, u.username AS uname, u.aver AS aver,"
-                    + " u.id AS fromUid, p.name AS plname"
+                    + " u.id AS fromUid, p.name AS plname,"
+                    + " (SELECT COUNT(*) FROM playlist_comments x WHERE x.uid = ?"
+                    + "   AND x.reply_uid = c.uid AND x.parent = c.parent) AS replied"
                     + " FROM playlist_comments c"
                     + " JOIN users u ON u.id = c.uid"
                     + " LEFT JOIN shared_playlists p ON p.id = c.sid"
                     + " WHERE c.uid != ? AND (c.reply_uid = ? OR (c.parent > 0 AND c.parent IN"
                     + "   (SELECT id FROM playlist_comments WHERE uid = ? AND parent = 0)))"
-                    + " ORDER BY c.id DESC LIMIT ?", [me, me, me, lim])
+                    + "   AND NOT EXISTS (SELECT 1 FROM notice_deletes d"
+                    + "                   WHERE d.uid = ? AND d.kind = 'reply' AND d.cid = c.id)"
+                    + " ORDER BY c.id DESC LIMIT ?", [me, me, me, me, me, lim])
     for 0 : reps.len() - 1 to i {
         var r = reps[i]
         string nn = _str(r.get("nick", ""))
@@ -44,27 +50,36 @@ export func api_notices(Dict req): Dict {
                  parent: _int(_str(r.get("parent", "0"))), sid: _int(_str(r.get("sid", "0"))),
                  plname: _str(r.get("plname", "")), from: nn,
                  fromUid: _int(_str(r.get("fromUid", "0"))), aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
+                 replied: _int(_str(r.get("replied", "0"))) > 0})
     }
 
     // ② 别人赞了我的评论
     var likes = db.all("SELECT c.id AS cid, c.sid AS sid, c.content AS content, l.ts AS ts,"
+                     + " c.parent AS parent,"
                      + " u.nickname AS nick, u.username AS uname, u.aver AS aver, u.id AS fromUid,"
-                     + " p.name AS plname"
+                     + " p.name AS plname,"
+                     + " (SELECT COUNT(*) FROM playlist_comments x WHERE x.uid = ?"
+                     + "   AND x.reply_uid = l.uid AND x.parent = c.parent) AS replied"
                      + " FROM comment_likes l"
                      + " JOIN playlist_comments c ON c.id = l.cid"
                      + " JOIN users u ON u.id = l.uid"
                      + " LEFT JOIN shared_playlists p ON p.id = c.sid"
-                     + " WHERE c.uid = ? AND l.uid != ? ORDER BY l.ts DESC LIMIT ?", [me, me, lim])
+                     + " WHERE c.uid = ? AND l.uid != ?"
+                     + "   AND NOT EXISTS (SELECT 1 FROM notice_deletes d"
+                     + "                   WHERE d.uid = ? AND d.kind = 'like' AND d.cid = c.id)"
+                     + " ORDER BY l.ts DESC LIMIT ?", [me, me, me, me, lim])
     for 0 : likes.len() - 1 to i {
         var r = likes[i]
         string nn = _str(r.get("nick", ""))
         if nn == "" { nn = _str(r.get("uname", "")) }
-        out.add({kind: "like", cid: _int(_str(r.get("cid", "0"))), parent: 0,
+        out.add({kind: "like", cid: _int(_str(r.get("cid", "0"))),
+                 parent: _int(_str(r.get("parent", "0"))),
                  sid: _int(_str(r.get("sid", "0"))), plname: _str(r.get("plname", "")),
                  from: nn, fromUid: _int(_str(r.get("fromUid", "0"))),
                  aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
+                 replied: _int(_str(r.get("replied", "0"))) > 0})
     }
 
     // 合并排序（时间倒序）+ 只留 lim 条
@@ -91,6 +106,21 @@ export func api_notices(Dict req): Dict {
         db.run("UPDATE users SET notice_ts = ? WHERE id = ?", [util.nowSec(), me])
     }
     return http.json({ok: true, unread: unread, items: sorted})
+}
+
+// POST /api/notices/delete {kind, cid} → 删掉这条通知（只加一条删除标记，不动真评论 ✓）
+export func api_notices_delete(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    string kind = _str(b.get("kind", ""))
+    int cid = util.to_int(_str(b.get("cid", "0")), 0)
+    if kind != "reply" and kind != "like" { return util.err400("类型不合法") }
+    if cid <= 0 { return util.err400("评论 id 不合法") }
+    var me0 = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if me0.len() == 0 { return util.err401("用户已不存在") }
+    db.run("INSERT OR IGNORE INTO notice_deletes(uid, kind, cid, ts) VALUES(?, ?, ?, ?)",
+           [_int(_str(me0.get("id", "0"))), kind, cid, util.nowSec()])
+    return http.json({ok: true})
 }
 
 // POST /api/notices/read → 把"已读位置"推到当前

@@ -63,6 +63,7 @@ export func install(Dict app): int {
         // ★ 2026-11-06：消息通知（谁回复/赞了我的评论 ✓）
         {method: "GET",  path: "/api/notices",         handler: nt.api_notices, auth: true},
         {method: "GET",  path: "/api/notices/unread",  handler: nt.api_notices_unread, auth: true},
-        {method: "POST", path: "/api/notices/read",    handler: nt.api_notices_read, auth: true}
+        {method: "POST", path: "/api/notices/read",    handler: nt.api_notices_read, auth: true},
+        {method: "POST", path: "/api/notices/delete",  handler: nt.api_notices_delete, auth: true}
     ])
 }

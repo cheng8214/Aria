@@ -48,7 +48,7 @@ import "./routes.leno" as routes
 
 // 路由条数自检：数量对不上说明 install 中途出错了（加/删路由时记得同步这里 ✓）
 //   2026-11-06：+1（/api/playlist/comment/like）= 33
-const int EXPECTED_ROUTES = 36
+const int EXPECTED_ROUTES = 37
 
 // 构建本线程的 app（路由表里的 handler 是闭包 ⇒ 只能建在**使用它的线程**的堆上）
 func buildApp(): Dict {
