@@ -207,7 +207,7 @@ export func shared_row(Dict r): Dict {
 //   hot = 点开次数最多的（"最多播放歌单"）；new = 最近分享/更新的（"最新歌单"）
 export func api_playlists(Dict req): Dict {
     string sort = http.query(req, "sort", "hot")
-    int lim = util.to_int(http.query(req, "limit", "12"), 12)
+    int lim = http.queryInt(req, "limit", 12)
     if lim <= 0 or lim > 30 { lim = 12 }
     // ⚠ 排序串只能是**代码里选定的常量**，绝不拼用户输入（防注入）
     string order = if sort == "new" then "p.updated DESC, p.id DESC" else "p.plays DESC, p.updated DESC"
@@ -222,11 +222,11 @@ export func api_playlists(Dict req): Dict {
 // GET /api/playlist/:id（需登录）→ 某张分享歌单的详情（含歌曲列表）
 //   顺带 +1 "点开次数"：这就是"最多播放歌单"的排序依据
 export func api_playlist_info(Dict req): Dict {
-    Dict pr = req["params"] as Dict
     // ⚠ `:id` 是**万能段**：`/api/playlist/songs`、`/api/playlist/create`、`/api/playlist/abc`
     //   都会落到这里。之前直接 `_int()` ⇒ 抛「无法将字符串转换为整数」被兜成 500
     //   （2026-11-05 实测：扫描器一打就刷满调用栈）。非数字 = 没有这张歌单 ⇒ 404 ✓
-    int pid = util.to_int(_str(pr.get("id", "0")), 0)
+    //   2026-11-06：改用框架的 http.intParam（内部 _int_or ⇒ 非数字给 0，语义同上）
+    int pid = http.intParam(req, "id", 0)
     if pid <= 0 { return util.err404("歌单不存在") }
     var r = db.first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
@@ -259,8 +259,7 @@ export func api_playlist_info(Dict req): Dict {
 // GET /api/playlist/:id/cover → 直接回图片字节（与 /api/avatar/:uid 同一套 ✓）
 //   只有作者分享时带了自己的封面才有；没有就 404（客户端退回"按第一首歌取酷我封面"）
 export func api_playlist_cover(Dict req): Dict {
-    Dict pr = req["params"] as Dict
-    int pid = util.to_int(_str(pr.get("id", "0")), 0)
+    int pid = http.intParam(req, "id", 0)
     if pid <= 0 { return util.err404("歌单不存在") }
     var r = db.first("SELECT cover FROM shared_playlists WHERE id = ?", [pid])
     if r.len() == 0 { return util.err404("歌单不存在") }
@@ -346,8 +345,8 @@ export func api_playlist_comment(Dict req): Dict {
 
 // GET /api/playlist/comments?id=N&limit=50 → 最新的在前
 export func api_playlist_comments(Dict req): Dict {
-    int sid = util.to_int(http.query(req, "id", "0"), 0)
-    int lim = util.to_int(http.query(req, "limit", "50"), 50)
+    int sid = http.queryInt(req, "id", 0)
+    int lim = http.queryInt(req, "limit", 50)
     if sid <= 0 { return util.err400("歌单 id 不合法") }
     if lim <= 0 or lim > 100 { lim = 50 }
     var rows = db.all("SELECT c.id, c.uid, c.content, c.ts, u.nickname, u.username, u.aver "

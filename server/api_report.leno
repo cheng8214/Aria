@@ -252,8 +252,7 @@ export func api_square(Dict req): Dict {
 //   「最近在听」= 按 sid 去重后的最近 20 首（只给歌名/歌手/源/时间）
 //   ⚠ 不给的东西：token、密保、邮箱之类一律不出现；直链从来就没存过 ✓
 export func api_user_info(Dict req): Dict {
-    Dict pr = req["params"] as Dict
-    int uid = util.to_int(_str(pr.get("id", "0")), 0)
+    int uid = http.intParam(req, "id", 0)
     // 非数字（`/api/user/abc`）与不存在同等对待 ⇒ 404，不是 500
     if uid <= 0 { return util.err404("用户不存在") }
     var u = db.first("SELECT id, username, nickname, bio, aver FROM users WHERE id = ?", [uid])

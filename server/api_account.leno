@@ -225,8 +225,7 @@ export func api_avatar_upload(Dict req): Dict {
 //   不鉴权：客户端用 ImageView/curl 直接拉图，带 Authorization 头很麻烦；
 //   头像本身不是隐私（只有别人知道 uid 才能取，而 uid 只出现在公开资料里 ✓）
 export func api_avatar_get(Dict req): Dict {
-    Dict pr = req["params"] as Dict
-    int uid = util.to_int(_str(pr.get("uid", "0")), 0)
+    int uid = http.intParam(req, "uid", 0)
     if uid <= 0 { return util.err404("用户不存在") }
     var u = db.first("SELECT avatar FROM users WHERE id = ?", [uid])
     if u.len() == 0 { return util.err404("用户不存在") }
