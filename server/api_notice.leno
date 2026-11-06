@@ -1,0 +1,121 @@
+// api_notice.leno — 消息通知（★ 2026-11-06 用户要求）
+// ----------------------------------------------------------------------------
+// 触发条件（都针对**我发的评论**）：
+//   · 别人回复了我（`reply_uid = 我`，或直接回复我发的顶层评论）
+//   · 别人赞了我的评论
+// 数据是**动态查出来**的，不落通知表 —— 评论/点赞本来就是真源，
+//   再存一份只会不一致（删评论要级联清通知，麻烦且容易漏 ✗）。
+// 未读靠 `users.notice_ts`（上次查看时间）比较时间戳算出来 ✓
+import "./db.leno" as db
+import "./util.leno" as util
+import "HTTP" as http
+import times
+
+// GET /api/notices?limit=50
+//   → {ok, unread, items: [{kind:"reply"|"like", cid, parent, sid, plname,
+//                           from, fromUid, aver, content, ts}]}
+export func api_notices(Dict req): Dict {
+    string name = _str(req["user"])
+    var me0 = db.first("SELECT id, notice_ts FROM users WHERE username = ?", [name])
+    if me0.len() == 0 { return util.err401("用户已不存在") }
+    int me = _int(_str(me0.get("id", "0")))
+    int readTs = _int(_str(me0.get("notice_ts", "0")))
+    int lim = http.queryInt(req, "limit", 50)
+    if lim <= 0 or lim > 100 { lim = 50 }
+
+    Array[Dict] out = []
+
+    // ① 别人回复了我的评论
+    //   `reply_uid = 我` 覆盖"回复了我的回复"；`parent` 指向我发的顶层评论覆盖"直接在楼里回我"
+    var reps = db.all("SELECT c.id AS cid, c.parent AS parent, c.sid AS sid, c.content AS content,"
+                    + " c.ts AS ts, u.nickname AS nick, u.username AS uname, u.aver AS aver,"
+                    + " u.id AS fromUid, p.name AS plname"
+                    + " FROM playlist_comments c"
+                    + " JOIN users u ON u.id = c.uid"
+                    + " LEFT JOIN shared_playlists p ON p.id = c.sid"
+                    + " WHERE c.uid != ? AND (c.reply_uid = ? OR (c.parent > 0 AND c.parent IN"
+                    + "   (SELECT id FROM playlist_comments WHERE uid = ? AND parent = 0)))"
+                    + " ORDER BY c.id DESC LIMIT ?", [me, me, me, lim])
+    for 0 : reps.len() - 1 to i {
+        var r = reps[i]
+        string nn = _str(r.get("nick", ""))
+        if nn == "" { nn = _str(r.get("uname", "")) }
+        out.add({kind: "reply", cid: _int(_str(r.get("cid", "0"))),
+                 parent: _int(_str(r.get("parent", "0"))), sid: _int(_str(r.get("sid", "0"))),
+                 plname: _str(r.get("plname", "")), from: nn,
+                 fromUid: _int(_str(r.get("fromUid", "0"))), aver: _int(_str(r.get("aver", "0"))),
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+    }
+
+    // ② 别人赞了我的评论
+    var likes = db.all("SELECT c.id AS cid, c.sid AS sid, c.content AS content, l.ts AS ts,"
+                     + " u.nickname AS nick, u.username AS uname, u.aver AS aver, u.id AS fromUid,"
+                     + " p.name AS plname"
+                     + " FROM comment_likes l"
+                     + " JOIN playlist_comments c ON c.id = l.cid"
+                     + " JOIN users u ON u.id = l.uid"
+                     + " LEFT JOIN shared_playlists p ON p.id = c.sid"
+                     + " WHERE c.uid = ? AND l.uid != ? ORDER BY l.ts DESC LIMIT ?", [me, me, lim])
+    for 0 : likes.len() - 1 to i {
+        var r = likes[i]
+        string nn = _str(r.get("nick", ""))
+        if nn == "" { nn = _str(r.get("uname", "")) }
+        out.add({kind: "like", cid: _int(_str(r.get("cid", "0"))), parent: 0,
+                 sid: _int(_str(r.get("sid", "0"))), plname: _str(r.get("plname", "")),
+                 from: nn, fromUid: _int(_str(r.get("fromUid", "0"))),
+                 aver: _int(_str(r.get("aver", "0"))),
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+    }
+
+    // 合并排序（时间倒序）+ 只留 lim 条
+    Array[Dict] sorted = []
+    while out.len() > 0 and sorted.len() < lim {
+        int bi = 0
+        int bt = -1
+        for 0 : out.len() - 1 to i {
+            int t = _int(_str(out[i].get("ts", "0")))
+            if t > bt { bt = t; bi = i }
+        }
+        sorted.add(out[bi])
+        out.remove(bi)
+    }
+
+    int unread = 0
+    for sorted to one {
+        if _int(_str(one.get("ts", "0"))) > readTs { unread = unread + 1 }
+    }
+    // ★ 2026-11-06：`mark=1` 时顺手把已读位置推到现在 —— 客户端打开列表就一个请求搞定，
+    //   不用再单发 `/api/notices/read`（日志里每次开弹窗两条请求，一条纯属多余 ✓）
+    //   注意顺序：**先算 unread 再标记**，这样返回的 unread 是"这次进来有多少条新的" ✓
+    if http.queryInt(req, "mark", 0) == 1 {
+        db.run("UPDATE users SET notice_ts = ? WHERE id = ?", [util.nowSec(), me])
+    }
+    return http.json({ok: true, unread: unread, items: sorted})
+}
+
+// POST /api/notices/read → 把"已读位置"推到当前
+export func api_notices_read(Dict req): Dict {
+    string name = _str(req["user"])
+    var me0 = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if me0.len() == 0 { return util.err401("用户已不存在") }
+    db.run("UPDATE users SET notice_ts = ? WHERE id = ?",
+           [util.nowSec(), _int(_str(me0.get("id", "0")))])
+    return http.json({ok: true})
+}
+
+// 未读数（给侧栏红点用，轻量：只查 COUNT，不带列表）
+export func api_notices_unread(Dict req): Dict {
+    string name = _str(req["user"])
+    var me0 = db.first("SELECT id, notice_ts FROM users WHERE username = ?", [name])
+    if me0.len() == 0 { return util.err401("用户已不存在") }
+    int me = _int(_str(me0.get("id", "0")))
+    int readTs = _int(_str(me0.get("notice_ts", "0")))
+    var r1 = db.first("SELECT COUNT(*) AS n FROM playlist_comments c"
+                    + " WHERE c.uid != ? AND c.ts > ? AND (c.reply_uid = ? OR (c.parent > 0 AND c.parent IN"
+                    + "   (SELECT id FROM playlist_comments WHERE uid = ? AND parent = 0)))",
+                    [me, readTs, me, me])
+    var r2 = db.first("SELECT COUNT(*) AS n FROM comment_likes l JOIN playlist_comments c ON c.id = l.cid"
+                    + " WHERE c.uid = ? AND l.uid != ? AND l.ts > ?", [me, me, readTs])
+    int n = _int(_str(r1.get("n", "0"))) + _int(_str(r2.get("n", "0")))
+    return http.json({ok: true, unread: n})
+}

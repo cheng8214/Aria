@@ -227,6 +227,9 @@ export func initSchema() {
         + "uid INTEGER NOT NULL,"
         + "ts INTEGER NOT NULL,"
         + "PRIMARY KEY(sid, uid))")
+    // 通知已读位置（★ 2026-11-06）：`notice_ts` = 上次查看通知的时间，
+    //   比它新的 "有人回复/赞了我的评论" 就算未读 ✓
+    ensure_col("ALTER TABLE users ADD COLUMN notice_ts INTEGER NOT NULL DEFAULT 0")
     // 歌单评论（★ 2026-11-04）：sid = 分享歌单的服务端 id
     conn().exec("CREATE TABLE IF NOT EXISTS playlist_comments ("
         + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -234,7 +237,22 @@ export func initSchema() {
         + "uid INTEGER NOT NULL,"
         + "content TEXT NOT NULL,"
         + "ts INTEGER NOT NULL)")
+    // ★ 2026-11-06 评论区升级（回复 + 点赞）：
+    //   parent = 0 表示顶层评论；>0 指向它回复的**顶层**评论 id（只做一级，楼中楼不再嵌套 ✓）
+    //   likes 是冗余计数（真实来源是 comment_likes 表，按 (cid,uid) 去重）
+    ensure_col("ALTER TABLE playlist_comments ADD COLUMN parent INTEGER NOT NULL DEFAULT 0")
+    // ★ 2026-11-06：被回复者的 uid（0 = 直接评论歌单）。
+    //   展示 "[昵称] 回复 [某人]：内容" 靠它 —— 只存 parent 的话，所有回复都平铺在一层，
+    //   看不出在回谁（用户实测 ✗）
+    ensure_col("ALTER TABLE playlist_comments ADD COLUMN reply_uid INTEGER NOT NULL DEFAULT 0")
+    ensure_col("ALTER TABLE playlist_comments ADD COLUMN likes INTEGER NOT NULL DEFAULT 0")
+    conn().exec("CREATE TABLE IF NOT EXISTS comment_likes ("
+        + "cid INTEGER NOT NULL,"
+        + "uid INTEGER NOT NULL,"
+        + "ts INTEGER NOT NULL,"
+        + "PRIMARY KEY(cid, uid))")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_sid ON playlist_comments(sid, id)")
+    conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_parent ON playlist_comments(parent)")
     conn().exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_spl_plays ON shared_playlists(plays)")
     // WAL：读写不互相阻塞（多线程下这条更关键 —— 读可以并行，写靠 busyTimeout 排队 ✓）

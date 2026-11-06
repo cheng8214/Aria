@@ -17,6 +17,7 @@ import "./api_account.leno" as acc
 import "./api_report.leno" as rep
 import "./api_playlist.leno" as pl
 import "./api_admin.leno" as admin
+import "./api_notice.leno" as nt
 
 export func install(Dict app): int {
     return http.routes(app, [
@@ -56,6 +57,12 @@ export func install(Dict app): int {
         // ★ 2026-11-04：歌单评论
         {method: "POST", path: "/api/playlist/comment",     handler: pl.api_playlist_comment, auth: true},
         {method: "GET",  path: "/api/playlist/comments",    handler: pl.api_playlist_comments, auth: true},
-        {method: "POST", path: "/api/playlist/comment/del", handler: pl.api_playlist_comment_del, auth: true}
+        {method: "POST", path: "/api/playlist/comment/del", handler: pl.api_playlist_comment_del, auth: true},
+        // ★ 2026-11-06：评论点赞（回复复用上面那条 comment，带 parent 字段 ✓）
+        {method: "POST", path: "/api/playlist/comment/like", handler: pl.api_playlist_comment_like, auth: true},
+        // ★ 2026-11-06：消息通知（谁回复/赞了我的评论 ✓）
+        {method: "GET",  path: "/api/notices",         handler: nt.api_notices, auth: true},
+        {method: "GET",  path: "/api/notices/unread",  handler: nt.api_notices_unread, auth: true},
+        {method: "POST", path: "/api/notices/read",    handler: nt.api_notices_read, auth: true}
     ])
 }

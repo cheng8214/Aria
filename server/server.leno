@@ -46,13 +46,17 @@ import "./auth.leno" as auth
 import "./api_admin.leno" as admin
 import "./routes.leno" as routes
 
+// 路由条数自检：数量对不上说明 install 中途出错了（加/删路由时记得同步这里 ✓）
+//   2026-11-06：+1（/api/playlist/comment/like）= 33
+const int EXPECTED_ROUTES = 36
+
 // 构建本线程的 app（路由表里的 handler 是闭包 ⇒ 只能建在**使用它的线程**的堆上）
 func buildApp(): Dict {
     var app = http.newApp()
     http.auth(app, auth.auth_check)   // 每个线程一份，无需共享
     http.before(app, util.guard)
     var n = routes.install(app)
-    if n != 32 { print("[warn] 路由注册异常：只成功 " + _str(n) + " 条") }
+    if n != EXPECTED_ROUTES { print("[warn] 路由注册异常：只成功 " + _str(n) + " 条") }
     return app
 }
 
@@ -97,7 +101,7 @@ main() {
     var app = buildApp()              // 主线程这份只当 running 开关 + 打印路由数
     Array routeArr = app["routes"] as Array
     print("路由注册：" + _str(routeArr.len()) + " 条")
-    if routeArr.len() != 32 { print("路由注册异常：只成功 " + _str(routeArr.len()) + " 条") }
+    if routeArr.len() != EXPECTED_ROUTES { print("路由注册异常：只成功 " + _str(routeArr.len()) + " 条") }
 
     print("Aria 服务端 v" + cfg.VERSION + "  库：" + dbPath)
     print("  监听 http://" + host + ":" + _str(port) + "   worker 线程：" + _str(workers))

@@ -318,7 +318,7 @@ export func api_playlist_stats(Dict req): Dict {
 // ==================== 评论 ====================
 //   `sid` = **分享歌单在服务端的 id**（不是本地 pid）—— 评论是对"广场里这张歌单"说的 ✓
 
-// POST /api/playlist/comment {id, content} → 发一条
+// POST /api/playlist/comment {id, content, parent?} → 发一条（parent > 0 = 回复某条顶层评论）
 export func api_playlist_comment(Dict req): Dict {
     string name = _str(req["user"])
     var b = util.body_json(req)
@@ -332,36 +332,138 @@ export func api_playlist_comment(Dict req): Dict {
     int uid = _int(_str(u.get("id", "0")))
     var ex = db.first("SELECT id FROM shared_playlists WHERE id = ?", [sid])
     if ex.len() == 0 { return util.err404("歌单不存在") }
-    // 同一人同一张歌单 30 秒只能发一条（最简单的刷屏防护 ✓）
-    var last = db.first("SELECT ts FROM playlist_comments WHERE sid = ? AND uid = ? ORDER BY id DESC LIMIT 1",
-                     [sid, uid])
-    if last.len() > 0 and util.nowSec() - _int(_str(last.get("ts", "0"))) < 30 {
-        return util.err400("发得太快了，歇 30 秒再发")
+    // ★ 2026-11-06 回复：parent 必须是**这张歌单下的顶层评论**；
+    //   回复"回复"时归到它的顶层（只做一级，避免无限嵌套 ✓）
+    int parent = util.to_int(_str(b.get("parent", "0")), 0)
+    // `to` = 被回复的那条评论 id（记录"在回谁"，展示用）✓
+    int toCid = util.to_int(_str(b.get("to", "0")), 0)
+    int replyUid = 0
+    if toCid > 0 {
+        var tr = db.first("SELECT uid FROM playlist_comments WHERE id = ? AND sid = ?", [toCid, sid])
+        if tr.len() > 0 { replyUid = _int(_str(tr.get("uid", "0"))) }
     }
-    db.run("INSERT INTO playlist_comments(sid, uid, content, ts) VALUES(?, ?, ?, ?)",
-        [sid, uid, ct, util.nowSec()])
-    return http.json({ok: true, id: db.lastId()})
+    if parent > 0 {
+        var pr = db.first("SELECT parent FROM playlist_comments WHERE id = ? AND sid = ?", [parent, sid])
+        if pr.len() == 0 { return util.err404("要回复的评论不存在") }
+        int pp = _int(_str(pr.get("parent", "0")))
+        if pp > 0 { parent = pp }
+    }
+    // ★ 2026-11-06 用户要求：把"发一条就锁 30 秒"改成**滑动窗口限流** ——
+    //   正常聊天/回复根本不受影响，只有连续刷屏（60 秒内 >10 条）才拦 ✓
+    //   按**用户全局**算（不分歌单）：在 A 歌单刷完去 B 歌单接着刷也要拦住。
+    var win = db.first("SELECT COUNT(*) AS n FROM playlist_comments WHERE uid = ? AND ts > ?",
+                       [uid, util.nowSec() - 60])
+    if _int(_str(win.get("n", "0"))) >= 10 {
+        return util.err400("发得太频繁了，歇 30 秒再发")
+    }
+    db.run("INSERT INTO playlist_comments(sid, uid, content, ts, parent, reply_uid) "
+         + "VALUES(?, ?, ?, ?, ?, ?)",
+        [sid, uid, ct, util.nowSec(), parent, replyUid])
+    return http.json({ok: true, id: db.lastId(), parent: parent, replyUid: replyUid})
 }
 
-// GET /api/playlist/comments?id=N&limit=50 → 最新的在前
+// GET /api/playlist/comments?id=N&limit=50
+//   返回**两层结构**：顶层评论（新的在前）+ 各自的回复（早的在前，最多带 3 条 + replyCount）
+//   ★ 2026-11-06 评论区升级：一次给全，客户端不用再按 parent 自己拼 ✓
 export func api_playlist_comments(Dict req): Dict {
     int sid = http.queryInt(req, "id", 0)
     int lim = http.queryInt(req, "limit", 50)
     if sid <= 0 { return util.err400("歌单 id 不合法") }
-    if lim <= 0 or lim > 100 { lim = 50 }
-    var rows = db.all("SELECT c.id, c.uid, c.content, c.ts, u.nickname, u.username, u.aver "
-                   + "FROM playlist_comments c JOIN users u ON u.id = c.uid "
-                   + "WHERE c.sid = ? ORDER BY c.id DESC LIMIT ?", [sid, lim])
-    Array[Dict] out = []
+    if lim <= 0 or lim > 200 { lim = 50 }
+    // 当前用户（判断 liked）
+    int me = 0
+    string name = _str(req.get("user", ""))
+    if name != "" {
+        var u0 = db.first("SELECT id FROM users WHERE username = ?", [name])
+        if u0.len() > 0 { me = _int(_str(u0.get("id", "0"))) }
+    }
+    var rows = db.all("SELECT c.id, c.uid, c.content, c.ts, c.parent, c.likes, c.reply_uid,"
+                   + " u.nickname, u.username, u.aver,"
+                   + " (SELECT COUNT(*) FROM comment_likes l WHERE l.cid = c.id AND l.uid = ?) AS liked"
+                   + " FROM playlist_comments c JOIN users u ON u.id = c.uid"
+                   + " WHERE c.sid = ? ORDER BY c.id DESC LIMIT ?", [me, sid, lim * 4])
+    // "回复 @某人" 要昵称：**单独读一份用户表做映射**
+    //   （试过 LEFT JOIN 第二个 users 别名 + 相关子查询，`reply_nick` 在这版驱动下都取不到 ✗；
+    //     用户量只有几十条，整表读进来建 Dict 最稳、也最快 ✓）
+    Dict nickMap = {}
+    var allU = db.all("SELECT id, nickname, username FROM users", [])
+    for 0 : allU.len() - 1 to i {
+        var uu = allU[i]
+        string nn = _str(uu.get("nickname", ""))
+        if nn == "" { nn = _str(uu.get("username", "")) }
+        nickMap.set(_str(uu.get("id", "0")), nn)
+    }
+    Array[Dict] all = []
     for 0 : rows.len() - 1 to i {
         var r = rows[i]
         string nick = _str(r.get("nickname", ""))
         if nick == "" { nick = _str(r.get("username", "")) }
-        out.add({id: _int(_str(r.get("id", "0"))), uid: _int(_str(r.get("uid", "0"))),
+        all.add({id: _int(_str(r.get("id", "0"))), uid: _int(_str(r.get("uid", "0"))),
                  nickname: nick, aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0")))})
+                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
+                 parent: _int(_str(r.get("parent", "0"))), likes: _int(_str(r.get("likes", "0"))),
+                 liked: _int(_str(r.get("liked", "0"))) > 0,
+                 reply_uid: _int(_str(r.get("reply_uid", "0"))),
+                 reply_nick: _str(nickMap.get(_str(r.get("reply_uid", "0")), ""))})
+    }
+    Array[Dict] out = []
+    int n = 0
+    for 0 : all.len() - 1 to k {
+        var t = all[k]
+        if _int(_str(t.get("parent", "0"))) != 0 { continue }     // 只从顶层出发
+        if n >= lim { break }
+        n = n + 1
+        int tid = _int(_str(t.get("id", "0")))
+        Array[Dict] reps = []
+        int cnt = 0
+        for 0 : all.len() - 1 to j {
+            var c = all[j]
+            if _int(_str(c.get("parent", "0"))) != tid { continue }
+            cnt = cnt + 1
+            // ★ 2026-11-06 用户要求：回复**不再折叠**（全给，最多 20 条兜底 ✓）
+            if reps.len() < 20 { reps.add(c) }                    // 新的在前
+        }
+        // 回复按"早的在上"展示 ⇒ 反转（只反转取到的那 3 条）
+        Array[Dict] rev = []
+        int m = reps.len() - 1
+        while m >= 0 {
+            rev.add(reps[m])
+            m = m - 1
+        }
+        out.add({id: tid, uid: _int(_str(t.get("uid", "0"))), nickname: _str(t.get("nickname", "")),
+                 aver: _int(_str(t.get("aver", "0"))), content: _str(t.get("content", "")),
+                 ts: _int(_str(t.get("ts", "0"))), parent: 0,
+                 likes: _int(_str(t.get("likes", "0"))), liked: _str(t.get("liked", "false")) == "true",
+                 reply_uid: 0, reply_nick: "",
+                 replyCount: cnt, replies: rev})
     }
     return http.json({ok: true, comments: out})
+}
+
+// POST /api/playlist/comment/like {cid, on} → 点赞 / 取消（按 (cid,uid) 去重）
+export func api_playlist_comment_like(Dict req): Dict {
+    string name = _str(req["user"])
+    var b = util.body_json(req)
+    int cid = util.to_int(_str(b.get("cid", "0")), 0)
+    bool on = util.to_int(_str(b.get("on", "0")), 0) != 0
+    if cid <= 0 { return util.err400("评论 id 不合法") }
+    var u = db.first("SELECT id FROM users WHERE username = ?", [name])
+    if u.len() == 0 { return util.err401("用户已不存在") }
+    int uid = _int(_str(u.get("id", "0")))
+    var ex = db.first("SELECT id FROM playlist_comments WHERE id = ?", [cid])
+    if ex.len() == 0 { return util.err404("评论不存在") }
+    bool had = db.first("SELECT cid FROM comment_likes WHERE cid = ? AND uid = ?", [cid, uid]).len() > 0
+    if on and not had {
+        db.run("INSERT OR IGNORE INTO comment_likes(cid, uid, ts) VALUES(?, ?, ?)",
+               [cid, uid, util.nowSec()])
+        db.run("UPDATE playlist_comments SET likes = likes + 1 WHERE id = ?", [cid])
+    } else if (not on) and had {
+        db.run("DELETE FROM comment_likes WHERE cid = ? AND uid = ?", [cid, uid])
+        db.run("UPDATE playlist_comments SET likes = CASE WHEN likes > 0 THEN likes - 1 ELSE 0 END "
+             + "WHERE id = ?", [cid])
+    }
+    var now = db.first("SELECT likes FROM playlist_comments WHERE id = ?", [cid])
+    return http.json({ok: true, likes: _int(_str(now.get("likes", "0")))})
 }
 
 // POST /api/playlist/comment/del {cid} → 只能删自己的
