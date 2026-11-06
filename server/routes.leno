@@ -28,7 +28,9 @@ export func install(Dict app): int {
         {method: "GET",  path: "/api/me",       handler: acc.api_me,     auth: true},
         {method: "POST", path: "/api/logout",   handler: acc.api_logout, auth: true},
         {method: "POST", path: "/api/profile",  handler: acc.api_profile, auth: true},
-        {method: "POST", path: "/api/avatar",   handler: acc.api_avatar_upload, auth: true},
+        // maxBody：头像最多 base64 600KB（框架层先挡 ⇒ 不必等 8MB 读完才拒，回 413）
+        {method: "POST", path: "/api/avatar",   handler: acc.api_avatar_upload, auth: true,
+                                                    maxBody: 614400},
         {method: "GET",  path: "/api/avatar/:uid", handler: acc.api_avatar_get},  // 公开（ImageView 直接拉）
         {method: "POST", path: "/api/report",   handler: rep.api_report, auth: true},   // 听歌/下载上报
         {method: "GET",  path: "/api/stats",    handler: rep.api_stats,  auth: true},   // 个人统计
