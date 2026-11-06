@@ -227,11 +227,11 @@ export func api_playlist_info(Dict req): Dict {
     //   都会落到这里。之前直接 `_int()` ⇒ 抛「无法将字符串转换为整数」被兜成 500
     //   （2026-11-05 实测：扫描器一打就刷满调用栈）。非数字 = 没有这张歌单 ⇒ 404 ✓
     int pid = util.to_int(_str(pr.get("id", "0")), 0)
-    if pid <= 0 { return http.status(404, "no such playlist") }
+    if pid <= 0 { return util.err404("歌单不存在") }
     var r = db.first("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                   + "u.username, u.nickname, u.aver FROM shared_playlists p "
                   + "JOIN users u ON u.id = p.uid WHERE p.id = ?", [pid])
-    if r.len() == 0 { return http.status(404, "no such playlist") }
+    if r.len() == 0 { return util.err404("歌单不存在") }
     db.run("UPDATE shared_playlists SET plays = plays + 1 WHERE id = ?", [pid])
 
     Array rows = []
@@ -261,13 +261,13 @@ export func api_playlist_info(Dict req): Dict {
 export func api_playlist_cover(Dict req): Dict {
     Dict pr = req["params"] as Dict
     int pid = util.to_int(_str(pr.get("id", "0")), 0)
-    if pid <= 0 { return http.status(404, "bad id") }
+    if pid <= 0 { return util.err404("歌单不存在") }
     var r = db.first("SELECT cover FROM shared_playlists WHERE id = ?", [pid])
-    if r.len() == 0 { return http.status(404, "no such playlist") }
+    if r.len() == 0 { return util.err404("歌单不存在") }
     string fn = _str(r.get("cover", ""))
-    if fn == "" { return http.status(404, "no cover") }
+    if fn == "" { return util.err404("这张歌单没有封面") }
     string p = dirs.join(cfg.plcover_dir(), fn)
-    if not files.exists(p) { return http.status(404, "cover file missing") }
+    if not files.exists(p) { return util.err404("封面文件缺失") }
     return {status: 200, body: files.read(p), contentType: "image/png",
             headers: {"Cache-Control": "public, max-age=31536000"}}
 }
@@ -285,7 +285,7 @@ export func api_playlist_like(Dict req): Dict {
     if u.len() == 0 { return util.err401("用户已不存在") }
     int uid = _int(_str(u.get("id", "0")))
     var ex = db.first("SELECT id FROM shared_playlists WHERE id = ?", [sid])
-    if ex.len() == 0 { return http.status(404, "no such playlist") }
+    if ex.len() == 0 { return util.err404("歌单不存在") }
     var had = db.first("SELECT sid FROM playlist_likes WHERE sid = ? AND uid = ?", [sid, uid])
     if on and had.len() == 0 {
         db.run("INSERT INTO playlist_likes(sid, uid, ts) VALUES(?, ?, ?)", [sid, uid, util.nowSec()])
@@ -332,7 +332,7 @@ export func api_playlist_comment(Dict req): Dict {
     if u.len() == 0 { return util.err401("用户已不存在") }
     int uid = _int(_str(u.get("id", "0")))
     var ex = db.first("SELECT id FROM shared_playlists WHERE id = ?", [sid])
-    if ex.len() == 0 { return http.status(404, "no such playlist") }
+    if ex.len() == 0 { return util.err404("歌单不存在") }
     // 同一人同一张歌单 30 秒只能发一条（最简单的刷屏防护 ✓）
     var last = db.first("SELECT ts FROM playlist_comments WHERE sid = ? AND uid = ? ORDER BY id DESC LIMIT 1",
                      [sid, uid])

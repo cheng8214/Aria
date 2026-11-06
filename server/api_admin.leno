@@ -72,7 +72,7 @@ export func api_admin_user_delete(Dict req): Dict {
     int myId = _int(_str(me.get("id", "0")))
     if uid == myId { return util.err400("不能删除自己") }
     var t = db.first("SELECT username, role FROM users WHERE id = ?", [uid])
-    if t.len() == 0 { return http.status(404, "no such user") }
+    if t.len() == 0 { return util.err404("用户不存在") }
     if _int(_str(t.get("role", "0"))) == 1 {
         var ca = db.first("SELECT COUNT(*) AS n FROM users WHERE role = 1", [])
         if _int(_str(ca.get("n", "0"))) <= 1 { return util.err400("这是最后一个管理员，不能删") }
@@ -96,7 +96,7 @@ export func api_admin_user_update(Dict req): Dict {
     int uid = util.to_int(_str(b.get("uid", "0")), 0)
     if uid <= 0 { return util.err400("uid 不合法") }
     var t = db.first("SELECT username, role FROM users WHERE id = ?", [uid])
-    if t.len() == 0 { return http.status(404, "no such user") }
+    if t.len() == 0 { return util.err404("用户不存在") }
     string meName = _str(req.get("user", ""))
     string uname = _str(t.get("username", ""))
 
@@ -154,7 +154,7 @@ export func api_admin_playlist_delete(Dict req): Dict {
     int sid = util.to_int(_str(b.get("id", "0")), 0)
     if sid <= 0 { return util.err400("歌单 id 不合法") }
     var t = db.first("SELECT name FROM shared_playlists WHERE id = ?", [sid])
-    if t.len() == 0 { return http.status(404, "no such playlist") }
+    if t.len() == 0 { return util.err404("歌单不存在") }
     db.run("DELETE FROM playlist_comments WHERE sid = ?", [sid])
     db.run("DELETE FROM playlist_likes WHERE sid = ?", [sid])
     db.run("DELETE FROM shared_playlists WHERE id = ?", [sid])

@@ -15,10 +15,10 @@ import "./auth.leno" as auth
 import "./api_admin.leno" as admin
 
 // ==================== 健康检查 ====================
+// ★ 2026-11-06：**不再回 users / db** —— 这个接口是公开的（监控/探活用），
+//   账号总数属于"没必要白给"的信息；要看量级走 `/api/admin/stats`（需 role=1）✓
 export func health(Dict req): Dict {
-    var n = db.first("SELECT COUNT(*) AS n FROM users", [])
-    return http.json({ok: true, service: "aria-server", version: cfg.VERSION,
-                      users: _int(_str(n.get("n", "0"))), db: "sqlite3"})
+    return http.json({ok: true, service: "aria-server", version: cfg.VERSION})
 }
 
 // ==================== 注册 / 登录 ====================
@@ -122,13 +122,15 @@ export func api_reset(Dict req): Dict {
 // ==================== 个人资料 ====================
 // 统一的「用户资料」形状（register / login / me / profile 都回这一份 ⇒ 客户端只认一种 ✓）
 //   ⚠ id 是**服务端分配、不可改**的（客户端只读展示）；username 也不可改（改名等于换号）
+//   ★ 2026-11-06：**不再回 `question`（密保问题）** —— 客户端从没用过这个字段
+//     （找回密码只让用户输答案，见 login_win 的 resetPane），而它对拿到 token 的人
+//     等于"爆破密保答案的提示"。问题本身仍存在库里，管理后台要看自己有 SQL ✓
 func me_obj(Dict u): Dict {
     string un = _str(u.get("username", ""))
     string nick = _str(u.get("nickname", ""))
     if nick == "" { nick = un }                     // 没设昵称 ⇒ 显示用户名
     return {id: _int(_str(u.get("id", "0"))), username: un, nickname: nick,
             bio: _str(u.get("bio", "")), aver: _int(_str(u.get("aver", "0"))),
-            question: _str(u.get("q", "")),
             created: _int(_str(u.get("created", "0"))),
             lastLogin: _int(_str(u.get("last_login", "0")))}
 }
@@ -225,13 +227,13 @@ export func api_avatar_upload(Dict req): Dict {
 export func api_avatar_get(Dict req): Dict {
     Dict pr = req["params"] as Dict
     int uid = util.to_int(_str(pr.get("uid", "0")), 0)
-    if uid <= 0 { return http.status(404, "bad uid") }
+    if uid <= 0 { return util.err404("用户不存在") }
     var u = db.first("SELECT avatar FROM users WHERE id = ?", [uid])
-    if u.len() == 0 { return http.status(404, "no such user") }
+    if u.len() == 0 { return util.err404("用户不存在") }
     string fn = _str(u.get("avatar", ""))
-    if fn == "" { return http.status(404, "no avatar") }
+    if fn == "" { return util.err404("该用户没有头像") }
     string p = dirs.join(cfg.avatar_dir(), fn)
-    if not files.exists(p) { return http.status(404, "avatar file missing") }
+    if not files.exists(p) { return util.err404("头像文件缺失") }
     string bytes = files.read(p)
     string ct = if fn.has(".png") then "image/png" else "image/jpeg"
     // 文件名带版本号（换头像就是新 URL）⇒ 可以长缓存

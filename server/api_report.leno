@@ -255,9 +255,9 @@ export func api_user_info(Dict req): Dict {
     Dict pr = req["params"] as Dict
     int uid = util.to_int(_str(pr.get("id", "0")), 0)
     // 非数字（`/api/user/abc`）与不存在同等对待 ⇒ 404，不是 500
-    if uid <= 0 { return http.status(404, "no such user") }
+    if uid <= 0 { return util.err404("用户不存在") }
     var u = db.first("SELECT id, username, nickname, bio, aver FROM users WHERE id = ?", [uid])
-    if u.len() == 0 { return http.status(404, "no such user") }
+    if u.len() == 0 { return util.err404("用户不存在") }
 
     var evs = db.all("SELECT sid, title, artist, source, ts FROM events "
                   + "WHERE uid = ? AND kind = 'play' ORDER BY id DESC LIMIT 200", [uid])

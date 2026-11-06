@@ -34,6 +34,7 @@ export func to_int(string s, int def): int {
 export func err400(string msg): Dict { return http.jsonStatus(400, {ok: false, error: msg}) }
 export func err401(string msg): Dict { return http.jsonStatus(401, {ok: false, error: msg}) }
 export func err403(string msg): Dict { return http.jsonStatus(403, {ok: false, error: msg}) }
+export func err404(string msg): Dict { return http.jsonStatus(404, {ok: false, error: msg}) }
 export func err409(string msg): Dict { return http.jsonStatus(409, {ok: false, error: msg}) }
 
 // 请求体按 JSON 解析；坏 JSON / 空 body ⇒ 空 Dict（调用方按"字段缺失"统一回 400）
@@ -286,7 +287,9 @@ export func guard(Dict req): Dict {
     if looks_suspicious(probe) {
         sec_log("SUSPICIOUS", "ip=" + ip + " " + m + " " + probe)
     }
-    if p == "/api/login" or p == "/api/register" {
+    // ★ 2026-11-06：`/api/reset` 也纳进来 —— 它凭"用户名 + 密保答案"就能改密码，
+    //   而密保答案通常是人想得出来的短词（2-60 字节）⇒ 不限流等于可爆破（实测 12 次错误答案无任何阻拦 ✗）
+    if p == "/api/login" or p == "/api/register" or p == "/api/reset" {
         // 反代没透传真实 IP ⇒ 所有请求同一个桶 ⇒ 放宽阈值（靠账号桶防爆破），只警告一次
         bool shared = ip_shared(req)
         int limit = if shared then cfg.RL_SHARED_LIMIT else cfg.RL_LIMIT
