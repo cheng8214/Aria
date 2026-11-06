@@ -100,6 +100,9 @@ extend pl.Player {
         idInfoCh = threads.channel(4)         // 老收藏按 id 反查歌名（一次一条 ✓）
         dlCtl = threads.channel(4)            // 下载控制（给 worker 发"暂停"）✓
         reportCh = threads.channel(4)         // 账号上报回信（一条一条发 ✓）
+        shareCh = threads.channel(2)          // 分享歌单回信（用户点一次一条 ✓）
+        accCh = threads.channel(16)           // 账号类轻操作回信（点赞/头像/资料/取消分享 ✓）
+        ntCh = threads.channel(4)             // 消息通知回信（未读数 / 列表 ✓）
         sq.dataCh = threads.channel(2)        // 广场数据回信（一次一份 ✓）
         // 广场头像回信：最多 6 个听众 + 8 条动态 ⇒ 容量给 16，免得线程发一条堵一条 ✗
         sq.avaCh = threads.channel(16)
@@ -387,7 +390,7 @@ extend pl.Player {
                                        w: 30, h: 30, radius: 15, font_size: 14,
                                        bg_color: pl.C_ACCENT, hover_color: #FFFFFF40,
                                        padding: 0.0, border: false, shadow: false, tip: "账号"})
-        accAvatar.on_click(func() { open_login() })
+        accAvatar.on_click(func() { if acc.is_logged_in(acc.current()) then open_notices() else open_login() })
         avWrap.add(accAvatar, {left: 0, top: 0, w: 30, h: 30})
         brand.add(avWrap, {grow: 0, shrink: 0, basis: 30, align: 1})
         accName = SDL3.createButton({text: "", font_size: 13.5, align: "left", h: 30,
@@ -520,7 +523,9 @@ extend pl.Player {
             string nm = if a.nickname != "" then a.nickname else a.username
             // ★ 2026-11-03：有头像就显示头像图（服务端版本号变了会重新下载 ⇒ 换头像立刻生效）
             //   没有就退回"昵称首字"的圆 —— 两种都能用，不强求用户传图 ✓
-            string ap = acc.avatar_path(a.base, a.uid, a.aver, ui.cacheRoot())
+            // ★ 2026-11-05：**只查本地缓存**（`avatar_path` 会同步 HTTP，启动/登录那一下卡 1~3 秒 ✗）。
+            //   缓存没有就起线程下，回信（accCh 的 "avatar"）到了再贴 ✓
+            string ap = acc.avatar_cached_path(a.uid, a.aver, ui.cacheRoot())
             if ap != "" {
                 accImg.set_image(ap)
                 accImg.set_visible(true)
@@ -533,9 +538,19 @@ extend pl.Player {
                 accAvatar.set_text("")
                 accAvatar.set_image_size(16.0)
                 accAvatar.set_image(ui.ico("music.png"))
+                if a.aver > 0 and accCh != null {
+                    threads.start(workers.fetch_avatar, a, _str(a.uid), _str(a.aver),
+                                  ui.cacheRoot(), accCh)
+                }
             }
-            accName.set_text(nm)
-            accName.set_text_color(pl.C_TXT)
+            // ★ 2026-11-06：有未读通知 ⇒ 名字前挂一个红点 + 数字（头像旁边一眼能看见 ✓）
+            if ntUnread > 0 {
+                accName.set_text("● " + _str(ntUnread) + "  " + nm)
+                accName.set_text_color(#FF4D6AFF)
+            } else {
+                accName.set_text(nm)
+                accName.set_text_color(pl.C_TXT)
+            }
         } else {
             accImg.set_visible(false)
             accAvatar.set_bg_color(pl.C_ACCENT)        // 从"透明点击层"切回"粉色圆底" ✓
@@ -874,28 +889,196 @@ extend pl.Player {
         if p.cover != "" and coverB64 == "" {
             toast("封面太大（>700KB），没上传；对方看到的是首曲封面")
         }
-        var d = acc.share_playlist(a, p.id, p.name, p.desc, rows, coverB64)
-        if d == null {
-            toast("分享失败：检查服务端 / 网络")
+        // ★★ 2026-11-05（用户实测：点分享**卡住主界面**）：
+        //   `acc.share_playlist` 是**同步 HTTP**，公网一次 1~3 秒 —— 原来直接在 UI 线程调，
+        //   整个界面就冻在那儿。改成交给工作线程，结果在 tick 里收（见 apply_share_reply ✓）。
+        //   封面 base64 仍留在 UI 线程算：`pl_cover_b64` 里的 `avu.shrink` 要渲染器，
+        //   但它只处理本地小图，毫秒级，不会造成卡顿 ✓
+        if shareBusy {
+            toast("上一张还在分享，稍等一下")
             return
         }
-        // 换了封面 ⇒ 客户端那份缓存（playlist_covers/shared_<服务端id>.png）必须删掉，
-        //   否则广场卡片永远显示老图（`playlist_cover_path` 见文件就直用，不会重下 ✗）
-        string nid = _str(d.get("id", ""))
-        if nid != "" {
-            string cvCache = dirs.join(dirs.join(ui.cacheRoot(), "playlist_covers"), "shared_" + nid + ".png")
-            if files.exists(cvCache) { files.delete(cvCache) }
-            // 顺带作废"没有封面"的记忆 —— 这次可能刚上传了封面 ✓
-            acc.clear_cover_cache()
+        shareBusy = true
+        toast("正在分享「" + p.name + "」…")
+        threads.start(workers.share_playlist, a, p.id, p.name, p.desc, rows, coverB64, shareCh)
+    }
+
+    // 账号类轻操作回信（tick 里非阻塞收）：点赞 / 取消分享 / 头像下载
+    //   ★ 2026-11-05：这些原来都是 UI 线程同步 HTTP（点一下卡 1~3 秒），现在全在后台跑 ✓
+    func apply_acc_reply() {
+        if accCh == null { return }
+        var m = accCh.try_receive()
+        while m != null {
+            var arr = m as Array
+            if arr != null and arr.len() >= 2 {
+                string kind = _str(arr[0])
+                if kind == "like" {
+                    // ["like", 歌单id, 最新点赞数, "1"/"0"]
+                    string pid = _str(arr[1])
+                    bool ok = arr.len() >= 4 and _str(arr[3]) == "1"
+                    bool mine = (pid == sq.shpId)
+                    if ok {
+                        if mine and arr.len() >= 3 { sq.shpLikes = _int(_str(arr[2])) }
+                        mark_square_dirty()
+                    } else {
+                        // 回滚乐观更新（点的时候已经 +1/-1 过了）
+                        if mine {
+                            sq.shpLiked = not sq.shpLiked
+                            if sq.shpLiked { sq.shpLikes = sq.shpLikes + 1 }
+                            else if sq.shpLikes > 0 { sq.shpLikes = sq.shpLikes - 1 }
+                        }
+                        toast("点赞失败：检查服务端 / 网络")
+                    }
+                    if mine and curNav == -12 { rebuild_content() }
+                    SDL3.markFrameRedraw()
+                } else if kind == "comment" {
+                    // ["comment", 歌单id, 评论id, "1"/"0", 失败原因]
+                    string cpid = _str(arr[1])
+                    bool cok = arr.len() >= 4 and _str(arr[3]) == "1"
+                    string cerr = if arr.len() >= 5 then _str(arr[4]) else "未知原因"
+                    // 摘掉两层里所有"发送中"的临时评论（成功那份由服务端列表给 ✓）
+                    Array[Array[string]] keepTop = []
+                    Array[Array[Array[string]]] keepReps = []
+                    for 0 : sq.cmts.len() - 1 to i {
+                        string cid0 = sq.cmts[i][0]
+                        if cid0.len() >= 3 and cid0.slice(0, 2) == "tmp" { continue }
+                        keepTop.add(sq.cmts[i])
+                        if i < sq.cmtReplies.len() { keepReps.add(sq.cmtReplies[i]) }
+                    }
+                    sq.cmts = keepTop
+                    sq.cmtReplies = keepReps
+                    for 0 : sq.cmtReplies.len() - 1 to i {
+                        var rs = sq.cmtReplies[i]
+                        Array[Array[string]] rk = []
+                        for rs to r {
+                            if r[0].len() >= 3 and r[0].slice(0, 2) == "tmp" { continue }
+                            rk.add(r)
+                        }
+                        sq.cmtReplies[i] = rk
+                    }
+                    if cok {
+                        // 成功：重拉一次权威列表（真实 cid / 时间 / 服务端排序）
+                        sq.cmtSid = ""
+                        load_comments(cpid)
+                        toast("评论已发布")
+                    } else {
+                        toast("评论失败：" + cerr)
+                    }
+                    if curNav == -12 { rebuild_content() }
+                    SDL3.markFrameRedraw()
+                } else if kind == "cdel" {
+                    // ["cdel", 评论id, "1"/"0"] —— 失败就把列表拉回来（乐观移除已做，撤销不了就重拉 ✓）
+                    if not (arr.len() >= 3 and _str(arr[2]) == "1") {
+                        toast("删除失败，稍后再试")
+                        sq.cmtSid = ""
+                        load_comments(sq.shpId)
+                        if curNav == -12 { rebuild_content() }
+                        SDL3.markFrameRedraw()
+                    }
+                } else if kind == "clike" {
+                    // ["clike", 评论id, 最新赞数, "1"/"0"]
+                    string cid = _str(arr[1])
+                    if arr.len() >= 4 and _str(arr[3]) == "1" {
+                        if arr.len() >= 3 { cmt_patch(cid, _str(arr[2]), "") }
+                    } else {
+                        toast("点赞失败：检查网络")
+                        sq.cmtSid = ""          // 下次进详情页重拉，把乐观更新纠正回来 ✓
+                    }
+                    if curNav == -12 { rebuild_content() }
+                    SDL3.markFrameRedraw()
+                } else if kind == "avatar" {
+                    // ["avatar", uid, 本地路径]
+                    string path = if arr.len() >= 3 then _str(arr[2]) else ""
+                    var a2 = acc.current()
+                    if path != "" and _str(arr[1]) == _str(a2.uid) {
+                        accImg.set_image(path)
+                        accImg.set_visible(true)
+                        accAvatar.set_text("")
+                        accAvatar.set_image("")
+                        accAvatar.set_bg_color(pl.C_TRANS)
+                        SDL3.markFrameRedraw()
+                    }
+                }
+                // "unshare"：本地歌单已经删了，这里不用做任何事 ✓
+            }
+            m = accCh.try_receive()
         }
-        // ★ 记下"这张歌单已分享"：之后加歌 / 删歌 / 改名才会自动重传给服务端
-        myLists[pi].shared = true
-        myLists[pi].updated = _int(times.now())
-        plist.save(ui.cacheRoot(), myLists)
-        toast("已分享「" + p.name + "」到广场（" + _str(rows.len()) + " 首）")
-        // ★ 数据变了 ⇒ 标脏（保证下次进广场一定重拉）；正停在广场/更多歌单就顺手刷一次 ✓
-        mark_square_dirty()
-        if curNav == 6 or curNav == -11 { refresh_square() }
+    }
+
+    // 通知回信（★ 2026-11-06）：未读数 / 列表
+    func apply_notice_reply() {
+        if ntCh == null { return }
+        var m = ntCh.try_receive()
+        while m != null {
+            var nar = m as Array
+            if nar != null and nar.len() >= 2 {
+                string tag = _str(nar[0])
+                if tag == "ntn" {
+                    int n = _int(_str(nar[1]))
+                    if n != ntUnread {
+                        ntUnread = n
+                        refresh_account_ui()
+                    }
+                } else if tag == "ntl" {
+                    // ⚠ 这条回信是 `mark=1` 取的 ⇒ 服务端已经标记已读了，
+                    //   返回的 unread 是"本次进来有多少条新的"，**不能**拿来当红点数
+                    //   （否则刚点开弹窗，红点又冒出来 ✗）
+                    ntUnread = 0
+                    var rows = nar[2] as Array[Dict]
+                    Array[Array[string]] its = []
+                    if rows != null {
+                        for rows to r {
+                            its.add([_str(r.get("kind", "")), _str(r.get("cid", "0")),
+                                     _str(r.get("sid", "0")), _str(r.get("plname", "")),
+                                     _str(r.get("from", "")), _str(r.get("aver", "0")),
+                                     _str(r.get("content", "")), _str(r.get("ts", "0")),
+                                     _str(r.get("fromUid", "0"))])
+                        }
+                    }
+                    ntItems = its
+                    ntLoaded = true          // 空列表也算"加载完了" ✓
+                    SDL3.markFrameRedraw()
+                }
+            }
+            m = ntCh.try_receive()
+        }
+    }
+
+    // 分享回信（tick 里非阻塞收）：成功就把"已分享"记下来、清封面缓存、刷新广场 ✓
+    func apply_share_reply() {
+        if shareCh == null { return }
+        var m = shareCh.try_receive()
+        while m != null {
+            var sa = m as Array[string]
+            if sa != null and sa.len() >= 3 {
+                shareBusy = false
+                string lpid = sa[0]        // 本地歌单 id（回信靠它找回来，不用记 index ✓）
+                string nid = sa[1]         // 服务端 id（失败为空）
+                if sa[2] == "1" {
+                    // 换了封面 ⇒ 客户端那份缓存必须删（`playlist_cover_path` 见文件就直用 ✓）
+                    if nid != "" {
+                        string cvCache = dirs.join(dirs.join(ui.cacheRoot(), "playlist_covers"),
+                                                   "shared_" + nid + ".png")
+                        if files.exists(cvCache) { files.delete(cvCache) }
+                        acc.clear_cover_cache()     // 作废"没有封面"的记忆 ✓
+                    }
+                    // 记下"这张歌单已分享"：之后加歌 / 删歌 / 改名才会自动重传 ✓
+                    for 0 : myLists.len() - 1 to i {
+                        if myLists[i].id == lpid {
+                            myLists[i].shared = true
+                            myLists[i].updated = _int(times.now())
+                        }
+                    }
+                    plist.save(ui.cacheRoot(), myLists)
+                    toast("已分享到广场")
+                    mark_square_dirty()
+                    if curNav == 6 or curNav == -11 { refresh_square() }
+                } else {
+                    toast("分享失败：检查服务端 / 网络")
+                }
+            }
+            m = shareCh.try_receive()
+        }
     }
 
     // 删除歌单（先确认 —— 这是不可恢复操作，别让误点毁掉整张歌单 ✗）
@@ -913,8 +1096,9 @@ extend pl.Player {
             //   别人点进去看到一张"已经不存在的歌单"（用户实测 ✗）。
             //   用**本地歌单 id** 去删（客户端没记服务端那条的 id，见 unshare_playlist_by_pid）
             string lid = myLists[pi].id
-            if lid != "" and acc.is_logged_in(acc.current()) {
-                acc.unshare_playlist_by_pid(acc.current(), lid)
+            if lid != "" and acc.is_logged_in(acc.current()) and accCh != null {
+                // ★ 2026-11-05：服务端取消分享改走线程（本地删歌单是即时的，别让 HTTP 卡住弹窗收尾 ✓）
+                threads.start(workers.unshare_playlist, acc.current(), lid, accCh)
             }
             mark_square_dirty()      // 广场里那条已经没了 ⇒ 下次进去必须重拉 ✓
             Array[plist.Playlist] keep = []
@@ -1103,6 +1287,9 @@ extend pl.Player {
     //   展开后自动滚到底：评论在歌曲表下面，不滚用户看不见（"点了没反应"的观感 ✗）
     func toggle_comments() {
         sq.shpCmtOpen = not sq.shpCmtOpen
+        // ★ 2026-11-06：收起/展开都退出"回复某人"模式，免下次进来还挂着一个 @某人 ✓
+        sq.cmtReplyTo = ""
+        sq.cmtReplyNick = ""
         if sq.shpCmtOpen and sq.shpId != "" { load_comments(sq.shpId) }
         if curNav == -12 { rebuild_content() }
         SDL3.markFrameRedraw()
@@ -1116,59 +1303,229 @@ extend pl.Player {
     // 拉评论（进详情页时调；同一张歌单已加载过就不重复请求 ✓）
     func load_comments(string sid) {
         if sid == "" { return }
+        // 换了歌单 ⇒ "已展开哪几楼"的记录作废（否则在别的歌单里会莫名展开 ✗）
+        if sq.cmtSid != sid { sq.cmtOpen = [] }
         if sq.cmtSid == sid and sq.cmts.len() > 0 { return }
         sq.cmtSid = sid
         sq.cmtLoading = true
         threads.start(workers.comments_fetch, acc.current(), sid, sq.listCh)
     }
 
-    // 发一条评论：成功后清缓存重拉（服务端按 id 倒序，最新在最上面 ✓）
+    // 一条评论 Dict → 11 项数组（结构见 player.leno 的 `cmts` 注释 ✓）
+    func cmt_row_of(Dict d, string parent): Array[string] {
+        bool liked = false
+        var lv = d.get("liked")
+        if lv != null { liked = _str(lv) == "true" or _str(lv) == "1" }
+        // 12 项；最后一项 replyNick = 被回复者昵称（展示"回复 @某人" ✓）
+        return [_str(d.get("id", "0")), _str(d.get("uid", "0")),
+                _str(d.get("nickname", "")), _str(d.get("aver", "0")),
+                _str(d.get("content", "")), _str(d.get("ts", "0")),
+                "0", parent, _str(d.get("likes", "0")),
+                (if liked then "1" else "0"), _str(d.get("replyCount", "0")),
+                _str(d.get("reply_nick", ""))]
+    }
+
+    // 通用："给某条评论回一句"（通知弹窗里用；不依赖当前打开的歌单 ✓）
+    func reply_to_comment(string sid, string parent, string toCid, string text) {
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录"); return }
+        string ct = text.trim()
+        if ct == "" { toast("先写点什么"); return }
+        if sid == "" or toCid == "" { return }
+        threads.start(workers.post_comment, a, sid, ct, parent, toCid, accCh)
+        toast("回复已发送")
+    }
+
+    // 这条顶层评论的回复是否已展开
+    func cmt_is_open(string cid): bool {
+        for sq.cmtOpen to c {
+            if c == cid { return true }
+        }
+        return false
+    }
+
+    // 点"共 N 条回复 >"：展开这一楼的**全部**回复
+    func open_replies(string cid) {
+        if cid == "" or cmt_is_open(cid) { return }
+        sq.cmtOpen.add(cid)
+        SDL3.markFrameRedraw()
+        if curNav == -12 { rebuild_content() }
+    }
+
+    // 按 cid 更新某条评论的赞数 / 点赞态（顶层与回复里都找 ✓）
+    func cmt_patch(string cid, string likes, string liked) {
+        for 0 : sq.cmts.len() - 1 to i {
+            if sq.cmts[i][0] == cid {
+                sq.cmts[i][8] = likes
+                if liked != "" { sq.cmts[i][9] = liked }
+            }
+            var rs = sq.cmtReplies[i]
+            for 0 : rs.len() - 1 to j {
+                if rs[j][0] == cid {
+                    rs[j][8] = likes
+                    if liked != "" { rs[j][9] = liked }
+                }
+            }
+            sq.cmtReplies[i] = rs
+        }
+    }
+
+    // 进入 / 退出"回复某人"模式
+    //   cid    = 被回复的那条评论（顶层或回复都行）→ 发 `to`，服务端记下"在回谁"✓
+    //   parent = 所属顶层评论 → 分组用（回复"回复"也归到顶层，只做一级 ✓）
+    func start_reply(string cid, string nick, string parent) {
+        // 再点同一条 = 收起那个行内输入框（toggle ✓）
+        if sq.cmtReplyTo == cid {
+            cancel_reply()
+            return
+        }
+        sq.cmtReplyTo = cid
+        sq.cmtReplyNick = nick
+        sq.cmtReplyParent = parent
+        SDL3.markFrameRedraw()
+        if curNav == -12 { rebuild_content() }
+    }
+
+    func cancel_reply() {
+        sq.cmtReplyTo = ""
+        sq.cmtReplyNick = ""
+        sq.cmtReplyParent = ""
+        SDL3.markFrameRedraw()
+        if curNav == -12 { rebuild_content() }
+    }
+
+    // 给一条评论点赞（★ 乐观更新：先改数字，失败回滚 —— 与歌单点赞同一套 ✓）
+    func like_comment(string cid, bool on) {
+        if cid == "" or cid.slice(0, 2) == "tmp" { return }
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录才能点赞"); return }
+        int pi = -1
+        int ri = -1
+        for 0 : sq.cmts.len() - 1 to i {
+            if sq.cmts[i][0] == cid { pi = i }
+            var rs = sq.cmtReplies[i]
+            for 0 : rs.len() - 1 to j {
+                if rs[j][0] == cid { pi = i; ri = j }
+            }
+        }
+        if pi < 0 { return }
+        // 先把界面改掉（立即有反馈）
+        if ri >= 0 {
+            var rs2 = sq.cmtReplies[pi]
+            rs2[ri][9] = if on then "1" else "0"
+            int nl = _int(rs2[ri][8]) + (if on then 1 else -1)
+            if nl < 0 { nl = 0 }
+            rs2[ri][8] = _str(nl)
+            sq.cmtReplies[pi] = rs2
+        } else {
+            sq.cmts[pi][9] = if on then "1" else "0"
+            int nl2 = _int(sq.cmts[pi][8]) + (if on then 1 else -1)
+            if nl2 < 0 { nl2 = 0 }
+            sq.cmts[pi][8] = _str(nl2)
+        }
+        if curNav == -12 { rebuild_content() }
+        SDL3.markFrameRedraw()
+        threads.start(workers.like_comment, a, cid, on, accCh)
+    }
+
+    // 发一条评论（★ 2026-11-05 **乐观更新**：立刻显示、后台发送、失败再撤掉）
+    //   原来同步 POST 完还要整页重拉 ⇒ 公网 1~3 秒界面完全冻住（用户实测 ✗）
+    //   临时评论的 cid 以 "tmp" 开头，回信里按前缀摘掉（见 apply_acc_reply 的 "comment" ✓）
     func send_comment(string content) {
         string ct = content.trim()
         if ct == "" { toast("先写点什么再发"); return }
         var a = acc.current()
         if not acc.is_logged_in(a) { toast("先登录才能评论"); return }
         if sq.shpId == "" { return }
-        var d = acc.post_playlist_comment(a, sq.shpId, ct)
-        if d == null { toast("评论失败：检查服务端 / 网络"); return }
-        string okS = _str(d.get("ok", "0"))
-        if okS != "true" and okS != "1" {
-            toast("评论失败：" + _str(d.get("error", "未知原因")))
-            return
+        string parent = sq.cmtReplyParent
+        string toCid = sq.cmtReplyTo
+        string tmpId = "tmp" + _str(_int(times.ms()))
+        string nick = if a.nickname != "" then a.nickname else a.username
+        // 11 项：[cid, uid, 昵称, aver, 内容, ts, pending, parent, likes, liked, replyCount]
+        //   第 7 项 "1" = 发送中（comment_row 据此显示"· 发送中…" ✓）
+        Array[string] row = [tmpId, _str(a.uid), nick, _str(a.aver), ct,
+                             _str(_int(times.now())), "1", parent, "0", "0", "0"]
+        if parent != "" {
+            // 回复：挂到对应顶层下面（找不到就退回顶层，别把内容丢了 ✓）
+            int pi = -1
+            for 0 : sq.cmts.len() - 1 to i {
+                if sq.cmts[i][0] == parent { pi = i }
+            }
+            if pi >= 0 {
+                var rs = sq.cmtReplies[pi]
+                rs.add(row)
+                sq.cmtReplies[pi] = rs
+                sq.cmts[pi][10] = _str(_int(sq.cmts[pi][10]) + 1)
+            } else {
+                parent = ""
+                row[7] = ""
+                Array[Array[string]] nc2 = [row]
+                for sq.cmts to c2 { nc2.add(c2) }
+                sq.cmts = nc2
+                Array[Array[Array[string]]] nr2 = [[]]
+                for sq.cmtReplies to r2 { nr2.add(r2) }
+                sq.cmtReplies = nr2
+            }
+        } else {
+            Array[Array[string]] nc = [row]
+            for sq.cmts to c { nc.add(c) }
+            sq.cmts = nc
+            Array[Array[Array[string]]] nr = [[]]
+            for sq.cmtReplies to r { nr.add(r) }
+            sq.cmtReplies = nr
         }
-        sq.cmts = []
-        sq.cmtSid = ""
-        load_comments(sq.shpId)
+        sq.cmtReplyTo = ""
+        sq.cmtReplyNick = ""
+        sq.cmtReplyParent = ""
+        sq.shpCmtOpen = true
         if curNav == -12 { rebuild_content() }
         SDL3.markFrameRedraw()
+        threads.start(workers.post_comment, a, sq.shpId, ct, parent, toCid, accCh)
     }
 
-    // 删自己的评论
+    // 删自己的评论（★ 2026-11-05 异步 + 乐观：先从列表里摘掉，失败再重拉恢复 ✓）
     func del_comment(string cid) {
         if cid == "" { return }
+        if cid.len() >= 3 and cid.slice(0, 2) == "tmp" { return }     // 还在发送的不能删
         var a = acc.current()
         if not acc.is_logged_in(a) { return }
-        if not acc.del_playlist_comment(a, cid) { toast("删除失败"); return }
-        sq.cmts = []
-        sq.cmtSid = ""
-        load_comments(sq.shpId)
+        // 乐观移除（顶层与回复里都找）
+        Array[Array[string]] kt = []
+        Array[Array[Array[string]]] kr = []
+        for 0 : sq.cmts.len() - 1 to i {
+            var rs = sq.cmtReplies[i]
+            Array[Array[string]] rr = []
+            for rs to r {
+                if r[0] == cid { continue }
+                rr.add(r)
+            }
+            if sq.cmts[i][0] == cid { continue }
+            kt.add(sq.cmts[i])
+            kr.add(rr)
+        }
+        sq.cmts = kt
+        sq.cmtReplies = kr
         if curNav == -12 { rebuild_content() }
         SDL3.markFrameRedraw()
+        threads.start(workers.del_comment, a, cid, accCh)
     }
 
     // 给当前打开的分享歌单点赞 / 取消（每人只算一次，服务端靠 playlist_likes 主键去重 ✓）
+    //   ★ 2026-11-05：改成**乐观更新 + 后台线程** —— 点赞是高频轻操作，
+    //     原来同步 HTTP 要 1~3 秒，点一下整个界面卡住（用户实测 ✗）。
+    //     先按预期改界面（立即有反馈），失败由回信回滚（见 apply_acc_reply 的 "like" 分支 ✓）。
     func like_shared_playlist_ui() {
         if sq.shpId == "" { return }
         var a = acc.current()
         if not acc.is_logged_in(a) { toast("先登录才能点赞"); return }
         bool on = not sq.shpLiked
-        var d = acc.like_shared_playlist(a, sq.shpId, on)
-        if d == null { toast("点赞失败：检查服务端 / 网络"); return }
         sq.shpLiked = on
-        sq.shpLikes = _int(_str(d.get("likes", "0")))
-        mark_square_dirty()      // 列表卡片上的「赞 N」也要跟着变 ⇒ 下次进广场重拉 ✓
+        if on { sq.shpLikes = sq.shpLikes + 1 } else if sq.shpLikes > 0 { sq.shpLikes = sq.shpLikes - 1 }
         if curNav == -12 { rebuild_content() }
         SDL3.markFrameRedraw()
+        if accCh != null {
+            threads.start(workers.like_shared, a, sq.shpId, on, accCh)
+        }
     }
 
     // 分享歌单回信：列表 / 详情两种，靠消息里的类型标记分流 ✓
@@ -1186,19 +1543,26 @@ extend pl.Player {
                 if rows != null { sq.more = parse_shared(rows) } else { sq.more = [] }
                 if curNav == -11 { rebuild_content() }
             } else if kind == "comments" {
-                // 歌单评论回信：[cid, uid, 昵称, aver, 内容, ts]
+                // 歌单评论回信：顶层（含 replies 嵌套）
+                //   每条：[cid, uid, 昵称, aver, 内容, ts, pending, parent, likes, liked, replyCount]
                 sq.cmtLoading = false
                 sq.cmtSid = _str(arr[1])
                 var crows = arr[2] as Array[Dict]
                 Array[Array[string]] parsed = []
+                Array[Array[Array[string]]] reps = []
                 if crows != null {
                     for crows to one {
-                        parsed.add([_str(one.get("id", "0")), _str(one.get("uid", "0")),
-                                    _str(one.get("nickname", "")), _str(one.get("aver", "0")),
-                                    _str(one.get("content", "")), _str(one.get("ts", "0"))])
+                        parsed.add(cmt_row_of(one, "0"))
+                        var sub = one.get("replies") as Array[Dict]
+                        Array[Array[string]] rs = []
+                        if sub != null {
+                            for sub to s2 { rs.add(cmt_row_of(s2, _str(one.get("id", "0")))) }
+                        }
+                        reps.add(rs)
                     }
                 }
                 sq.cmts = parsed
+                sq.cmtReplies = reps
                 if curNav == -12 { rebuild_content() }
             } else if kind == "plsync" {
                 // 已分享歌单的重传结果：ok / skip（没分享过）/ fail

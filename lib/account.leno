@@ -419,9 +419,22 @@ export func upload_avatar(Account a, string path): int {
     return 0
 }
 
+// 头像**本地缓存**路径：只看文件在不在，**不联网**（★ 2026-11-05）
+//   为什么要这个：`avatar_path` 会同步下载，而它被侧栏 `refresh_account_ui` 在 UI 线程调用
+//   ⇒ 启动 / 登录后那一下会卡 1~3 秒。让 UI 先拿缓存，缺的交给线程下（见 workers.fetch_avatar ✓）
+export func avatar_cached_path(int uid, int aver, string cacheDir): string {
+    if uid <= 0 or aver <= 0 or cacheDir == "" { return "" }
+    string f = dirs.join(dirs.join(cacheDir, "avatars"), _str(uid) + "_" + _str(aver) + ".png")
+    if files.exists(f) {
+        if files.read(f).byte_len() > 64 { return f }
+    }
+    return ""
+}
+
 // 头像本地缓存路径：<cacheDir>/avatars/<uid>_<aver>.png
 //   没缓存就下载一次；文件名带版本号 ⇒ 换头像自然换文件（不会拿到旧图 ✓）
 //   返回 "" = 没有头像 / 下载失败（调用方退回"首字圆"）
+//   ⚠ **会同步 HTTP**：只能在后台线程调；UI 线程请用 `avatar_cached_path` ✓
 export func avatar_path(string base, int uid, int aver, string cacheDir): string {
     if uid <= 0 or aver <= 0 or cacheDir == "" { return "" }
     string dir = dirs.join(cacheDir, "avatars")
@@ -709,10 +722,55 @@ export func playlist_stats(Account a, string pid): Dict {
 // ==================== 歌单评论（★ 2026-11-04）====================
 // 发一条评论（id = **分享歌单在服务端的 id**）
 //   失败时服务端也会回 JSON（带 error 文案）⇒ 这里把整个 body 交回去，调用方读 error ✓
-export func post_playlist_comment(Account a, string id, string content): Dict {
+// 发一条评论；parent > 0 = 回复某条顶层评论（★ 2026-11-06 评论区升级 ✓）
+// parent = 顶层评论 id（分组用）；to = 被回复的那条评论 id（展示"回复 @某人"用）✓
+export func post_playlist_comment(Account a, string id, string content,
+                                  int parent = 0, int toCid = 0): Dict {
     if a.token == "" or id == "" or content == "" { return null }
-    Response r = do_post(a.base, "/api/playlist/comment",
-                         jsons.encode({id: _int(id), content: content}), a.token)
+    var body = {id: _int(id), content: content}
+    if parent > 0 { body.set("parent", parent) }
+    if toCid > 0 { body.set("to", toCid) }
+    Response r = do_post(a.base, "/api/playlist/comment", jsons.encode(body), a.token)
+    try { return r.json() } catch e { return null }
+}
+
+// 消息通知：谁回复/赞了我的评论（★ 2026-11-06）
+//   → {ok, unread, items:[{kind, cid, parent, sid, plname, from, fromUid, aver, content, ts}]}
+//   mark = true 时服务端顺手标记已读（省掉单独的 read 请求 ✓）
+export func fetch_notices(Account a, int limit, bool mark = false): Dict {
+    if a.token == "" { return null }
+    string q = "/api/notices?limit=" + _str(limit) + (if mark then "&mark=1" else "")
+    Response r = do_get(a.base, q, a.token)
+    if not r.ok() { return null }
+    try { return r.json() } catch e { return null }
+}
+
+// 未读数（轻量，给侧栏红点轮询用）
+export func notices_unread(Account a): int {
+    if a.token == "" { return 0 }
+    Response r = do_get(a.base, "/api/notices/unread", a.token)
+    if not r.ok() { return 0 }
+    try {
+        var d = r.json()
+        if d != null { return _int(_str(d.get("unread", "0"))) }
+    } catch e {
+        return 0
+    }
+    return 0
+}
+
+// 把已读位置推到当前（打开通知列表时调 ✓）
+export func mark_notices_read(Account a) {
+    if a.token == "" { return }
+    do_post(a.base, "/api/notices/read", "{}", a.token)
+}
+
+// 评论点赞 / 取消 → 返回最新点赞数（null = 失败）
+export func like_playlist_comment(Account a, string cid, bool on): Dict {
+    if a.token == "" or cid == "" { return null }
+    Response r = do_post(a.base, "/api/playlist/comment/like",
+                         jsons.encode({cid: _int(cid), on: (if on then 1 else 0)}), a.token)
+    if not r.ok() { return null }
     try { return r.json() } catch e { return null }
 }
 

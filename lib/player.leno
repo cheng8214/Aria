@@ -204,7 +204,20 @@ export struct SquareState {
     Array[ImageView] avaViews = []
     Array[string] avaKeys = []           // "uid_aver"
     // 歌单评论（★ 2026-11-04）：[cid, uid, 昵称, aver, 内容, ts]
+    // 顶层评论：[cid, uid, 昵称, aver, 内容, ts, pending, parent, likes, liked, replyCount]
     Array[Array[string]] cmts = []
+    // 与 cmts **平行**的回复列表：cmtReplies[i] = cmts[i] 的回复（同样的 11 项结构）
+    //   ★ 2026-11-06 评论区升级（回复 + 点赞）：只做一级，楼中楼不再嵌套 ✓
+    Array[Array[Array[string]]] cmtReplies = []
+    // 回复状态（★ 2026-11-06 第二轮：要展示"回复 @某人"，光有 parent 不够）：
+    //   cmtReplyTo   = **被回复评论**的 cid（发 `to`，服务端据此记 reply_uid）
+    //   cmtReplyNick = 被回复人昵称（输入框提示用）
+    //   cmtReplyParent = 所属**顶层**评论 cid（分组用，回复"回复"也归到顶层 ✓）
+    string cmtReplyTo = ""
+    string cmtReplyNick = ""
+    string cmtReplyParent = ""
+    // 已点开"共 N 条回复 >"的顶层评论 cid（微博式折叠：默认只看 3 条 ✓）
+    Array[string] cmtOpen = []
     string cmtSid = ""                   // 当前已加载的评论属于哪张分享歌单（防止重复拉 ✓）
     bool cmtLoading = false
     bool shpCmtOpen = false              // 评论区是否展开（默认收起：一直铺开会把歌曲表挤没了 ✗）
@@ -308,6 +321,26 @@ export struct Player {
     //   玩法：tick 里 peek 队首 → 线程发 → 收信后 pop；断网就一直留在队列里下次再试
     Channel reportCh
     bool reportBusy = false
+    // 分享歌单回信（★ 2026-11-05：HTTP 走线程，回信在主 tick 里处理 ✓）
+    //   每条：[本地歌单id, 服务端id, "1"/"0"]
+    Channel shareCh
+    bool shareBusy = false
+    // 账号类轻操作回信（★ 2026-11-05 全量异步化）：
+    //   ["like", 歌单id, 点赞数, ok] / ["unshare", 本地id, ok]
+    //   ["user", uid, Dict] / ["avatar", uid, 本地路径]
+    Channel accCh
+
+    // ==================== 消息通知（★ 2026-11-06）====================
+    //   谁回复/赞了我的评论 ⇒ 头像上红点 + 点开列表可回复 ✓
+    Channel ntCh
+    int ntUnread = 0
+    int ntSteps = 0                       // 轮询计数（每 100 拍 ≈ 20 秒拉一次未读 ✓）
+    // 每条：[kind, cid, sid, 歌单名, 昵称, aver, 内容, ts, fromUid]
+    Array[Array[string]] ntItems = []
+    // ★ 2026-11-06：**回信到了**（哪怕列表是空的）。
+    //   弹窗原来用 `ntItems.len() > 0` 判断"可以填了" ⇒ 没有任何消息时永远停在
+    //   "正在加载…"（用户实测 ✗）。加载状态和有没有数据是两件事 ✓
+    bool ntLoaded = false
     // ----- 本地歌单（★ P0）：从 cache/playlists.json 读入，侧栏与歌单页共用 ✓ -----
     Array[plist.Playlist] myLists = []
     // ----- 广场（★ P1，需登录）：实时热播 / 热门下载 / 在线听众 / 动态流 -----

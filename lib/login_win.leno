@@ -155,6 +155,19 @@ export func show(func():void onChanged = null) {
     Array[bool] avBusy = [false]
     Array[ImageView] avImgBox = []
     Array[Button] avTxtBox = []
+    // ★ 2026-11-05：登录 / 注册 / 找回 / 改资料**全部异步**（同步 HTTP 公网 1~3 秒，窗口冻住 ✗）
+    //   两个分支（已登录的资料页 / 未登录的表单）里的控件互相不可见 ⇒ 用单元素数组带到 onRender ✓
+    Channel authCh = th.channel(2)
+    Array[bool] authBusy = [false]
+    Array[Button] loginBtnBox = []
+    Array[Button] regBtnBox = []
+    Array[Button] rsBtnBox = []
+    Array[Button] saveBtnBox = []
+    Array[Label] nmBox = []
+    Array[Label] bioBox = []
+    Array[VBox] resetPaneBox = []
+    Array[TabControl] tabsBox = []
+    Array[CheckBox] rememberBox = []
 
     if logged {
         th.start(workers.stats_fetch, cur, stCh)
@@ -244,6 +257,10 @@ export func show(func():void onChanged = null) {
                                             text_color: #FFFFFFFF})
         actions.add(saveBtn, {grow: 0, shrink: 0, basis: 150, align: 1})
         root.add(actions, {grow: 0, shrink: 0, basis: 36, align: 3})
+        // 异步回信要更新的资料页控件（到这里才都定义完 ✓）
+        nmBox.add(nmLbl)
+        bioBox.add(bioLbl)
+        saveBtnBox.add(saveBtn)
 
         // ---- ④ 底部：退出（左、淡红字）+ 关闭（右、描边）----
         HBox foot = SDL3.createHBox({x: 0, y: 0, w: _float(cardW), h: 32, pad_x: 0, pad_y: 0, spacing: 10})
@@ -264,26 +281,9 @@ export func show(func():void onChanged = null) {
             statusLbl.set_text("正在保存…")
             saveBtn.set_enabled(false)
             SDL3.markFrameRedraw()
-            var r = acc.update_profile(meBox[0], nickEdit.get_text(), bioEdit.get_text())
-            saveBtn.set_enabled(true)
-            if r.ok {
-                acc.Account a = meBox[0]
-                a.nickname = r.nickname
-                a.bio = r.bio
-                meBox[0] = a
-                acc.remember(a, true)               // 改资料 ⇒ 一定是"已记住"状态（token 在手上 ✓）
-                nmLbl.set_text(a.nickname)
-                bioLbl.set_text(if a.bio != "" then first_line(a.bio) else "还没有签名")
-                statusBar.set_bg_color(OK_BG)
-                statusLbl.set_text_color(OK_TX)
-                statusLbl.set_text("资料已保存")
-                if onChanged != null { onChanged() }
-            } else {
-                statusBar.set_bg_color(ERR_BG)
-                statusLbl.set_text_color(ERR_TX)
-                statusLbl.set_text("保存失败：" + r.msg)
-            }
-            SDL3.markFrameRedraw()
+            // ★ 2026-11-05：异步（回信在 onRender 的 "profile" 分支处理 ✓）
+            authBusy[0] = true
+            th.start(workers.profile_op, meBox[0], nickEdit.get_text(), bioEdit.get_text(), authCh)
         })
         avHit.on_click(func() {
             fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
@@ -325,7 +325,7 @@ export func show(func():void onChanged = null) {
                         if avImgBox.len() > 0 { avImgBox[0].set_visible(true) }
                     }
                     SDL3.markFrameRedraw()
-                    th.start(workers.avatar_apply, meBox[0], job, avCh)
+                    th.start(workers.avatar_apply, meBox[0], job, cacheDir, avCh)
                 })                                // avcrop.pick 回调闭合
             }, {default_location: "",
                 // ★ 2026-11-03：加扩展名过滤 —— 不设的话用户能选 .txt 进来，
@@ -468,26 +468,10 @@ export func show(func():void onChanged = null) {
             loginBtn.set_text("登录中…")
             loginBtn.set_enabled(false)
             SDL3.markFrameRedraw()
-            // ⚠ 同步 HTTP：本机 / 内网穿透通常 <300ms；服务端在远端时可改成线程 + 回信
-            var r = acc.login(cur.base, userEdit.get_text(), passEdit.get_text())
-            loginBtn.set_text("立即登录")
-            loginBtn.set_enabled(true)
-            if r.ok {
-                acc.Account a = acc.to_account(cur.base, r)
-                acc.remember(a, remember.is_checked())
-                if onChanged != null { onChanged() }
-                statusBar.set_bg_color(OK_BG)
-                statusLbl.set_text_color(OK_TX)
-                statusLbl.set_text("登录成功：" + a.nickname)
-                SDL3.markFrameRedraw()
-                closing[0] = true
-                dlg.requestClose()
-            } else {
-                statusBar.set_bg_color(ERR_BG)
-                statusLbl.set_text_color(ERR_TX)
-                statusLbl.set_text("登录失败：" + r.msg)
-                SDL3.markFrameRedraw()
-            }
+            // ★ 2026-11-05：**异步**（同步 HTTP 在公网要 1~3 秒，按钮变灰但界面冻住 ✗）
+            //   结果由 onRender 轮询 authCh 处理（见下面 "login" 分支 ✓）
+            authBusy[0] = true
+            th.start(workers.login_op, cur.base, userEdit.get_text(), passEdit.get_text(), authCh)
         }
         loginBtn.on_click(func() { do_login() })
         // 回车 = 立即登录（账号 / 密码框都算，表单惯例 ✓）
@@ -521,25 +505,9 @@ export func show(func():void onChanged = null) {
             regBtn.set_text("注册中…")
             regBtn.set_enabled(false)
             SDL3.markFrameRedraw()
-            var r = acc.register(cur.base, u, p, q, an)
-            regBtn.set_text("立即注册")
-            regBtn.set_enabled(true)
-            if r.ok {
-                acc.Account a = acc.to_account(cur.base, r)
-                acc.remember(a, true)            // 注册即登录，默认记住（注册页没有勾选框 ✓）
-                if onChanged != null { onChanged() }
-                statusBar.set_bg_color(OK_BG)
-                statusLbl.set_text_color(OK_TX)
-                statusLbl.set_text("注册成功：" + a.nickname)
-                SDL3.markFrameRedraw()
-                closing[0] = true
-                dlg.requestClose()
-            } else {
-                statusBar.set_bg_color(ERR_BG)
-                statusLbl.set_text_color(ERR_TX)
-                statusLbl.set_text("注册失败：" + r.msg)
-                SDL3.markFrameRedraw()
-            }
+            // ★ 2026-11-05：异步（回信在 onRender 的 "register" 分支处理 ✓）
+            authBusy[0] = true
+            th.start(workers.register_op, cur.base, u, p, q, an, authCh)
         }
         regBtn.on_click(func() { do_register() })
         // 最后一个字段（密保答案）回车 = 提交注册；中途字段回车不提交（免得填一半就发请求 ✗）
@@ -576,25 +544,21 @@ export func show(func():void onChanged = null) {
             statusLbl.set_text("正在重置…")
             rsBtn.set_enabled(false)
             SDL3.markFrameRedraw()
-            var r = acc.reset(cur.base, rsUser.get_text(), rsAns.get_text(), rsPass.get_text())
-            rsBtn.set_enabled(true)
-            if r.ok {
-                statusBar.set_bg_color(OK_BG)
-                statusLbl.set_text_color(OK_TX)
-                statusLbl.set_text("密码已重置，请用新密码登录")
-                resetPane.set_visible(false)
-                tabs.set_visible(true)
-                userEdit.set_text(trim_text(rsUser.get_text()))
-                passEdit.set_text("")
-            } else {
-                statusBar.set_bg_color(ERR_BG)
-                statusLbl.set_text_color(ERR_TX)
-                statusLbl.set_text("重置失败：" + r.msg)
-            }
-            SDL3.markFrameRedraw()
+            // ★ 2026-11-05：异步（回信在 onRender 的 "reset" 分支处理 ✓）
+            //   成功后的"切回登录页 / 回填账号"也在那边做（那些控件要靠数组带出去）
+            authBusy[0] = true
+            th.start(workers.reset_op, cur.base, trim_text(rsUser.get_text()),
+                     rsAns.get_text(), rsPass.get_text(), authCh)
         }
         rsBtn.on_click(func() { do_reset() })
         rsPass.on_enter(func() { do_reset() })
+        // 登记到 onRender 的收信分支（异步回信要还原按钮 / 切页 ✓）
+        loginBtnBox.add(loginBtn)
+        regBtnBox.add(regBtn)
+        rsBtnBox.add(rsBtn)
+        resetPaneBox.add(resetPane)
+        tabsBox.add(tabs)
+        rememberBox.add(remember)
         tabReset.add(rsUser)
         tabReset.add(rsAns)
         tabReset.add(rsPass)
@@ -603,6 +567,12 @@ export func show(func():void onChanged = null) {
     tb.on_close(func() {
         closing[0] = true
         dlg.requestClose()
+    })
+
+    // ⚠ 窗口静止时主循环不重绘 ⇒ onRender 不跑 ⇒ 异步回信永远消费不到（界面停在"登录中…"✗）
+    //   ⇒ 有在途任务时每 150ms 主动要一帧（没事时完全不动，不耗 CPU ✓）
+    dlg.addTimer(150, func() {
+        if authBusy[0] or avBusy[0] or not stDone[0] { SDL3.markFrameRedraw() }
     })
 
     SDL3.runModal(dlg,
@@ -640,6 +610,72 @@ export func show(func():void onChanged = null) {
                     }
                 }
             }
+            // 登录 / 注册 / 找回 / 改资料回信（每帧非阻塞看一眼）：工作线程干完 → 这里收尾 ✓
+            if authBusy[0] {
+                var am = authCh.try_receive()
+                if am != null {
+                    authBusy[0] = false
+                    var aa = am as Array[string]
+                    if aa != null and aa.len() >= 3 {
+                        string kind = aa[0]
+                        bool aok = aa[1] == "1"
+                        string amsg = aa[2]
+                        // 统一还原按钮（不管哪一次操作，还原全部最省事 ✓）
+                        if loginBtnBox.len() > 0 { loginBtnBox[0].set_text("立即登录"); loginBtnBox[0].set_enabled(true) }
+                        if regBtnBox.len() > 0 { regBtnBox[0].set_text("立即注册"); regBtnBox[0].set_enabled(true) }
+                        if rsBtnBox.len() > 0 { rsBtnBox[0].set_enabled(true) }
+                        if saveBtnBox.len() > 0 { saveBtnBox[0].set_enabled(true) }
+                        if aok {
+                            statusBar.set_bg_color(OK_BG)
+                            statusLbl.set_text_color(OK_TX)
+                            if kind == "profile" {
+                                acc.Account a2 = meBox[0]
+                                a2.nickname = aa[6]
+                                a2.bio = aa[7]
+                                meBox[0] = a2
+                                acc.remember(a2, true)
+                                if nmBox.len() > 0 { nmBox[0].set_text(a2.nickname) }
+                                if bioBox.len() > 0 {
+                                    bioBox[0].set_text(if a2.bio != "" then first_line(a2.bio) else "还没有签名")
+                                }
+                                statusLbl.set_text("资料已保存")
+                                if onChanged != null { onChanged() }
+                            } else if kind == "reset" {
+                                statusLbl.set_text("密码已重置，请用新密码登录")
+                                if resetPaneBox.len() > 0 { resetPaneBox[0].set_visible(false) }
+                                if tabsBox.len() > 0 { tabsBox[0].set_visible(true) }
+                            } else {
+                                // login / register：登录态写盘 + 关窗
+                                var rr = new acc.AuthResult()
+                                rr.ok = true
+                                rr.token = aa[3]
+                                rr.uid = _int(aa[4])
+                                rr.username = aa[5]
+                                rr.nickname = aa[6]
+                                rr.bio = aa[7]
+                                rr.aver = _int(aa[8])
+                                rr.expires = _int(aa[9])
+                                acc.Account a3 = acc.to_account(cur.base, rr)
+                                bool keep = if rememberBox.len() > 0 then rememberBox[0].is_checked() else true
+                                acc.remember(a3, if kind == "register" then true else keep)
+                                statusLbl.set_text((if kind == "register" then "注册成功：" else "登录成功：") + a3.nickname)
+                                if onChanged != null { onChanged() }
+                                closing[0] = true
+                                dlg.requestClose()
+                            }
+                        } else {
+                            statusBar.set_bg_color(ERR_BG)
+                            statusLbl.set_text_color(ERR_TX)
+                            string pre = "保存失败："
+                            if kind == "login" { pre = "登录失败：" }
+                            else if kind == "register" { pre = "注册失败：" }
+                            else if kind == "reset" { pre = "重置失败：" }
+                            statusLbl.set_text(pre + amsg)
+                        }
+                        SDL3.markFrameRedraw()
+                    }
+                }
+            }
             // 头像任务回信（每帧非阻塞看一眼）：工作线程干完 → 这里换图 / 报错 ✓
             if avBusy[0] {
                 var mm = avCh.try_receive()
@@ -654,7 +690,8 @@ export func show(func():void onChanged = null) {
                             a2.aver = ver
                             meBox[0] = a2
                             acc.remember(a2, true)
-                            string np = acc.avatar_path(a2.base, a2.uid, ver, cacheDir)
+                            // 线程已经把新头像下好了（回信第 3 项），这里**不再同步下载** ✓
+                            string np = if av.len() >= 3 then _str(av[2]) else ""
                             if avTxtBox.len() > 0 { avTxtBox[0].set_visible(false) }
                             if np != "" and avImgBox.len() > 0 {
                                 avatarPath[0] = np

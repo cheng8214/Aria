@@ -921,20 +921,40 @@ extend pl.Player {
     // ---------------- 歌单评论区 ----------------
     //   返回整块高度（调用方要把它加进 content 的 basis，否则滚到底看不到 ✓）
     func build_comments(VBox box, float fw): float {
-        float w = fw - 24.0
+        // ★ 2026-11-06：再扣 12px —— `fw` 是卡片可用宽，而 ScrollView 视口还要减去竖滚动条，
+        //   不扣的话输入行会顶出右边界（实测：发送按钮被切掉一半 ✗）
+        float w = fw - 40.0
         VBox cb = SDL3.createVBox({x: 0, y: 0, w: w, h: 30, pad_x: 0, pad_y: 0, spacing: 6})
         HBox head = SDL3.createHBox({x: 0, y: 0, w: w, h: 26, pad_x: 0, pad_y: 0, spacing: 8})
         head.add(ui.lbl("评论（" + _str(sq.cmts.len()) + "）", 13, pl.C_TXT, true),
                  {grow: 0, shrink: 0, basis: 100, align: 1})
         head.add(ui.lbl("说说这张歌单", 10, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
         cb.add(head, {grow: 0, shrink: 0, basis: 26, align: 3})
+        float h0 = 26.0 + 6.0
+
+        // ---- 回复提示条（★ 2026-11-06）：只有在"回复某人"模式才出现，可取消 ----
+        if sq.cmtReplyTo != "" {
+            HBox tip = SDL3.createHBox({x: 0, y: 0, w: w, h: 22, pad_x: 0, pad_y: 0, spacing: 8})
+            tip.add(ui.lbl("回复 @" + sq.cmtReplyNick, 11, pl.C_ACCENT, false),
+                    {grow: 1, shrink: 1, align: 0})
+            Button cxb = SDL3.createButton({text: "取消", w: 48, h: 20, font_size: 10,
+                                            bg_color: pl.C_TRANS, hover_color: #FFFFFF80,
+                                            text_color: pl.C_TXT_MID, border: false,
+                                            shadow: false, padding: 0.0})
+            cxb.on_click(func() { cancel_reply() })
+            tip.add(cxb, {grow: 0, shrink: 0, basis: 48, align: 1})
+            cb.add(tip, {grow: 0, shrink: 0, basis: 22, align: 3})
+            h0 = h0 + 22.0 + 6.0
+        }
 
         // 输入行：Edit **必须包在 AnchorBox 里** —— 直接塞 HBox 会被交叉轴按"自然高"压成 0
         //   （Edit 没有自然高，见 login_win 里那条踩坑记录 ✗）
         HBox ir = SDL3.createHBox({x: 0, y: 0, w: w, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
-        float ew = w - 72.0
+        float ew = w - 84.0     // 64(发送) + 8(间距) + 12(余量，避免 Edit 撑破容器 ✓)
         AnchorBox ewrap = SDL3.createAnchorBox({x: 0, y: 0, w: ew, h: 34})
-        Edit ce = SDL3.createEdit({w: ew, h: 34, font_size: 12, placeholder: "写一句…（回车发送）"})
+        // 顶部这个框只用于"评论这张歌单"；回复走各自条目下面的行内框 ✓
+        string ph = "写一句…（回车发送）"
+        Edit ce = SDL3.createEdit({w: ew, h: 34, font_size: 12, placeholder: ph})
         ewrap.add(ce, {left: 0, top: 0, w: ew, h: 34})
         ir.add(ewrap, {grow: 1, shrink: 1, align: 1})
         Button sendB = SDL3.createButton({text: "发送", w: 64, h: 30, radius: 15, font_size: 11.5,
@@ -954,7 +974,7 @@ extend pl.Player {
         ir.add(sendB, {grow: 0, shrink: 0, basis: 64, align: 1})
         cb.add(ir, {grow: 0, shrink: 0, basis: 34, align: 3})
 
-        float h = 26.0 + 6.0 + 34.0 + 6.0
+        float h = h0 + 34.0 + 6.0
         if sq.cmts.len() == 0 {
             cb.add(ui.lbl(if sq.cmtLoading then "正在加载评论…" else "还没有评论 · 来抢个沙发",
                           11, pl.C_TXT_DIM, false),
@@ -963,8 +983,14 @@ extend pl.Player {
         } else {
             int shown = if sq.cmts.len() > 20 then 20 else sq.cmts.len()
             for 0 : shown - 1 to i {
-                cb.add(comment_row(sq.cmts[i], w), {grow: 0, shrink: 0, basis: 46, align: 3})
-                h = h + 46.0 + 6.0
+                // ★ 2026-11-06 微博式：回复是**评论行内部**的灰底块（不再单独一排），
+                //   行高由正文行数决定 ⇒ 先用 outH 量出来再设 basis ✓
+                Array[Array[string]] reps = []
+                if i < sq.cmtReplies.len() { reps = sq.cmtReplies[i] }
+                Array[float] rh = [0.0]
+                HBox crow = comment_row(sq.cmts[i], reps, w, rh)
+                cb.add(crow, {grow: 0, shrink: 0, basis: rh[0], align: 3})
+                h = h + rh[0] + 8.0
             }
         }
         box.add(cb, {grow: 0, shrink: 0, basis: h, align: 3})
@@ -972,27 +998,199 @@ extend pl.Player {
     }
 
     // 一条评论：首字圆 + 昵称/时间 + 内容
-    func comment_row(Array[string] cm, float w): HBox {
+    // 一条顶层评论（★ 2026-11-06 微博式：大头像 + 昵称 + **多行正文** + 灰底回复块 + 底部操作行）
+    //   outH[0] 回填整行高度 —— 正文是自动折行的，高度不固定，调用方要按它设 basis ✓
+    func comment_row(Array[string] cm, Array[Array[string]] reps, float w, Array[float] outH): HBox {
+        string cid = if cm.len() > 0 then cm[0] else ""
+        string uid = if cm.len() > 1 then cm[1] else ""
         string nick = if cm.len() > 2 then cm[2] else ""
         string ct = if cm.len() > 4 then cm[4] else ""
         string tsS = if cm.len() > 5 then cm[5] else "0"
-        HBox r = SDL3.createHBox({x: 0, y: 0, w: w, h: 46, pad_x: 0, pad_y: 0, spacing: 10})
+        bool pending = cm.len() > 6 and cm[6] == "1"
+        int likes = if cm.len() > 8 then _int(cm[8]) else 0
+        bool liked = cm.len() > 9 and cm[9] == "1"
+        int replyCnt = if cm.len() > 10 then _int(cm[10]) else 0
+        bool mine = uid != "" and uid == _str(acc.current().uid)
+
+        float cw = w - 46.0
+        HBox r = SDL3.createHBox({x: 0, y: 0, w: w, h: 60, pad_x: 0, pad_y: 0, spacing: 10})
         Button av = SDL3.createButton({text: if nick != "" then nick.slice(0, 0) else "?",
-                                       w: 32, h: 32, radius: 16, font_size: 13,
+                                       w: 36, h: 36, radius: 18, font_size: 14,
                                        bg_color: pl.C_ACCENT, hover_color: pl.C_ACCENT,
                                        text_color: #FFFFFFFF, padding: 0.0,
                                        border: false, shadow: false})
-        r.add(av, {grow: 0, shrink: 0, basis: 32, align: 1})
-        VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 42.0, h: 40, pad_x: 0, pad_y: 2, spacing: 2})
-        HBox top = SDL3.createHBox({x: 0, y: 0, w: w - 42.0, h: 18, pad_x: 0, pad_y: 0, spacing: 8})
-        top.add(ui.lblFit(nick, 11.5, pl.C_TXT, true), {grow: 1, shrink: 1, align: 1})
-        Label ag = ui.lbl(cmt_ago(tsS), 9.5, pl.C_TXT_DIM, false)
-        ag.set_align(2)
-        top.add(ag, {grow: 0, shrink: 0, basis: 64, align: 1})
-        txt.add(top, {grow: 0, shrink: 0, basis: 18, align: 0})
-        txt.add(ui.lblFit(ct, 11.5, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 18, align: 0})
-        r.add(txt, {grow: 1, shrink: 1, align: 1})
+        r.add(av, {grow: 0, shrink: 0, basis: 36, align: 0})
+
+        VBox body = SDL3.createVBox({x: 0, y: 0, w: cw, h: 60, pad_x: 0, pad_y: 0, spacing: 4})
+        body.add(ui.lbl(nick + (if pending then " · 发送中…" else ""), 13, pl.C_TXT, true),
+                 {grow: 0, shrink: 0, basis: 20, align: 0})
+        float bh = 24.0
+        // 正文：多行自动折行（wrap_w 给正文列宽；高度用 measure_h 量 ✓）
+        Label tx = SDL3.createLabel({text: ct, font_size: 12.5, text_color: pl.C_TXT_MID,
+                                     wrap: true, wrap_w: cw})
+        float th = tx.measure_h()
+        if th < 18.0 { th = 18.0 }
+        body.add(tx, {grow: 0, shrink: 0, basis: th, align: 0})
+        bh = bh + th + 4.0
+        // 灰底回复块：最多 3 条 + "共 N 条回复 >"（微博同款 ✓）
+        if reps.len() > 0 {
+            // ★ 2026-11-06：折叠与否看 `cmtOpen`；点"共 N 条回复 >"展开全部（最多服务端给的 20 条 ✓）
+            bool openAll = cmt_is_open(cid)
+            int shown = reps.len()
+            if not openAll and shown > 3 { shown = 3 }
+            VBox blk = SDL3.createVBox({x: 0, y: 0, w: cw, h: 24, pad_x: 8, pad_y: 6, spacing: 3,
+                                        bg_color: #F2F2F2FF, bg_radius: 6})
+            float blkH = 12.0
+            for 0 : shown - 1 to j {
+                // ★ 2026-11-06：**每条回复后面都带回复按钮**（用户要求 —— 之前只有整行可点，
+                //   看不出能回）。自己的回复再带一颗删除 ✓
+                Array[string] rep = reps[j]
+                string rpcid = if rep.len() > 0 then rep[0] else ""
+                string rpnick = if rep.len() > 2 then rep[2] else ""
+                string repuid = if rep.len() > 1 then rep[1] else ""
+                bool repMine = repuid != "" and repuid == _str(acc.current().uid)
+                bool canReply = rpcid != "" and not (rpcid.len() >= 3 and rpcid.slice(0, 2) == "tmp")
+                HBox rr = SDL3.createHBox({x: 0, y: 0, w: cw - 16.0, h: 22,
+                                           pad_x: 0, pad_y: 0, spacing: 4})
+                Label rl = ui.lblFit(rep_text(rep), 12, pl.C_TXT_MID, false)
+                // ★ 2026-11-06：文字**按内容宽**占位，按钮紧跟其后（原来文字 grow:1 会把按钮推到最右 ✗）
+                float rw = rl.measure_w()
+                float maxw = cw - 16.0 - 56.0
+                if rw > maxw { rw = maxw }
+                rr.add(rl, {grow: 0, shrink: 1, basis: rw, align: 1})
+                if canReply {
+                    string tid2 = cid
+                    Button rb = SDL3.createButton({image_path: ui.ico("reply_m.png"),
+                                                   image_size: 15, w: 22, h: 22, radius: 11,
+                                                   bg_color: pl.C_TRANS, hover_color: #FFFFFF80,
+                                                   padding: 0.0, border: false, shadow: false,
+                                                   tip: "回复"})
+                    rb.on_click(func() { start_reply(rpcid, rpnick, tid2) })
+                    rr.add(rb, {grow: 0, shrink: 0, basis: 22, align: 1})
+                    if repMine {
+                        Button rdb = SDL3.createButton({image_path: ui.ico("del_1.png"),
+                                                        image_size: 15, w: 22, h: 22, radius: 11,
+                                                        bg_color: pl.C_TRANS, hover_color: #FFF3F3FF,
+                                                        padding: 0.0, border: false, shadow: false,
+                                                        tip: "删除"})
+                        rdb.on_click(func() { del_comment(rpcid) })
+                        rr.add(rdb, {grow: 0, shrink: 0, basis: 22, align: 1})
+                    }
+                }
+                rr.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+                blk.add(rr, {grow: 0, shrink: 0, basis: 22, align: 0})
+                blkH = blkH + 25.0
+                // 正在回复**这条回复** ⇒ 紧跟在它下面展开输入框 ✓
+                if canReply and sq.cmtReplyTo == rpcid {
+                    blk.add(inline_reply_box(cw - 16.0), {grow: 0, shrink: 0, basis: 56, align: 0})
+                    blkH = blkH + 56.0
+                }
+            }
+            if not openAll and replyCnt > shown {
+                // "共 N 条回复 >" —— Label 支持 on_click（原来没绑 ⇒ 点了没反应 ✗）
+                Label more = ui.lbl("共 " + _str(replyCnt) + " 条回复 >", 11.5, pl.C_ACCENT, false)
+                string mid = cid
+                more.on_click(func() { open_replies(mid) })
+                blk.add(more, {grow: 0, shrink: 0, basis: 18, align: 0})
+                blkH = blkH + 21.0
+            }
+            body.add(blk, {grow: 0, shrink: 0, basis: blkH, align: 0})
+            bh = bh + blkH + 4.0
+        }
+        // 底部操作行：时间 …… 回复 / 赞 / 删除（图标，避免缺字形 ✓）
+        HBox meta = SDL3.createHBox({x: 0, y: 0, w: cw, h: 24, pad_x: 0, pad_y: 0, spacing: 12})
+        meta.add(ui.lbl(cmt_ago(tsS), 10, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 76, align: 1})
+        meta.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+        // ★ 2026-11-06：小图标认不出来（用户反馈"怎么没有回复按钮"）
+        //   ⇒ 一律"图标 + 文字"，图标 16px、按钮高 24 ✓
+        Button rp = SDL3.createButton({text: "回复", image_path: ui.ico("reply_m.png"),
+                                       image_size: 15, image_gap: 3, image_pos: "left",
+                                       align: "center", w: 62, h: 24, radius: 12,
+                                       font_size: 11, text_color: pl.C_TXT_MID,
+                                       bg_color: pl.C_TRANS, hover_color: #FFFFFF80,
+                                       padding: 0.0, border: false, shadow: false, tip: "回复这条评论"})
+        string nick0 = nick
+        rp.on_click(func() { start_reply(cid, nick0, cid) })
+        meta.add(rp, {grow: 0, shrink: 0, basis: 62, align: 1})
+        Button lkB = SDL3.createButton({image_path: ui.ico("like.png"),
+                                        image_size: 15, w: 28, h: 24, radius: 12,
+                                        bg_color: if liked then pl.C_ACC_SOFT else pl.C_TRANS,
+                                        hover_color: #FFFFFF80,
+                                        padding: 0.0, border: false, shadow: false,
+                                        tip: if liked then "取消赞" else "赞"})
+        lkB.on_click(func() { like_comment(cid, not liked) })
+        meta.add(lkB, {grow: 0, shrink: 0, basis: 28, align: 1})
+        if likes > 0 {
+            meta.add(ui.lbl(_str(likes), 11, if liked then pl.C_ACCENT else pl.C_TXT_DIM, false),
+                     {grow: 0, shrink: 0, basis: 28, align: 1})
+        }
+        if mine {
+            Button delB = SDL3.createButton({text: "删除", image_path: ui.ico("del_1.png"),
+                                             image_size: 14, image_gap: 3, image_pos: "left",
+                                             align: "center", w: 58, h: 24, radius: 12,
+                                             font_size: 11, text_color: pl.C_TXT_DIM,
+                                             bg_color: pl.C_TRANS, hover_color: #FFF3F3FF,
+                                             padding: 0.0, border: false, shadow: false,
+                                             tip: "删除这条评论"})
+            delB.on_click(func() { del_comment(cid) })
+            meta.add(delB, {grow: 0, shrink: 0, basis: 58, align: 1})
+        }
+        body.add(meta, {grow: 0, shrink: 0, basis: 24, align: 0})
+        bh = bh + 24.0
+        // 正在回复**这条顶层评论** ⇒ 在它下面展开多行输入框 ✓
+        if sq.cmtReplyTo == cid {
+            body.add(inline_reply_box(cw), {grow: 0, shrink: 0, basis: 56, align: 0})
+            bh = bh + 56.0
+        }
+        r.add(body, {grow: 1, shrink: 1, align: 0})
+        outH[0] = bh + 12.0
         return r
+    }
+
+    // 行内回复框（★ 2026-11-06 用户要求）：点某条的"回复"后，**在那条下面**展开一个多行输入框，
+    //   而不是把内容写到顶部那个公共框里 —— 微博就是这样，回谁一目了然 ✓
+    //   返回整块（高度固定 52；调用方把它加到自己的高度里）
+    func inline_reply_box(float w): VBox {
+        VBox box = SDL3.createVBox({x: 0, y: 0, w: w, h: 52, pad_x: 0, pad_y: 0, spacing: 4})
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: w, h: 44, pad_x: 0, pad_y: 0, spacing: 8})
+        // Edit 必须包在 AnchorBox 里（直接塞 HBox 会被压成 0 高，见登录窗那条记录 ✓）
+        float ew = w - 72.0
+        AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: ew, h: 44})
+        Edit ed = SDL3.createEdit({w: ew, h: 44, font_size: 12, multiline: true,
+                                   placeholder: "回复 @" + sq.cmtReplyNick + "…"})
+        wrap.add(ed, {left: 0, top: 0, w: ew, h: 44})
+        row.add(wrap, {grow: 1, shrink: 1, align: 1})
+        Button sb = SDL3.createButton({text: "发送", w: 64, h: 32, radius: 16, font_size: 11.5,
+                                       bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
+                                       text_color: #FFFFFFFF, border: false, shadow: false})
+        sb.on_click(func() {
+            string t = ed.get_text()
+            ed.set_text("")
+            send_comment(t)
+        })
+        row.add(sb, {grow: 0, shrink: 0, basis: 64, align: 1})
+        box.add(row, {grow: 0, shrink: 0, basis: 44, align: 3})
+        box.add(ui.lbl("回车换行 · 点「发送」提交", 9.5, pl.C_TXT_DIM, false),
+                {grow: 0, shrink: 0, basis: 14, align: 0})
+        return box
+    }
+
+    // 灰块里一条回复的展示文本（微博式："昵称：内容"，回复某条回复时带 @）
+    func rep_text(Array[string] cm): string {
+        string nick = if cm.len() > 2 then cm[2] else ""
+        string ct = if cm.len() > 4 then cm[4] else ""
+        string rn = if cm.len() > 11 then cm[11] else ""
+        if rn != "" { return nick + " 回复 @" + rn + "：" + ct }
+        return nick + "：" + ct
+    }
+    // 一条回复（缩进显示，单行）：昵称：内容 + ♥
+    func top_nick_of(string cid): string {
+        for sq.cmts to c {
+            if c.len() > 0 and _str(c[0]) == cid {
+                return if c.len() > 2 then _str(c[2]) else ""
+            }
+        }
+        return ""
     }
 
     // 相对时间（"刚刚 / 3 分钟前 / 2 小时前 / 5 天前"）
@@ -1124,10 +1322,146 @@ extend pl.Player {
     // ==================== 用户主页弹窗（广场里点某个用户）====================
     //   为什么用对话框而不是新页面：看完就关，不占导航状态（也避免再动 curNav 的负数编号体系 ✓）
     //   代价：这里是**同步**拉数据（用户主动点击，最多等 100~300ms），先保证实现简单
+    // 消息通知弹窗（★ 2026-11-06 用户要求）：谁赞了 / 谁回复了我的评论；
+    //   底部有回复框，点某条右侧「回复」选中对象，发出去直接挂到那条下面 ✓
+    func open_notices() {
+        var a = acc.current()
+        if not acc.is_logged_in(a) { toast("先登录才能看消息"); return }
+        int dw = 470
+        int dh = 470
+        int tbH = SDL3.DIALOG_TB_H
+        var dlg = SDL3.createDialogWindow({title: "消息", w: dw, h: tbH + dh})
+        var tb = SDL3.dialogTitleBar(dlg, "消息")
+        var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 14, spacing: 6})
+        dlg.setRootAt(root, 0, tb.get_h())
+        Array[bool] closing = [false]
+
+        VBox body = SDL3.createVBox({x: 0, y: 0, w: dw - 36, h: 330, pad_x: 0, pad_y: 0, spacing: 6})
+        body.add(ui.lbl("正在加载…", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 26, align: 0})
+        root.add(body, {grow: 1, shrink: 1, align: 3})
+
+        // 回复目标：[cid, sid, parent, 昵称]（空 = 没选中）
+        Array[string] target = ["", "", "", ""]
+        Label tgtLbl = ui.lbl("点某条右侧的「回复」选中对象", 10.5, pl.C_TXT_DIM, false)
+        root.add(tgtLbl, {grow: 0, shrink: 0, basis: 16, align: 0})
+        HBox ir = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 36, pad_x: 0, pad_y: 0, spacing: 8})
+        float ew = _float(dw - 36 - 72)
+        AnchorBox ewrap = SDL3.createAnchorBox({x: 0, y: 0, w: ew, h: 36})
+        Edit ed = SDL3.createEdit({w: ew, h: 36, font_size: 12, placeholder: "写一句…"})
+        ewrap.add(ed, {left: 0, top: 0, w: ew, h: 36})
+        ir.add(ewrap, {grow: 1, shrink: 1, align: 1})
+        Button sb = SDL3.createButton({text: "发送", w: 64, h: 32, radius: 16, font_size: 11.5,
+                                       bg_color: pl.C_ACCENT, hover_color: #F08CB0FF,
+                                       text_color: #FFFFFFFF, border: false, shadow: false})
+        sb.on_click(func() {
+            if target[0] == "" { toast("先点某条右侧的「回复」"); return }
+            reply_to_comment(target[1], target[2], target[0], ed.get_text())
+            ed.set_text("")
+            tgtLbl.set_text("已发送 · 再点一条继续回复")
+        })
+        ir.add(sb, {grow: 0, shrink: 0, basis: 64, align: 1})
+        root.add(ir, {grow: 0, shrink: 0, basis: 36, align: 3})
+
+        Button cls = SDL3.createButton({text: "关闭", w: 110, h: 32, type: "dark", font_size: 12})
+        cls.on_click(func() {
+            closing[0] = true
+            dlg.requestClose()
+        })
+        HBox foot = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
+        foot.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
+        foot.add(cls, {grow: 0, shrink: 0, basis: 110, align: 1})
+        root.add(foot, {grow: 0, shrink: 0, basis: 34, align: 3})
+        tb.on_close(func() {
+            closing[0] = true
+            dlg.requestClose()
+        })
+
+        // 拉列表 + 打开即标记已读
+        ntItems = []
+        ntLoaded = false
+        // mark=true ⇒ 服务端取列表的同时标记已读，一次请求搞定（原来是 list + read 两条 ✓）
+        threads.start(workers.notices_list, a, 50, true, ntCh)
+        ntUnread = 0
+        refresh_account_ui()
+
+        Array[bool] filled = [false]
+        dlg.addTimer(200, func() {
+            if not filled[0] { SDL3.markFrameRedraw() }
+        })
+
+        SDL3.runModal(dlg,
+            func(Event ev): bool {
+                if ev.isQuit() { return false }
+                if ev.isWindowClose() { closing[0] = true; return false }
+                if ev.isKeyDown() and ev.scancode() == SDL3.Scancode.ESCAPE { closing[0] = true; return false }
+                if closing[0] { return false }
+                return true
+            },
+            func(Renderer r) {
+                // 判断"回信到了没"，**不是**"列表非空"（空列表也要正常显示"还没有消息" ✓）
+                if not filled[0] and ntLoaded {
+                    filled[0] = true
+                    body.clear()
+                    float bh = 0.0
+                    if ntItems.len() == 0 {
+                        body.add(ui.lbl("还没有消息 · 有人赞或回复你的评论后会出现在这里",
+                                        12, pl.C_TXT_DIM, false),
+                                 {grow: 0, shrink: 0, basis: 30, align: 0})
+                    }
+                    for ntItems to it {
+                        string kind = if it.len() > 0 then it[0] else ""
+                        string cid = if it.len() > 1 then it[1] else ""
+                        string sid = if it.len() > 2 then it[2] else ""
+                        string pln = if it.len() > 3 then it[3] else ""
+                        string from = if it.len() > 4 then it[4] else ""
+                        string ct = if it.len() > 6 then it[6] else ""
+                        string ts = if it.len() > 7 then it[7] else "0"
+                        string act = if kind == "like" then "赞了你的评论" else "回复了你"
+                        HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 54,
+                                                    pad_x: 0, pad_y: 0, spacing: 10,
+                                                    bg_color: #FFFFFF80, bg_radius: 8})
+                        Button av = SDL3.createButton({text: if from != "" then from.slice(0, 0) else "?",
+                                                       w: 32, h: 32, radius: 16, font_size: 13,
+                                                       bg_color: pl.C_ACCENT, hover_color: pl.C_ACCENT,
+                                                       text_color: #FFFFFFFF, padding: 0.0,
+                                                       border: false, shadow: false})
+                        row.add(av, {grow: 0, shrink: 0, basis: 32, align: 1})
+                        VBox tv = SDL3.createVBox({x: 0, y: 0, w: dw - 36 - 110, h: 48,
+                                                   pad_x: 0, pad_y: 2, spacing: 2})
+                        tv.add(ui.lblFit(from + " " + act, 11.5, pl.C_TXT, true),
+                               {grow: 0, shrink: 0, basis: 16, align: 0})
+                        tv.add(ui.lblFit("“" + ct + "”", 11, pl.C_TXT_MID, false),
+                               {grow: 0, shrink: 0, basis: 16, align: 0})
+                        tv.add(ui.lblFit("《" + pln + "》 · " + cmt_ago(ts), 9.5, pl.C_TXT_DIM, false),
+                               {grow: 0, shrink: 0, basis: 14, align: 0})
+                        row.add(tv, {grow: 1, shrink: 1, align: 1})
+                        Button rb = SDL3.createButton({text: "回复", w: 52, h: 24, radius: 12,
+                                                       font_size: 11, text_color: pl.C_ACCENT,
+                                                       bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                                       border: false, shadow: false})
+                        string tcid = cid
+                        string tsid = sid
+                        string tfrom = from
+                        rb.on_click(func() {
+                            target[0] = tcid
+                            target[1] = tsid
+                            target[2] = tcid
+                            tgtLbl.set_text("回复 @" + tfrom)
+                        })
+                        row.add(rb, {grow: 0, shrink: 0, basis: 52, align: 1})
+                        body.add(row, {grow: 0, shrink: 0, basis: 54, align: 3})
+                        bh = bh + 54.0 + 6.0
+                    }
+                    SDL3.markFrameRedraw()
+                }
+                SDL3.dialogFramePaint(r, dw, tbH + dh)
+            })
+        SDL3.markFrameRedraw()
+    }
+
     func open_user(string uid, string nick) {
         var a = acc.current()
         if not acc.is_logged_in(a) { return }
-        var d = acc.user_info(a, uid)
 
         int dw = 460
         int dh = 440
@@ -1138,19 +1472,13 @@ extend pl.Player {
         dlg.setRootAt(root, 0, tb.get_h())
         Array[bool] closing = [false]
 
-        var u = null
-        if d != null { u = d.get("user") }
-        var ud = u as Dict
-        string nm = nick
-        string stat = "拿不到资料（服务端没开？）"
-        if ud != null {
-            string n2 = _str(ud.get("nickname", nick))
-            if n2 != "" { nm = n2 }
-            stat = "ID " + uid + " · 已听 " + _str(_int(_str(ud.get("plays", "0"))))
-                   + " 次 · 下载 " + _str(_int(_str(ud.get("downloads", "0")))) + " 次"
-        }
-        root.add(ui.lbl(nm, 17, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 28, align: 0})
-        root.add(ui.lbl(stat, 11, pl.C_TXT_MID, false), {grow: 0, shrink: 0, basis: 18, align: 0})
+        // ★ 2026-11-05 **异步**：原来先 `acc.user_info`（同步 HTTP 1~3 秒）再弹窗 ⇒ 点一下就卡住主界面 ✗
+        //   现在先弹窗、标题/统计留空显示"正在加载…"，资料由线程取回后在 onRender 里填 ✓
+        Label nmLbl = ui.lbl(nick, 17, pl.C_TXT, true)
+        Label statLbl = ui.lbl("正在加载资料…", 11, pl.C_TXT_MID, false)
+        root.add(nmLbl, {grow: 0, shrink: 0, basis: 28, align: 0})
+        root.add(statLbl, {grow: 0, shrink: 0, basis: 18, align: 0})
+
         // ---- 最近在听：标题行（带操作提示）----
         HBox recentHead = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 26,
                                            pad_x: 0, pad_y: 0, spacing: 8})
@@ -1159,53 +1487,12 @@ extend pl.Player {
                        {grow: 1, shrink: 1, align: 1})
         root.add(recentHead, {grow: 0, shrink: 0, basis: 26, align: 3})
 
-        // ---- 最近在听：表格（与歌单页/排行榜同一套观感，★ 2026-11-05 用户要求）----
-        //   为什么用 Table 而不是一排 HBox：表头对齐、hover/选中反馈、行内省略号都是现成的，
-        //   而且以后要加「专辑/时长」列只改 headers 与 col_ratios ✓
-        Array[Array[string]] rows = []
-        if d != null { rows = parse_recent(d.get("recent")) }
-        if rows.len() == 0 {
-            root.add(ui.lbl("还没有听歌记录", 12, pl.C_TXT_DIM, false),
-                     {grow: 0, shrink: 0, basis: 26, align: 0})
-        } else {
-            int lim = if rows.len() < 12 then rows.len() else 12
-            float tw = _float(dw - 36)
-            Table bt = SDL3.createTable({x: 0, y: 0, w: tw, h: _float(lim * 30 + 28),
-                                         item_h: 30, header_h: 28, font_size: 12,
-                                         headers: ["", "歌曲", "歌手", "来源"],
-                                         row_numbers: false,
-                                         col_ratios: [0.08, 0.54, 0.30, 0.08],
-                                         aligns: [1, 0, 0, 1], header_aligns: [1, 0, 0, 1],
-                                         sortable: false, zebra: false, resizable: false,
-                                         text_color: pl.C_TXT, bg_color: pl.C_TRANS,
-                                         header_color: pl.C_TRANS,
-                                         row_radius: 8, row_pad_x: 8,
-                                         sel_color: #E6DCF7CC, hover_color: #EDE7FBD9,
-                                         solid_sel: false, sep_color: pl.C_TRANS, border: false,
-                                         empty_text: "还没有听歌记录"})
-            Array[Array[string]] trs = []
-            for 0 : lim - 1 to i {
-                trs.add([_str(i + 1), rows[i][0], rows[i][1], rows[i][2]])
-            }
-            bt.set_rows(trs)
-            // 单击任意单元格 = 播这一首（sid 由服务端 recent 一起给出 ⇒ 不用再搜 ✓）
-            bt.on_cell(func(int row, int col) {
-                if row < 0 or row >= lim { return }
-                if rows[row].len() < 5 or rows[row][4] == "" {
-                    toast("这首歌没有音源 id（服务端是旧版？）")
-                    return
-                }
-                Song sg = new Song()
-                sg.sid = rows[row][4]
-                sg.title = rows[row][0]
-                sg.artist = rows[row][1]
-                if rows[row][2] == "ff" { sg.src = "ff" }    // 小易的歌别拿酷我 id 播 ✗
-                play_song(sg)
-            })
-            root.add(bt, {grow: 1, shrink: 1, align: 3})
-        }
+        // 内容区：回信到了 clear 再填（关闭按钮在它外面 ⇒ 不受影响 ✓）
+        VBox body = SDL3.createVBox({x: 0, y: 0, w: dw - 36, h: 300, pad_x: 0, pad_y: 0, spacing: 4})
+        body.add(ui.lbl("正在加载…", 12, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 26, align: 0})
+        root.add(body, {grow: 1, shrink: 1, align: 3})
 
-        root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+        root.add(SDL3.dialogSpacer(), {grow: 0, shrink: 0, basis: 1, align: 3})
         Button cls = SDL3.createButton({text: "关闭", w: 110, h: 32, type: "dark", font_size: 12})
         cls.on_click(func() {
             closing[0] = true
@@ -1220,6 +1507,17 @@ extend pl.Player {
             closing[0] = true
             dlg.requestClose()
         })
+
+        // 资料回信（就地填内容，不重建整个弹窗 ✓）
+        Channel uch = threads.channel(2)
+        threads.start(workers.user_info, a, uid, uch)
+        Array[bool] filled = [false]
+        // ⚠ 窗口静止时主循环不重绘 ⇒ onRender 不跑 ⇒ 回信永远消费不到（界面停在"正在加载…"✗）
+        //   ⇒ 挂一个轻量定时器，回信到之前每 150ms 主动要一帧 ✓
+        dlg.addTimer(150, func() {
+            if not filled[0] { SDL3.markFrameRedraw() }
+        })
+
         SDL3.runModal(dlg,
             func(Event ev): bool {
                 if ev.isQuit() { return false }
@@ -1228,8 +1526,86 @@ extend pl.Player {
                 if closing[0] { return false }
                 return true
             },
-            func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+            func(Renderer r) {
+                if not filled[0] {
+                    var mm = uch.try_receive()
+                    if mm != null {
+                        filled[0] = true
+                        var arr = mm as Array
+                        var d = null
+                        if arr != null and arr.len() >= 3 { d = arr[2] }
+                        fill_user_body(body, nmLbl, statLbl, d, uid, nick, dw)
+                        SDL3.markFrameRedraw()
+                    }
+                }
+                SDL3.dialogFramePaint(r, dw, tbH + dh)
+            })
         SDL3.markFrameRedraw()
+    }
+
+    // 把"用户资料 + 最近在听"填进弹窗（回信到了调一次；d 为 null 表示取资料失败）
+    func fill_user_body(VBox body, Label nmLbl, Label statLbl, any d, string uid, string nick, int dw) {
+        body.clear()
+        // any 上不能直接调 .get() ⇒ 先收窄成 Dict（编译器会拦 ✓）
+        var dd = d as Dict
+        var u = null
+        if dd != null { u = dd.get("user") }
+        var ud = u as Dict
+        string nm = nick
+        string stat = "拿不到资料（服务端没开？）"
+        if ud != null {
+            string n2 = _str(ud.get("nickname", nick))
+            if n2 != "" { nm = n2 }
+            stat = "ID " + uid + " · 已听 " + _str(_int(_str(ud.get("plays", "0"))))
+                   + " 次 · 下载 " + _str(_int(_str(ud.get("downloads", "0")))) + " 次"
+        }
+        nmLbl.set_text(nm)
+        statLbl.set_text(stat)
+
+        Array[Array[string]] rows = []
+        if dd != null { rows = parse_recent(dd.get("recent")) }
+        if rows.len() == 0 {
+            body.add(ui.lbl(if dd == null then "资料没取到，关掉重试" else "还没有听歌记录",
+                            12, pl.C_TXT_DIM, false),
+                     {grow: 0, shrink: 0, basis: 26, align: 0})
+            return
+        }
+        // 表格（与歌单页/排行榜同一套观感）：表头对齐、hover/选中、行内省略号都是现成的 ✓
+        int lim = if rows.len() < 12 then rows.len() else 12
+        float tw = _float(dw - 36)
+        Table bt = SDL3.createTable({x: 0, y: 0, w: tw, h: _float(lim * 30 + 28),
+                                     item_h: 30, header_h: 28, font_size: 12,
+                                     headers: ["", "歌曲", "歌手", "来源"],
+                                     row_numbers: false,
+                                     col_ratios: [0.08, 0.54, 0.30, 0.08],
+                                     aligns: [1, 0, 0, 1], header_aligns: [1, 0, 0, 1],
+                                     sortable: false, zebra: false, resizable: false,
+                                     text_color: pl.C_TXT, bg_color: pl.C_TRANS,
+                                     header_color: pl.C_TRANS,
+                                     row_radius: 8, row_pad_x: 8,
+                                     sel_color: #E6DCF7CC, hover_color: #EDE7FBD9,
+                                     solid_sel: false, sep_color: pl.C_TRANS, border: false,
+                                     empty_text: "还没有听歌记录"})
+        Array[Array[string]] trs = []
+        for 0 : lim - 1 to i {
+            trs.add([_str(i + 1), rows[i][0], rows[i][1], rows[i][2]])
+        }
+        bt.set_rows(trs)
+        // 单击任意单元格 = 播这一首（sid 由服务端 recent 一起给出 ⇒ 不用再搜 ✓）
+        bt.on_cell(func(int row, int col) {
+            if row < 0 or row >= lim { return }
+            if rows[row].len() < 5 or rows[row][4] == "" {
+                toast("这首歌没有音源 id（服务端是旧版？）")
+                return
+            }
+            Song sg = new Song()
+            sg.sid = rows[row][4]
+            sg.title = rows[row][0]
+            sg.artist = rows[row][1]
+            if rows[row][2] == "ff" { sg.src = "ff" }    // 小易的歌别拿酷我 id 播 ✗
+            play_song(sg)
+        })
+        body.add(bt, {grow: 1, shrink: 1, align: 3})
     }
 
     // 服务端 recent：[{sid,title,artist,source,ts}] → [[标题,歌手,源,时间,sid]]
@@ -1949,6 +2325,17 @@ extend pl.Player {
             }
         }
         drain_pl_sync()
+        apply_share_reply()      // ★ 分享歌单的回信（HTTP 已挪到工作线程，这里只做收尾 ✓）
+        apply_acc_reply()        // ★ 点赞 / 头像下载 / 取消分享的回信（同样走线程 ✓）
+        // ★ 2026-11-06 通知：每 ~20 秒拉一次未读数（登录时）；回信在 apply_notice_reply 里处理
+        if acc.is_logged_in(acc.current()) and ntCh != null {
+            ntSteps = ntSteps + 1
+            if ntSteps >= 100 {
+                ntSteps = 0
+                threads.start(workers.notices_count, acc.current(), ntCh)
+            }
+        }
+        apply_notice_reply()
         // ①b' 封面**不再触发整页重建**（原来 `coverDirty` ⇒ 每 4 拍 rebuild 一次，卡片墙一直闪 ✗）：
         //   收到一张就按 sid 就地 set_image（见上面那个循环）；当前不是卡片页时数据也已写回，
         //   下次进那页自然拿到真封面 ✓
