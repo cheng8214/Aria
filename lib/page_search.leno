@@ -963,8 +963,12 @@ extend pl.Player {
             searchBtn.set_text("搜索结果 (" + _str(got.len()) + ")")
             searchBtn.set_text_color(pl.C_ACCENT)
             query = ""
-            curNav = 0
-            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], i == 0) }
+            // ★ 2026-11-06 修（用户实测：在广场点搜索，搜完又跳回广场/首页，看不到结果）：
+            //   这里原来写 `curNav = 0`（首页）⇒ rebuild 画的是首页，搜索结果根本没显示 ✗
+            //   搜索结果页的编号是 `-1`（小易那一路 2026-10-30 就改对了，见 player_tick 的 ffCh 分支）
+            curNav = -1
+            // 主导航全部取消高亮（结果页不是"首页"，高亮错了会让人以为没搜）
+            for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
             for 0 : plBtns.len() - 1 to i {
                 plBtns[i].set_text_color(pl.C_TXT_MID)
                 plBtns[i].set_bg_color(pl.C_TRANS)
