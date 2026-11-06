@@ -759,6 +759,12 @@ export func notices_unread(Account a): int {
     return 0
 }
 
+// 删掉一条通知（只记删除标记，不动真评论 ✓）
+export func delete_notice(Account a, string kind, string cid) {
+    if a.token == "" or kind == "" or cid == "" { return }
+    do_post(a.base, "/api/notices/delete", jsons.encode({kind: kind, cid: _int(cid)}), a.token)
+}
+
 // 把已读位置推到当前（打开通知列表时调 ✓）
 export func mark_notices_read(Account a) {
     if a.token == "" { return }

@@ -726,6 +726,12 @@ export func notices_list(acc.Account a, int limit, bool mark, Channel ch) {
     ch.send(["ntl", _str(d.get("unread", "0")), if items == null then [] else items])
 }
 
+// 删一条通知（工作线程）→ 回 `["ntd", kind, cid]`
+export func notice_delete(acc.Account a, string kind, string cid, Channel ch) {
+    acc.delete_notice(a, kind, cid)
+    ch.send(["ntd", kind, cid])
+}
+
 // 标记通知已读（工作线程，不等结果 ✓）
 export func notices_read(acc.Account a, Channel ch) {
     acc.mark_notices_read(a)

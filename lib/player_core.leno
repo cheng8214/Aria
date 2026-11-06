@@ -392,6 +392,15 @@ extend pl.Player {
                                        padding: 0.0, border: false, shadow: false, tip: "账号"})
         accAvatar.on_click(func() { if acc.is_logged_in(acc.current()) then open_notices() else open_login() })
         avWrap.add(accAvatar, {left: 0, top: 0, w: 30, h: 30})
+        // ★ 2026-11-06 用户要求：未读角标挂在**头像右上角**（原来写在账号名前，看着像名字的一部分 ✗）
+        //   放在头像内侧右上（left 17 / top 0），不越出 30×30 容器 ⇒ 不会被侧栏裁掉 ✓
+        ntBadge = SDL3.createButton({text: "", w: 15, h: 15, radius: 7.5, font_size: 9,
+                                     bg_color: #FF3B5CFF, hover_color: #FF3B5CFF,
+                                     text_color: #FFFFFFFF, padding: 0.0,
+                                     border: false, shadow: false, tip: "未读消息"})
+        ntBadge.set_visible(false)
+        ntBadge.on_click(func() { open_notices() })
+        avWrap.add(ntBadge, {left: 17, top: 0, w: 15, h: 15})
         brand.add(avWrap, {grow: 0, shrink: 0, basis: 30, align: 1})
         accName = SDL3.createButton({text: "", font_size: 13.5, align: "left", h: 30,
                                      bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
@@ -543,13 +552,16 @@ extend pl.Player {
                                   ui.cacheRoot(), accCh)
                 }
             }
-            // ★ 2026-11-06：有未读通知 ⇒ 名字前挂一个红点 + 数字（头像旁边一眼能看见 ✓）
-            if ntUnread > 0 {
-                accName.set_text("● " + _str(ntUnread) + "  " + nm)
-                accName.set_text_color(#FF4D6AFF)
-            } else {
-                accName.set_text(nm)
-                accName.set_text_color(pl.C_TXT)
+            accName.set_text(nm)
+            accName.set_text_color(pl.C_TXT)
+            // 未读数显示在**头像右上角的红点**上（名字保持干净 ✓）
+            if ntBadge.get_w() > 0.0 {
+                if ntUnread > 0 {
+                    ntBadge.set_text(if ntUnread > 9 then "9+" else _str(ntUnread))
+                    ntBadge.set_visible(true)
+                } else {
+                    ntBadge.set_visible(false)
+                }
             }
         } else {
             accImg.set_visible(false)
@@ -1028,11 +1040,13 @@ extend pl.Player {
                     Array[Array[string]] its = []
                     if rows != null {
                         for rows to r {
+                            // 第 10 项 = 我是否已经回复过（回过了按钮显示"已回复" ✓）
+                            bool rep0 = _str(r.get("replied", "false")) == "true"
                             its.add([_str(r.get("kind", "")), _str(r.get("cid", "0")),
                                      _str(r.get("sid", "0")), _str(r.get("plname", "")),
                                      _str(r.get("from", "")), _str(r.get("aver", "0")),
                                      _str(r.get("content", "")), _str(r.get("ts", "0")),
-                                     _str(r.get("fromUid", "0"))])
+                                     _str(r.get("fromUid", "0")), (if rep0 then "1" else "0")])
                         }
                     }
                     ntItems = its
@@ -1296,7 +1310,11 @@ extend pl.Player {
         if sq.shpCmtOpen {
             // 展开后滚到底：**必须延后一帧** —— 刚 rebuild 完布局还没算，
             //   这时 set_scroll 会被 clampScroll 按"内容高 = 0"夹回顶部（实测点了还停在原地 ✗）
-            win.addTimer(30, func() { sv.set_scroll(0.0, 99999.0) })
+            // ★ 2026-11-06 修「切到别的页面后一直卡在最底部、往上滚就闪回」：
+            //   `addTimer` 是**周期性**的（每 30ms 一次，永不停止）⇒ 这个"滚到底"跟着窗口活一辈子，
+            //   切到广场后还在每 30ms 把 scrollY 拉到最大，用户滚上去立刻被拽回，看着像闪烁 ✗
+            //   一次性动作用 `addTimerOnce` ✓（`addTimer` 只该给 on_tick 那种真周期任务）
+            win.addTimerOnce(30, func() { sv.set_scroll(0.0, 99999.0) })
         }
     }
 

@@ -1408,7 +1408,8 @@ extend pl.Player {
                                         12, pl.C_TXT_DIM, false),
                                  {grow: 0, shrink: 0, basis: 30, align: 0})
                     }
-                    for ntItems to it {
+                    for 0 : ntItems.len() - 1 to k {
+                        var it = ntItems[k]
                         string kind = if it.len() > 0 then it[0] else ""
                         string cid = if it.len() > 1 then it[1] else ""
                         string sid = if it.len() > 2 then it[2] else ""
@@ -1416,6 +1417,8 @@ extend pl.Player {
                         string from = if it.len() > 4 then it[4] else ""
                         string ct = if it.len() > 6 then it[6] else ""
                         string ts = if it.len() > 7 then it[7] else "0"
+                        // 第 10 项 = 我已经回复过这条通知的来源人 ⇒ 显示"已回复"（不可再点 ✓）
+                        bool replied = it.len() > 9 and it[9] == "1"
                         string act = if kind == "like" then "赞了你的评论" else "回复了你"
                         HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 54,
                                                     pad_x: 0, pad_y: 0, spacing: 10,
@@ -1426,7 +1429,7 @@ extend pl.Player {
                                                        text_color: #FFFFFFFF, padding: 0.0,
                                                        border: false, shadow: false})
                         row.add(av, {grow: 0, shrink: 0, basis: 32, align: 1})
-                        VBox tv = SDL3.createVBox({x: 0, y: 0, w: dw - 36 - 110, h: 48,
+                        VBox tv = SDL3.createVBox({x: 0, y: 0, w: dw - 36 - 148, h: 48,
                                                    pad_x: 0, pad_y: 2, spacing: 2})
                         tv.add(ui.lblFit(from + " " + act, 11.5, pl.C_TXT, true),
                                {grow: 0, shrink: 0, basis: 16, align: 0})
@@ -1435,20 +1438,47 @@ extend pl.Player {
                         tv.add(ui.lblFit("《" + pln + "》 · " + cmt_ago(ts), 9.5, pl.C_TXT_DIM, false),
                                {grow: 0, shrink: 0, basis: 14, align: 0})
                         row.add(tv, {grow: 1, shrink: 1, align: 1})
-                        Button rb = SDL3.createButton({text: "回复", w: 52, h: 24, radius: 12,
-                                                       font_size: 11, text_color: pl.C_ACCENT,
-                                                       bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
-                                                       border: false, shadow: false})
-                        string tcid = cid
-                        string tsid = sid
-                        string tfrom = from
-                        rb.on_click(func() {
-                            target[0] = tcid
-                            target[1] = tsid
-                            target[2] = tcid
-                            tgtLbl.set_text("回复 @" + tfrom)
+                        if replied {
+                            Button rb = SDL3.createButton({text: "已回复", w: 56, h: 24, radius: 12,
+                                                           font_size: 10.5, text_color: pl.C_TXT_DIM,
+                                                           bg_color: #FFFFFFA0, hover_color: #FFFFFFA0,
+                                                           border: false, shadow: false, tip: "你已经回复过这条了"})
+                            rb.set_enabled(false)
+                            row.add(rb, {grow: 0, shrink: 0, basis: 56, align: 1})
+                        } else {
+                            Button rb = SDL3.createButton({text: "回复", w: 56, h: 24, radius: 12,
+                                                           font_size: 11, text_color: pl.C_ACCENT,
+                                                           bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
+                                                           border: false, shadow: false})
+                            string tcid = cid
+                            string tsid = sid
+                            string tfrom = from
+                            rb.on_click(func() {
+                                target[0] = tcid
+                                target[1] = tsid
+                                target[2] = tcid
+                                tgtLbl.set_text("回复 @" + tfrom)
+                            })
+                            row.add(rb, {grow: 0, shrink: 0, basis: 56, align: 1})
+                        }
+                        // 删除这条通知（只删通知，不动评论 ✓）
+                        Button dbtn = SDL3.createButton({image_path: ui.ico("del_1.png"),
+                                                         image_size: 13, w: 24, h: 24, radius: 12,
+                                                         bg_color: pl.C_TRANS, hover_color: #FFF0F0FF,
+                                                         padding: 0.0, border: false, shadow: false,
+                                                         tip: "删除这条通知"})
+                        string dkind = kind
+                        string dcid = cid
+                        int didx = k
+                        dbtn.on_click(func() {
+                            threads.start(workers.notice_delete, acc.current(), dkind, dcid, ntCh)
+                            var arr2 = ntItems
+                            if didx >= 0 and didx < arr2.len() { arr2.remove(didx) }
+                            ntItems = arr2
+                            filled[0] = false        // 下一帧重建列表 ✓
+                            SDL3.markFrameRedraw()
                         })
-                        row.add(rb, {grow: 0, shrink: 0, basis: 52, align: 1})
+                        row.add(dbtn, {grow: 0, shrink: 0, basis: 24, align: 1})
                         body.add(row, {grow: 0, shrink: 0, basis: 54, align: 3})
                         bh = bh + 54.0 + 6.0
                     }
@@ -2761,7 +2791,8 @@ extend pl.Player {
             sq.cmtSid = "1"
             if _env("ARIA_CMT_OPEN") == "1" { sq.shpCmtOpen = true }
             set_nav(-12)
-            if sq.shpCmtOpen { win.addTimer(30, func() { sv.set_scroll(0.0, 99999.0) }) }
+            // ⚠ 一次性滚动，别用周期性 `addTimer`（那会让滚动条永久被拉到底，切页后一直闪 ✗）
+        if sq.shpCmtOpen { win.addTimerOnce(30, func() { sv.set_scroll(0.0, 99999.0) }) }
             print("[probe] shared demo ⇒ curNav=" + _str(curNav) + " 歌曲=" + _str(dn) + " 评论=" + _str(sq.cmts.len()))
         }
 
