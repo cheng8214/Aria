@@ -32,8 +32,12 @@ export func api_notices(Dict req): Dict {
     var reps = db.all("SELECT c.id AS cid, c.parent AS parent, c.sid AS sid, c.content AS content,"
                     + " c.ts AS ts, u.nickname AS nick, u.username AS uname, u.aver AS aver,"
                     + " u.id AS fromUid, p.name AS plname,"
+                    // ⚠ 比的是**楼的根**：`c.parent` 为 0 说明 c 自己就是顶层 ⇒ 根是 c.id
+                    //   （原来直接写 `x.parent = c.parent`，点赞通知里 c 是顶层 parent=0，
+                    //     而我的回复挂在 c.id 下 ⇒ 永远不相等，"已回复"永远不亮 ✗ 用户实测）
                     + " (SELECT COUNT(*) FROM playlist_comments x WHERE x.uid = ?"
-                    + "   AND x.reply_uid = c.uid AND x.parent = c.parent) AS replied"
+                    + "   AND x.parent = (CASE WHEN c.parent = 0 THEN c.id ELSE c.parent END)"
+                    + "   AND x.ts >= c.ts) AS replied"
                     + " FROM playlist_comments c"
                     + " JOIN users u ON u.id = c.uid"
                     + " LEFT JOIN shared_playlists p ON p.id = c.sid"
@@ -60,7 +64,8 @@ export func api_notices(Dict req): Dict {
                      + " u.nickname AS nick, u.username AS uname, u.aver AS aver, u.id AS fromUid,"
                      + " p.name AS plname,"
                      + " (SELECT COUNT(*) FROM playlist_comments x WHERE x.uid = ?"
-                     + "   AND x.reply_uid = l.uid AND x.parent = c.parent) AS replied"
+                     + "   AND x.parent = (CASE WHEN c.parent = 0 THEN c.id ELSE c.parent END)"
+                     + "   AND x.ts >= c.ts) AS replied"
                      + " FROM comment_likes l"
                      + " JOIN playlist_comments c ON c.id = l.cid"
                      + " JOIN users u ON u.id = l.uid"

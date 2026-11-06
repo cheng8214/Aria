@@ -343,6 +343,8 @@ export struct Player {
     bool ntLoaded = false
     // 头像右上角的未读角标（红底白字，0 条时隐藏 ✓）
     Button ntBadge
+    // "通知列表有新数据，正在打开的弹窗要重建一次"（★ 2026-11-06：回完一条后按钮要变"已回复" ✓）
+    bool ntRefresh = false
     // ----- 本地歌单（★ P0）：从 cache/playlists.json 读入，侧栏与歌单页共用 ✓ -----
     Array[plist.Playlist] myLists = []
     // ----- 广场（★ P1，需登录）：实时热播 / 热门下载 / 在线听众 / 动态流 -----

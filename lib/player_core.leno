@@ -1051,6 +1051,7 @@ extend pl.Player {
                     }
                     ntItems = its
                     ntLoaded = true          // 空列表也算"加载完了" ✓
+                    ntRefresh = true         // 让打开着的弹窗重建一次（按钮状态会跟着变 ✓）
                     SDL3.markFrameRedraw()
                 }
             }

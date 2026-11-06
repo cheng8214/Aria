@@ -1357,7 +1357,12 @@ extend pl.Player {
             if target[0] == "" { toast("先点某条右侧的「回复」"); return }
             reply_to_comment(target[1], target[2], target[0], ed.get_text())
             ed.set_text("")
-            tgtLbl.set_text("已发送 · 再点一条继续回复")
+            tgtLbl.set_text("已发送 · 正在刷新状态…")
+            // ★ 2026-11-06：发送是异步的（线程里 POST），延迟 600ms 再拉列表，
+            //   让那条通知的按钮变成「已回复」（mark=false：别把新通知当已读 ✓）
+            dlg.addTimerOnce(600, func() {
+                threads.start(workers.notices_list, a, 50, false, ntCh)
+            })
         })
         ir.add(sb, {grow: 0, shrink: 0, basis: 64, align: 1})
         root.add(ir, {grow: 0, shrink: 0, basis: 36, align: 3})
@@ -1398,6 +1403,11 @@ extend pl.Player {
                 return true
             },
             func(Renderer r) {
+                // 有新数据（比如刚回复完）⇒ 允许重建一次
+                if ntRefresh and filled[0] {
+                    ntRefresh = false
+                    filled[0] = false
+                }
                 // 判断"回信到了没"，**不是**"列表非空"（空列表也要正常显示"还没有消息" ✓）
                 if not filled[0] and ntLoaded {
                     filled[0] = true
