@@ -1,0 +1,163 @@
+// ============================================================================
+//  version.leno — 客户端自动更新（★ 2026-11-07）
+// ----------------------------------------------------------------------------
+//  流程：
+//    ① 启动 3 秒后（tick 里一次）GET <base>/api/version
+//    ② 与 APP_VERSION 比较，有新版本就弹确认窗
+//    ③ 用户点"立即更新" ⇒ 线程下载到 %TEMP%\aria_new.exe（net.download 直接落盘）
+//    ④ 校验字节数 → 写一个 update.bat → 启动它 → 自己退出
+//    ⑤ bat 等本进程退出后 move /y 覆盖 exe，再 start 新版本
+//
+//  为什么不能直接覆盖自己：Windows 对运行中的 exe 有独占写锁，
+//  自己替换自己一定失败（MoveFileEx 也得重启才生效）。所以走"外部脚本替换"。
+//
+//  ⚠ bat 里带重试：move 偶尔会因为杀软/文件索引短暂占用失败，重试 10 次够用。
+//  ⚠ 覆盖前先 copy 一份 .old：万一新版起不来，手工把 .old 改回去即可。
+// ============================================================================
+import files
+import dirs
+import strings
+import jsons
+import threads
+import Sys
+import "web_net" as net
+use net.HttpClient
+use net.Response
+
+// 当前版本（每次发版改这里；服务端 client/version.json 里的 version 与它比较）
+export const string APP_VERSION = "0.1.2"
+
+// 版本比较：a > b → 1，a < b → -1，相等 → 0
+//   "0.1.10" > "0.1.9" 也能正确判断（按段转数字比，不是字符串比 ✓）
+export func ver_cmp(string a, string b): int {
+    var pa = a.trim().split(".")
+    var pb = b.trim().split(".")
+    int n = if pa.len() > pb.len() then pa.len() else pb.len()
+    for 0 : n - 1 to i {
+        int x = if i < pa.len() then _int(_str(pa[i])) else 0
+        int y = if i < pb.len() then _int(_str(pb[i])) else 0
+        if x > y { return 1 }
+        if x < y { return -1 }
+    }
+    return 0
+}
+
+// 检查更新（工作线程）
+//   回信：["upd", need("1"/"0"), version, size, notes, url, err]
+//   need=1 才需要更新；err 非空表示检查失败（不打扰用户，只记日志 ✓）
+export func check_update(string base, Channel ch) {
+    string ver = ""
+    string notes = ""
+    string url = ""
+    int sz = 0
+    try {
+        HttpClient c = net.createClient()
+        if not c.isOk() {
+            ch.send(["upd", "0", "", "0", "", "", "no client"])
+            return
+        }
+        c.setTimeout(8000)
+        c.addHeaders(["Accept: application/json"])
+        Response r = c.get(base + "/api/version")
+        c.close()
+        var d = r.json() as Dict
+        if d == null {
+            ch.send(["upd", "0", "", "0", "", "", "bad json"])
+            return
+        }
+        if _str(d.get("ok", "false")) != "true" {
+            ch.send(["upd", "0", "", "0", "", "", _str(d.get("error", "server said no"))])
+            return
+        }
+        ver = _str(d.get("version", ""))
+        sz = _int(_str(d.get("size", "0")))
+        notes = _str(d.get("notes", ""))
+        url = _str(d.get("url", ""))
+    } catch e {
+        ch.send(["upd", "0", "", "0", "", "", _str(e)])
+        return
+    }
+    if ver == "" or url == "" {
+        ch.send(["upd", "0", "", "0", "", "", "empty version"])
+        return
+    }
+    ch.send(["upd", (if ver_cmp(ver, APP_VERSION) > 0 then "1" else "0"), ver, _str(sz), notes, url, ""])
+}
+
+// 下载新版并准备替换（工作线程）
+//   回信：["dl", ok("1"/"0"), msg]
+//   成功时**已经启动了 update.bat**，调用方应当立刻退出，让 bat 完成替换 ✓
+export func download_update(string base, string url, int expectSize, Channel ch,
+                            string targetOverride = "") {
+        string tmpDir = _str(Sys.env("TEMP", ""))
+        if tmpDir == "" { tmpDir = "." }
+        string newExe = dirs.join(tmpDir, "aria_new.exe")
+        // targetOverride 只给测试用（拿假 exe 跑一遍替换流程，别拿真身试 ✗）
+        string target = if targetOverride != "" then targetOverride else _str(Sys.exePath())
+    if target == "" {
+        ch.send(["dl", "0", "拿不到自身路径，无法自更新"])
+        return
+    }
+    // 旧文件先清掉，免得下载函数走"续传"逻辑拼出个坏包 ✗
+    try {
+        if files.exists(newExe) { files.delete(newExe) }
+    } catch e {
+        ch.send(["dl", "0", "清理临时文件失败：" + _str(e)])
+        return
+    }
+    int got = 0
+    try {
+        got = net.download(base + url, newExe)
+    } catch e {
+        ch.send(["dl", "0", "下载失败：" + _str(e)])
+        return
+    }
+    if got <= 0 or not files.exists(newExe) {
+        ch.send(["dl", "0", "下载失败（net.download 返回 " + _str(got) + "）"])
+        return
+    }
+    int real = 0
+    try { real = files.read(newExe).byte_len() } catch e { real = got }
+    if expectSize > 0 and real != expectSize {
+        ch.send(["dl", "0", "下载不完整：" + _str(real) + " / " + _str(expectSize) + " 字节"])
+        return
+    }
+
+    // ---- 生成替换脚本 ----
+    //   `ping` 当 sleep 用（`timeout` 在无控制台时会报错 ✗）
+    //   先备份 .old，再重试 move（杀软可能短暂占用）
+    string bat = dirs.join(tmpDir, "aria_update.bat")
+    string oldExe = target + ".old"
+    string lines = "@echo off\r\n"
+                 + "ping -n 3 127.0.0.1 >nul\r\n"
+                 + "set RETRY=0\r\n"
+                 + ":try\r\n"
+                 + "copy /y \"" + target + "\" \"" + oldExe + "\" >nul 2>&1\r\n"
+                 + "move /y \"" + newExe + "\" \"" + target + "\" >nul 2>&1\r\n"
+                 + "if errorlevel 1 (\r\n"
+                 + "  set /a RETRY+=1\r\n"
+                 + "  if %RETRY% GEQ 15 goto fail\r\n"
+                 + "  ping -n 2 127.0.0.1 >nul\r\n"
+                 + "  goto try\r\n"
+                 + ")\r\n"
+                 + "start \"\" \"" + target + "\"\r\n"
+                 + "del \"%~f0\"\r\n"
+                 + "exit /b 0\r\n"
+                 + ":fail\r\n"
+                 + "echo update failed > \"" + dirs.join(tmpDir, "aria_update.err") + "\"\r\n"
+                 + "del \"%~f0\"\r\n"
+    try {
+        files.write(bat, lines)
+    } catch e {
+        ch.send(["dl", "0", "写更新脚本失败：" + _str(e)])
+        return
+    }
+    // 脱离当前进程启动（bat 会等我们退出后再覆盖 exe ✓）
+    try {
+        Sys.exec("cmd /c start \"\" /min \"" + bat + "\"", 5000)
+    } catch e {
+        ch.send(["dl", "0", "启动更新脚本失败：" + _str(e)])
+        return
+    }
+    ch.send(["dl", "1", "已下载 " + _str(real) + " 字节，正在替换并重启"])
+}

@@ -21,6 +21,7 @@ import "./page_lyric.leno" as plyr
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
 import "./player_playback.leno" as pplay
+import "./version.leno" as ver
 import "./player_tick.leno" as ptick
 import "./page_download.leno" as pdl
 use pl.LibraryData
@@ -103,6 +104,7 @@ extend pl.Player {
         shareCh = threads.channel(2)          // 分享歌单回信（用户点一次一条 ✓）
         accCh = threads.channel(16)           // 账号类轻操作回信（点赞/头像/资料/取消分享 ✓）
         ntCh = threads.channel(4)             // 消息通知回信（未读数 / 列表 ✓）
+        sq.updCh = threads.channel(2)         // 自动更新回信（检查 / 下载 ✓）
         sq.dataCh = threads.channel(2)        // 广场数据回信（一次一份 ✓）
         // 广场头像回信：最多 6 个听众 + 8 条动态 ⇒ 容量给 16，免得线程发一条堵一条 ✗
         sq.avaCh = threads.channel(16)
@@ -1014,6 +1016,50 @@ extend pl.Player {
                 // "unshare"：本地歌单已经删了，这里不用做任何事 ✓
             }
             m = accCh.try_receive()
+        }
+    }
+
+    // 自动更新：检查回信与下载回信（★ 2026-11-07）
+    //   "upd" need=1 ⇒ 自动开始下载；"dl" ok=1 ⇒ 已经拉起 update.bat，这里直接退出
+    func _update_base(): string {
+        var a0 = acc.current()
+        if a0.base != "" { return a0.base }
+        return "https://s4.v100.vip:5767"     // 没登录也要能更新 ✓
+    }
+
+    func apply_update_reply() {
+        if sq.updCh == null { return }
+        var m = sq.updCh.try_receive()
+        while m != null {
+            var arr = m as Array
+            if arr != null and arr.len() >= 2 {
+                string tag = _str(arr[0])
+                if tag == "upd" and _str(arr[1]) == "1" {
+                    // [_, need, version, size, notes, url, err]
+                    string uv = _str(arr[2])
+                    int usz = _int(_str(arr[3]))
+                    string uurl = if arr.len() > 5 then _str(arr[5]) else ""
+                    if sq.updBusy or uurl == "" {
+                        // 已经在下 / 没给地址，忽略
+                    } else {
+                        sq.updBusy = true
+                        toast("发现新版本 " + uv + "，正在自动更新…")
+                        // ⚠ threads.start 不补默认参数（VM 直接调用，arity 必须完全匹配）⇒ 第 5 项显式传 ""（= 用自身 exe 路径）
+                        threads.start(ver.download_update, _update_base(), uurl, usz, sq.updCh, "")
+                    }
+                } else if tag == "dl" {
+                    sq.updBusy = false
+                    if _str(arr[1]) == "1" {
+                        toast("更新完成，正在重启…")
+                        SDL3.markFrameRedraw()
+                        SDL3.quit()          // 退出后 update.bat 才会覆盖 exe 并拉起新版 ✓
+                    } else {
+                        toast("更新失败：" + _str(arr[2]))
+                    }
+                }
+                // tag == "upd" 且 need=0：已是最新，静默 ✓
+            }
+            m = sq.updCh.try_receive()
         }
     }
 

@@ -18,6 +18,7 @@
 //     真要缩就合并文件，不要细分。
 
 import "./player.leno" as pl
+import "./version.leno" as ver
 use pl.Player
 import "./player_core.leno" as pcore
 import "./account.leno" as acc
@@ -2376,6 +2377,17 @@ extend pl.Player {
             }
         }
         apply_notice_reply()
+        // ★ 2026-11-07 自动更新：启动 10 秒后查一次（tick 约 200ms/次 ⇒ 50 拍）
+        if not sq.updChecked and sq.updCh != null {
+            sq.updSteps = sq.updSteps + 1
+            if sq.updSteps >= 50 {
+                sq.updChecked = true
+                var au0 = acc.current()
+                string ub = if au0.base != "" then au0.base else "https://s4.v100.vip:5767"
+                threads.start(ver.check_update, ub, sq.updCh)
+            }
+        }
+        apply_update_reply()
         // ①b' 封面**不再触发整页重建**（原来 `coverDirty` ⇒ 每 4 拍 rebuild 一次，卡片墙一直闪 ✗）：
         //   收到一张就按 sid 就地 set_image（见上面那个循环）；当前不是卡片页时数据也已写回，
         //   下次进那页自然拿到真封面 ✓
