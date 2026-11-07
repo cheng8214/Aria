@@ -1797,6 +1797,9 @@ extend pl.Player {
     }
 
     func on_tick() {
+        // ★ 2026-11-08：未登录就立刻弹强制登录窗（点「退出登录」之后也要能拦住 ✓）
+        //   模态阻塞，登录完成才继续往下跑
+        enforce_login()          // player_core 里的同 struct 方法（tick 也 extend pl.Player ✓）
         // ★ P1 账号上报：每 ~3 秒发一条（steps 是 200ms 一拍）
         //   · 真发送在 worker 线程里（内网穿透下 100~300ms，不能卡 UI ✓）
         //   · 断网/服务端没开 ⇒ 事件留在队列里，下次 tick 继续试（不丢 ✓）

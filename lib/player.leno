@@ -186,6 +186,8 @@ export const float SPEC_H = 72.0
 export struct SquareState {
     // ★ 2026-11-07 自动更新状态 —— 放这里是因为 `Player` 字段数已到 255 上限，
     //   再加就编不过（字段索引只有 8 位）。语义不完美，等 Player 拆分时一起挪走 ✓
+    // ★ 2026-11-08：未登录强制登录窗正在弹（防 tick 重入）
+    bool loginOpen = false
     Channel updCh
     int updSteps = 0
     bool updChecked = false

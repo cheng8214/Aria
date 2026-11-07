@@ -1026,6 +1026,18 @@ extend pl.Player {
         }
     }
 
+    // ★ 2026-11-08 用户要求：**必须注册登录才能使用**
+    //   启动时弹一次不够 —— 用户点「退出登录」之后，主界面照样能用（实测 ✗）
+    //   ⇒ 每次 tick 都查一次：未登录就立刻把强制登录窗顶上来（模态阻塞，登录完才继续）
+    //   `sq.loginOpen` 防重入：模态窗自己也在 tick 里跑的话会递归弹窗 ✗
+    func enforce_login() {
+        if sq.loginOpen { return }
+        if acc.is_logged_in(acc.current()) { return }
+        sq.loginOpen = true
+        loginwin.show(null, true)
+        sq.loginOpen = false
+    }
+
     // 自动更新：检查回信与下载回信（★ 2026-11-07）
     //   "upd" need=1 ⇒ 自动开始下载；"dl" ok=1 ⇒ 已经拉起 update.bat，这里直接退出
     func _update_base(): string {
