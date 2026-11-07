@@ -898,7 +898,7 @@ extend pl.Player {
             if row < 0 or row >= rowV.len() { return null }
             if col == 0 {
                 Widget? nw = null
-                if beatCv != null and row < songs.len() and is_now_playing(songs[row]) {
+                if row < songs.len() and is_now_playing(songs[row]) {
                     nw = beatCv
                 } else if hovered { nw = numI[row] }
                 else { nw = numL[row] }

@@ -1397,8 +1397,8 @@ extend pl.Player {
     // 一条评论 Dict → 11 项数组（结构见 player.leno 的 `cmts` 注释 ✓）
     func cmt_row_of(Dict d, string parent): Array[string] {
         bool liked = false
-        var lv = d.get("liked")
-        if lv != null { liked = _str(lv) == "true" or _str(lv) == "1" }
+        var likedRaw = d.get("liked")
+        if likedRaw != null { liked = _str(likedRaw) == "true" or _str(likedRaw) == "1" }
         // 12 项；最后一项 replyNick = 被回复者昵称（展示"回复 @某人" ✓）
         return [_str(d.get("id", "0")), _str(d.get("uid", "0")),
                 _str(d.get("nickname", "")), _str(d.get("aver", "0")),
