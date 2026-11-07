@@ -317,7 +317,9 @@ extend pl.Player {
     //   未登录 ⇒ 主循环起来之后立刻弹强制登录窗（force=true：关不掉，点关闭/X/ESC 都直接退出程序）
     //   不能放在 win.run 之前直接调 —— 模态窗要求主循环已在跑，否则 runModal 会立刻返回 ✗
     if not acc.is_logged_in(acc.current()) {
-        win.addTimerOnce(300, func() { loginwin.show(null, true) })
+        // 统一走 enforce_login：它会置 sq.loginOpen，让 on_tick 整段短路
+        //   （否则 tick 仍在跑，会把登录窗里的输入焦点抢走 ✗）
+        win.addTimerOnce(300, func() { enforce_login() })
     }
 
     win.run(func(Event ev): bool { return on_event(ev) },
