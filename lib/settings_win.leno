@@ -31,7 +31,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     int dw = 620
     // ★ 2026-10-30：450 → 500 —— 「下载」页多了一行封面开关，
     //   原来 Tab 高 320（内容区仅 320-34=286）连 304 那行提示都被裁掉了 ✗
-    int dh = 500
+    int dh = 560
     int tbH = SDL3.DIALOG_TB_H
     var dlg = SDL3.createDialogWindow({title: "设置", w: dw, h: tbH + dh})
     // 标题栏配色**跟随主题**（bgHeader / txt / accent，见 sdl_titlebar.applyTheme ✓），
@@ -63,35 +63,56 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     Array[string] tabIc = []
     for tabIcons to ti { tabIc.add(ti) }
     while tabIc.len() < 5 { tabIc.add("") }
-    TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(cw), h: 380,
+    TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(cw), h: 440,
                                              tabs: ["常规", "下载", "外观", "账号", "关于"], active: 0,
                                              tab_icons: tabIc, tab_icon_size: 16.0,
-                                             bg_color: #00000000, border: false})
+                                             bg_color: #00000000,
+                                            // ★ 2026-11-07 修「Tab 栏右侧一片白」：
+                                            //   `bar_color` 默认取 theme.bgInput（浅色主题 = 纯白），
+                                            //   整条铺在粉色对话框上特别突兀 ⇒ 给透明（alpha=0 就不铺底 ✓）
+                                            bar_color: #00000000, border: false})
     // ★ 固定高度：**不能再 grow** —— 和下面的 spacer 同时 grow:1 会平分剩余空间，
     //   Tab 只剩一半高 ⇒ 页内容被裁、看起来重叠
     //   380 = tab_h(34) + 内容区 346：「下载」页最下面那行提示在 y=320，得留出富余 ✓
-    root.add(tabs, {grow: 0, shrink: 0, basis: 380, align: 3})
+    root.add(tabs, {grow: 0, shrink: 0, basis: 440, align: 3})
 
-    // ==================== 页 4：关于 / 更新（★ 2026-11-07 用户要求）====================
-    //   "在设置里加更新按钮，并能看到最新版本的更新日志"
-    //   检查走线程（/api/version 可能几百毫秒），回信在 render 回调里收
-    tabs.addToPage(4, SDL3.createLabel({text: "Aria 音乐", font_size: 15}), 0, 14)
-    tabs.addToPage(4, SDL3.dialogLabel("当前版本 " + ver.APP_VERSION, 12), 0, 46)
+    // ==================== 页 4：关于 / 更新（★ 2026-11-07）====================
+    //   用户要求：介绍 aria 和 Leno 语言、给 GitHub / Gitee 地址、写明作者
+    //   + 手动检查更新与更新日志（检查走线程，回信在 render 回调里收）
+    tabs.addToPage(4, SDL3.createLabel({text: "Aria 音乐", font_size: 17}), 0, 4)
+    tabs.addToPage(4, SDL3.createLabel({text: "v" + ver.APP_VERSION, font_size: 11.5}), 152, 10)
 
-    Button chkBtn = SDL3.createButton({w: 104, h: 30, text: "检查更新", type: "dark", font_size: 12})
+    float tw = _float(cw - 10)
+    Label intro = SDL3.createLabel({text: "一个用 Leno 编写的音乐播放与下载器：试听、下载、歌单、评论、消息通知。\n服务端与客户端全部是 Leno 代码，单文件分发、零依赖。",
+                                    font_size: 11, wrap: true, wrap_w: tw})
+    tabs.addToPage(4, intro, 0, 30)
+    float introH = intro.measure_h()
+
+    Label aboutL = SDL3.createLabel({text: "作者 cheng8214 · Leno 是自研的静态类型脚本语言：字节码 VM、SDL3 跨平台 GUI、内置 HTTP 服务端与 FFI，可直接调用系统原生库。",
+                                     font_size: 11, wrap: true, wrap_w: tw})
+    tabs.addToPage(4, aboutL, 0, 30 + introH + 6)
+    float aboutH = aboutL.measure_h()
+
+    float ly = 30 + introH + 6 + aboutH + 10
+    tabs.addToPage(4, SDL3.createLabel({text: "GitHub   github.com/cheng8214/Aria", font_size: 10.5}), 0, ly)
+    tabs.addToPage(4, SDL3.createLabel({text: "Gitee    gitee.com/cheng8214/Aria", font_size: 10.5}), 0, ly + 17)
+    tabs.addToPage(4, SDL3.createLabel({text: "Leno     github.com/cheng8214/LenoLang", font_size: 10.5}), 0, ly + 34)
+
+    float uy = ly + 58
+    Button chkBtn = SDL3.createButton({w: 96, h: 28, text: "检查更新", type: "dark", font_size: 11.5})
     chkBtn.set_tip("向服务端查询最新客户端版本")
-    tabs.addToPage(4, chkBtn, 0, 76)
-    Label updLbl = SDL3.createLabel({text: "点「检查更新」看看有没有新版本", font_size: 11.5})
-    tabs.addToPage(4, updLbl, 116, 82)
+    tabs.addToPage(4, chkBtn, 0, uy)
+    Label updLbl = SDL3.createLabel({text: "点「检查更新」看看有没有新版本", font_size: 11})
+    tabs.addToPage(4, updLbl, 104, uy + 6)
 
-    Button goBtn = SDL3.createButton({w: 104, h: 30, text: "立即更新", font_size: 12})
+    Button goBtn = SDL3.createButton({w: 96, h: 26, text: "立即更新", font_size: 11.5})
     goBtn.set_visible(false)
     goBtn.set_tip("下载完成后自动重启，替换旧 exe")
-    tabs.addToPage(4, goBtn, 0, 116)
+    tabs.addToPage(4, goBtn, 0, uy + 32)
 
-    // 更新日志：多行自动折行（Label 的 wrap ✓）
-    Label notesLbl = SDL3.createLabel({text: "", font_size: 11.5, wrap: true, wrap_w: _float(cw - 16)})
-    tabs.addToPage(4, notesLbl, 0, 156)
+    // 更新日志（多行自动折行）
+    Label notesLbl = SDL3.createLabel({text: "", font_size: 11, wrap: true, wrap_w: _float(cw - 16)})
+    tabs.addToPage(4, notesLbl, 0, uy + 64)
 
     Channel vCh = th.channel(2)
     Array[bool] vBusy = [false]
