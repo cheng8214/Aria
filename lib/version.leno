@@ -25,7 +25,7 @@ use net.HttpClient
 use net.Response
 
 // 当前版本（每次发版改这里；服务端 client/version.json 里的 version 与它比较）
-export const string APP_VERSION = "0.1.2"
+export const string APP_VERSION = "0.1.4"
 
 // 版本比较：a > b → 1，a < b → -1，相等 → 0
 //   "0.1.10" > "0.1.9" 也能正确判断（按段转数字比，不是字符串比 ✓）
@@ -145,8 +145,14 @@ export func download_update(string base, string url, int expectSize, Channel ch,
     //   先备份 .old，再重试 move（杀软可能短暂占用）
     string bat = dirs.join(tmpDir, "aria_update.bat")
     string oldExe = target + ".old"
+    // ⚠ 必须**强制结束**旧进程：实测 `SDL3.quit()` 只关了 SDL 子系统，
+    //   主循环还活着 ⇒ exe 句柄一直被占 ⇒ move 连续 15 次失败（30 秒后写 aria_update.err）✗
+    //   taskkill 之后再等 1 秒让文件句柄彻底释放 ✓
+    string exeName = "aria.exe"
     string lines = "@echo off\r\n"
                  + "ping -n 3 127.0.0.1 >nul\r\n"
+                 + "taskkill /f /im " + exeName + " >nul 2>&1\r\n"
+                 + "ping -n 2 127.0.0.1 >nul\r\n"
                  + "set RETRY=0\r\n"
                  + ":try\r\n"
                  + "copy /y \"" + target + "\" \"" + oldExe + "\" >nul 2>&1\r\n"
