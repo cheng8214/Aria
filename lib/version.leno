@@ -60,9 +60,20 @@ export func check_update(string base, Channel ch) {
         c.addHeaders(["Accept: application/json"])
         Response r = c.get(base + "/api/version")
         c.close()
+        // ⚠ 先区分"根本连不上"和"JSON 坏了" —— 原来一律报 bad json，
+        //   用户看到完全猜不到是地址不通（实测：客户端存的是公网地址，而公网没映射 ✗）
+        if r.statusCode == 0 or r.error != "" {
+            string why = if r.error != "" then r.error else "无响应"
+            ch.send(["upd", "0", "", "0", "", "", "连不上服务器（" + base + "）：" + why])
+            return
+        }
+        if r.statusCode != 200 {
+            ch.send(["upd", "0", "", "0", "", "", "服务器返回 HTTP " + _str(r.statusCode)])
+            return
+        }
         var d = r.json() as Dict
         if d == null {
-            ch.send(["upd", "0", "", "0", "", "", "bad json"])
+            ch.send(["upd", "0", "", "0", "", "", "服务器返回的不是合法 JSON"])
             return
         }
         if _str(d.get("ok", "false")) != "true" {
