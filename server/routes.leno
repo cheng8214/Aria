@@ -18,6 +18,7 @@ import "./api_report.leno" as rep
 import "./api_playlist.leno" as pl
 import "./api_admin.leno" as admin
 import "./api_notice.leno" as nt
+import "./api_version.leno" as ver
 
 export func install(Dict app): int {
     return http.routes(app, [
@@ -64,6 +65,8 @@ export func install(Dict app): int {
         {method: "GET",  path: "/api/notices",         handler: nt.api_notices, auth: true},
         {method: "GET",  path: "/api/notices/unread",  handler: nt.api_notices_unread, auth: true},
         {method: "POST", path: "/api/notices/read",    handler: nt.api_notices_read, auth: true},
-        {method: "POST", path: "/api/notices/delete",  handler: nt.api_notices_delete, auth: true}
+        {method: "POST", path: "/api/notices/delete",  handler: nt.api_notices_delete, auth: true},
+        // ★ 2026-11-07 客户端自动更新：版本信息免登录（还没登录就要能检查 ✓）
+        {method: "GET",  path: "/api/version",          handler: ver.api_version}
     ])
 }
