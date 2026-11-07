@@ -94,6 +94,12 @@ export func download_update(string base, string url, int expectSize, Channel ch,
         string newExe = dirs.join(tmpDir, "aria_new.exe")
         // targetOverride 只给测试用（拿假 exe 跑一遍替换流程，别拿真身试 ✗）
         string target = if targetOverride != "" then targetOverride else _str(Sys.exePath())
+        // ⚠⚠ 致命保护：解释执行时 `Sys.exePath()` 是 **leno.exe**，替换它等于毁掉编译器 ✗
+        //   只有真的以 aria.exe（打包后的单文件）运行时才允许自更新 ✓
+        if targetOverride == "" and not target.to_lower().has("aria.exe") {
+            ch.send(["dl", "0", "当前不是以 aria.exe 运行（" + target + "），跳过自更新"])
+            return
+        }
     if target == "" {
         ch.send(["dl", "0", "拿不到自身路径，无法自更新"])
         return
