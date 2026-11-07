@@ -1030,14 +1030,11 @@ extend pl.Player {
 
     // ★ 2026-11-08 用户要求：**必须注册登录才能使用**
     //   启动时弹一次不够 —— 用户点「退出登录」之后，主界面照样能用（实测 ✗）
-    //   ⇒ 每次 tick 都查一次：未登录就立刻把强制登录窗顶上来（模态阻塞，登录完才继续）
-    //   `sq.loginOpen` 防重入：模态窗自己也在 tick 里跑的话会递归弹窗 ✗
+    //   防重入由 login_win 内部的 _loginOpen 负责 —— 这里**不能**再用 sq.loginOpen 设标志：
+    //   show() 在主循环已跑时只注册窗口就返回，置位/复位会和 tick 的短路互相锁死 ✗
     func enforce_login() {
-        if sq.loginOpen { return }
         if acc.is_logged_in(acc.current()) { return }
-        sq.loginOpen = true
         loginwin.show(null, true)
-        sq.loginOpen = false
     }
 
     // 自动更新：检查回信与下载回信（★ 2026-11-07）

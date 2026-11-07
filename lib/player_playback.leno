@@ -536,6 +536,12 @@ extend pl.Player {
 
     // ==================== 交互 ====================
     func toggle_play() {
+        // ★ 2026-11-08 用户要求：未登录不许播放
+        if not acc.is_logged_in(acc.current()) {
+            toast("请先登录后再播放")
+            enforce_login()
+            return
+        }
         // 换歌后音源还没就绪：此时 snd 已被 stop（旧声已闭嘴），
         //   若放行 resume 会把**上一首**从头放出来 ✗ ⇒ 只提示，不改状态 ✓
         if audioBusy { toast("音源正在准备…"); return }
@@ -693,6 +699,12 @@ extend pl.Player {
     // ==================== 播放列表（队列）====================
     // 从某个列表的第 idx 首开始播：整张表进队列（之后面板里能看到全部 ✓）
     func play_from(Array[Song] list, int idx) {
+        // ★ 2026-11-08 用户要求：未登录不许播放
+        if not acc.is_logged_in(acc.current()) {
+            toast("请先登录后再播放")
+            enforce_login()
+            return
+        }
         if idx < 0 or idx >= list.len() { return }
         queue = list
         qIdx = idx

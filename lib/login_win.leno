@@ -579,13 +579,15 @@ export func show(func():void onChanged = null, bool force = false) {
     }
 
     tb.on_close(func() {
+        // 自己关的（登录成功 / 点关闭按钮）⇒ 别当成用户关窗去退程序 ✗
+        if closing[0] { return }
         // 强制登录时点标题栏 X = 退出程序（不登录就不给用）✓
         if force {
             SDL3.requestExit()      // 真正退出主循环（SDL3.quit 只关 SDL 子系统 ✗）
             return
         }
         _loginOpen = false
-            closing[0] = true
+        closing[0] = true
         dlg.requestClose()
     })
 
@@ -599,15 +601,17 @@ export func show(func():void onChanged = null, bool force = false) {
         func(Event ev): bool {
             if ev.isQuit() { return false }
             if ev.isWindowClose() {
+                if closing[0] { return false }   // 自己关的，别退程序 ✗
                 if force { SDL3.requestExit() }
                 _loginOpen = false
-            closing[0] = true
+                closing[0] = true
                 return false
             }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+                if closing[0] { return false }   // 同上
                 if force { SDL3.requestExit() }
                 _loginOpen = false
-            closing[0] = true
+                closing[0] = true
                 return false
             }
             // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
