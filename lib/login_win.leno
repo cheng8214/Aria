@@ -113,7 +113,15 @@ func make_avatar(acc.Account a, string imgPath, float d): Button {
 // onChanged：登录 / 注册 / 退出 / 改资料成功后回调（调用方据此刷新侧栏头像 ✓）
 // force = true：未登录强制模式 —— 关不掉（点 X / ESC / 关闭按钮都直接退出程序），
 //   只有登录/注册成功才会关闭 ✓（★ 2026-11-08 用户要求：必须注册登录才能使用）
+// ★ 2026-11-08：防重入。`Window.run` 在主循环已跑时**只注册窗口、立即返回**
+//   （sdl_window.leno:224 的 _runLoopActive 是模块级变量）
+//   ⇒ 从周期 tick 里调 show() 不会阻塞，同一个 tick 下一拍又会再建一个窗口 ✗
+//   这里用模块级标志挡住，窗口关掉时才复位 ✓
+var _loginOpen = false
+
 export func show(func():void onChanged = null, bool force = false) {
+    if _loginOpen { return }
+    _loginOpen = true
     acc.Account cur = acc.current()          // 内存态优先（"记住我"没勾时只活在本次运行 ✓）
     bool logged = acc.is_logged_in(cur)
     string cacheDir = ui.cacheRoot()
@@ -344,14 +352,15 @@ export func show(func():void onChanged = null, bool force = false) {
             statusBar.set_bg_color(OK_BG)
             statusLbl.set_text_color(OK_TX)
             statusLbl.set_text("已退出登录")
-            // ★ 2026-11-08：退出登录 = 直接退出程序（下次启动会强制登录）
-            //   不能在这里再弹一次登录窗 —— 模态里嵌套模态不被允许，show() 会立刻返回 ✗
-            SDL3.requestExit()
+            // 退出登录后由 on_tick 的 enforce_login() 重新弹强制登录窗
+            //   （show() 内部有 _loginOpen 防重入，不会反复建窗 ✓）
+            _loginOpen = false
             closing[0] = true
             SDL3.markFrameRedraw()
             dlg.requestClose()
         })
         clsBtn.on_click(func() {
+            _loginOpen = false
             closing[0] = true
             dlg.requestClose()
         })
@@ -575,7 +584,8 @@ export func show(func():void onChanged = null, bool force = false) {
             SDL3.requestExit()      // 真正退出主循环（SDL3.quit 只关 SDL 子系统 ✗）
             return
         }
-        closing[0] = true
+        _loginOpen = false
+            closing[0] = true
         dlg.requestClose()
     })
 
@@ -590,12 +600,14 @@ export func show(func():void onChanged = null, bool force = false) {
             if ev.isQuit() { return false }
             if ev.isWindowClose() {
                 if force { SDL3.requestExit() }
-                closing[0] = true
+                _loginOpen = false
+            closing[0] = true
                 return false
             }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
                 if force { SDL3.requestExit() }
-                closing[0] = true
+                _loginOpen = false
+            closing[0] = true
                 return false
             }
             // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
@@ -678,7 +690,8 @@ export func show(func():void onChanged = null, bool force = false) {
                                 acc.remember(a3, if kind == "register" then true else keep)
                                 statusLbl.set_text((if kind == "register" then "注册成功：" else "登录成功：") + a3.nickname)
                                 if onChanged != null { onChanged() }
-                                closing[0] = true
+                                _loginOpen = false
+            closing[0] = true
                                 dlg.requestClose()
                             }
                         } else {
