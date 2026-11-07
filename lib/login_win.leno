@@ -344,6 +344,9 @@ export func show(func():void onChanged = null, bool force = false) {
             statusBar.set_bg_color(OK_BG)
             statusLbl.set_text_color(OK_TX)
             statusLbl.set_text("已退出登录")
+            // ★ 2026-11-08：退出登录 = 直接退出程序（下次启动会强制登录）
+            //   不能在这里再弹一次登录窗 —— 模态里嵌套模态不被允许，show() 会立刻返回 ✗
+            SDL3.requestExit()
             closing[0] = true
             SDL3.markFrameRedraw()
             dlg.requestClose()
