@@ -111,7 +111,9 @@ func make_avatar(acc.Account a, string imgPath, float d): Button {
 }
 
 // onChanged：登录 / 注册 / 退出 / 改资料成功后回调（调用方据此刷新侧栏头像 ✓）
-export func show(func():void onChanged = null) {
+// force = true：未登录强制模式 —— 关不掉（点 X / ESC / 关闭按钮都直接退出程序），
+//   只有登录/注册成功才会关闭 ✓（★ 2026-11-08 用户要求：必须注册登录才能使用）
+export func show(func():void onChanged = null, bool force = false) {
     acc.Account cur = acc.current()          // 内存态优先（"记住我"没勾时只活在本次运行 ✓）
     bool logged = acc.is_logged_in(cur)
     string cacheDir = ui.cacheRoot()
@@ -565,6 +567,11 @@ export func show(func():void onChanged = null) {
     }
 
     tb.on_close(func() {
+        // 强制登录时点标题栏 X = 退出程序（不登录就不给用）✓
+        if force {
+            SDL3.requestExit()      // 真正退出主循环（SDL3.quit 只关 SDL 子系统 ✗）
+            return
+        }
         closing[0] = true
         dlg.requestClose()
     })
@@ -578,8 +585,16 @@ export func show(func():void onChanged = null) {
     SDL3.runModal(dlg,
         func(Event ev): bool {
             if ev.isQuit() { return false }
-            if ev.isWindowClose() { closing[0] = true; return false }
-            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing[0] = true; return false }
+            if ev.isWindowClose() {
+                if force { SDL3.requestExit() }
+                closing[0] = true
+                return false
+            }
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+                if force { SDL3.requestExit() }
+                closing[0] = true
+                return false
+            }
             // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
             //   （窗口的焦点链在 focusIdx<0 时会把 TAB 放行下来，见 sdl_window 的 _focusKey ✓）
             if ev.isKeyDown() and ev.scancode() == Scancode.TAB {

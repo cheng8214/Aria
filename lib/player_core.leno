@@ -313,7 +313,14 @@ extend pl.Player {
         var tv = _env("ARIA_TOAST")
         if tv != null and _str(tv) != "" { toast("轻提示：这段文字会在 2.4 秒后自动淡出") }
 
-        win.run(func(Event ev): bool { return on_event(ev) },
+        // ★ 2026-11-08 用户要求：**必须注册登录才能使用**
+    //   未登录 ⇒ 主循环起来之后立刻弹强制登录窗（force=true：关不掉，点关闭/X/ESC 都直接退出程序）
+    //   不能放在 win.run 之前直接调 —— 模态窗要求主循环已在跑，否则 runModal 会立刻返回 ✗
+    if not acc.is_logged_in(acc.current()) {
+        win.addTimerOnce(300, func() { loginwin.show(null, true) })
+    }
+
+    win.run(func(Event ev): bool { return on_event(ev) },
                 func(Renderer r) { paint_bg(r) })
         save_user_state()         // ★ 退出前落盘：音量 / 队列 / 当前曲目 / 进度
                                   //   （放在这里 = 所有退出路径都会走到 ✓：✕ 按钮 / SDL_QUIT / requestExit）
