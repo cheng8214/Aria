@@ -8,8 +8,9 @@
 import "SDL3" as SDL3
 import "../music_data.leno" as data
 import dirs
+import Sys
 import strings
-use SDL3.(Label, Theme, Color)
+use SDL3.(Label, Theme, Color, LinkButton)
 use data.Song
 
 // ==================== 资源路径 ====================
@@ -62,6 +63,18 @@ export func lbl(string t, float sz, Color c, bool bold): Label {
 
 // 「像链接一样」的文字：超宽截断 + 悬停变手型 + 文字微微右移（网页链接那种反馈）
 //   注意：只是**外观**；要真的能点，调用处再 `set_on_click` / `on_click` ✓
+// 可点击的超链接（★ 2026-11-07 用户提醒：框架里有 LinkButton）
+//   ⚠ 坑：`LinkButton` 的 `url` 字段**只用于显示/记录**，控件内部只回调 `onClick`
+//     （见 sdl_linkbutton.leno 的 process：`if onClick != null { onClick() }`）
+//     ⇒ 不绑回调的话点了只有下划线变色，什么都不会发生 ✗
+//   这里统一包好：给文字 + 地址，点一下就用系统默认浏览器打开 ✓
+export func link(string t, string url, float sz): LinkButton {
+    LinkButton lk = SDL3.createLinkButton({text: t, url: url, font_size: sz,
+                                           underline: true, tip: "点击在浏览器中打开"})
+    lk.on_click(func() { Sys.openWith(url) })   // URI 与本地路径同一个 API（ShellExecuteW）✓
+    return lk
+}
+
 export func lblLink(string t, float sz, Color c, bool bold): Label {
     Label l = SDL3.createLabel({text: t, font_size: sz, text_color: c, truncate: 1,
                                  cursor: SDL3.SystemCursor.POINTER, hover_shift: 3.0})

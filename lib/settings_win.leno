@@ -16,6 +16,7 @@ import "./account.leno" as acc
 import "./version.leno" as ver
 import threads as th
 import Sys
+import "./ui_kit.leno" as ui
 import strings
 use SDL3.(Event, Renderer, Window, TitleBar, Label, Button, SpinBox, Edit, HBox, VBox, Slider,
           Scancode, RadioButton, TabControl, CheckBox, LinkButton)
@@ -100,28 +101,13 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     //     必须在 `on_click` 里自己调 `Sys.openWith`（URI 与本地路径同一个 API ✓）
     //     实测不绑回调 ⇒ 点了只有下划线变色，什么都不会发生 ✗
     tabs.addToPage(4, SDL3.createLabel({text: "GitHub", font_size: 12.5}), 0, ly)
-    LinkButton lkGh = SDL3.createLinkButton({text: "github.com/cheng8214/Aria",
-                                              url: "https://github.com/cheng8214/Aria",
-                                              font_size: 12.5, underline: true,
-                                              tip: "点击在浏览器中打开"})
-    lkGh.on_click(func() { Sys.openWith("https://github.com/cheng8214/Aria") })
-    tabs.addToPage(4, lkGh, 68, ly)
+    tabs.addToPage(4, ui.link("github.com/cheng8214/Aria", "https://github.com/cheng8214/Aria", 12.5), 68, ly)
 
     tabs.addToPage(4, SDL3.createLabel({text: "Gitee", font_size: 12.5}), 0, ly + 21)
-    LinkButton lkGe = SDL3.createLinkButton({text: "gitee.com/cheng8214/Aria",
-                                              url: "https://gitee.com/cheng8214/Aria",
-                                              font_size: 12.5, underline: true,
-                                              tip: "点击在浏览器中打开"})
-    lkGe.on_click(func() { Sys.openWith("https://gitee.com/cheng8214/Aria") })
-    tabs.addToPage(4, lkGe, 68, ly + 21)
+    tabs.addToPage(4, ui.link("gitee.com/cheng8214/Aria", "https://gitee.com/cheng8214/Aria", 12.5), 68, ly + 21)
 
     tabs.addToPage(4, SDL3.createLabel({text: "Leno", font_size: 12.5}), 0, ly + 42)
-    LinkButton lkLn = SDL3.createLinkButton({text: "github.com/cheng8214/LenoLang",
-                                              url: "https://github.com/cheng8214/LenoLang",
-                                              font_size: 12.5, underline: true,
-                                              tip: "点击在浏览器中打开"})
-    lkLn.on_click(func() { Sys.openWith("https://github.com/cheng8214/LenoLang") })
-    tabs.addToPage(4, lkLn, 68, ly + 42)
+    tabs.addToPage(4, ui.link("github.com/cheng8214/LenoLang", "https://github.com/cheng8214/LenoLang", 12.5), 68, ly + 42)
 
     float uy = ly + 72
     Button chkBtn = SDL3.createButton({w: 108, h: 32, text: "检查更新", type: "dark", font_size: 13})
