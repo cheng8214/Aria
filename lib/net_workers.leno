@@ -723,7 +723,8 @@ export func notices_list(acc.Account a, int limit, bool mark, Channel ch) {
         return
     }
     var items = d.get("items") as Array[Dict]
-    ch.send(["ntl", _str(d.get("unread", "0")), if items == null then [] else items])
+    if items == null { items = [] }
+    ch.send(["ntl", _str(d.get("unread", "0")), items])
 }
 
 // 删一条通知（工作线程）→ 回 `["ntd", kind, cid]`
