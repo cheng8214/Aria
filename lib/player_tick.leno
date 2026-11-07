@@ -1431,7 +1431,16 @@ extend pl.Player {
                         // 第 10 项 = 我已经回复过这条通知的来源人 ⇒ 显示"已回复"（不可再点 ✓）
                         bool replied = it.len() > 9 and it[9] == "1"
                         string act = if kind == "like" then "赞了你的评论" else "回复了你"
-                        HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 54,
+                        // ★ 2026-11-07 修「评论内容太长溢出、压住回复按钮」：
+                        //   原来正文用 `lblFit` + 固定 basis:16 ⇒ 单行不折行，超长直接画到行外 ✗
+                        //   现在按可用宽度 `wrap` 折行，行高按 measure_h() 撑开，整行跟着变高 ✓
+                        float tvw = _float(dw - 36 - 148)
+                        Label ctLbl = SDL3.createLabel({text: "“" + ct + "”", font_size: 11,
+                                                        wrap: true, wrap_w: tvw})
+                        float ctH = ctLbl.measure_h()
+                        if ctH < 16.0 { ctH = 16.0 }
+                        float rowH = 6.0 + 16.0 + ctH + 14.0 + 6.0
+                        HBox row = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: rowH,
                                                     pad_x: 0, pad_y: 0, spacing: 10,
                                                     bg_color: #FFFFFF80, bg_radius: 8})
                         Button av = SDL3.createButton({text: if from != "" then from.slice(0, 0) else "?",
@@ -1440,12 +1449,12 @@ extend pl.Player {
                                                        text_color: #FFFFFFFF, padding: 0.0,
                                                        border: false, shadow: false})
                         row.add(av, {grow: 0, shrink: 0, basis: 32, align: 1})
-                        VBox tv = SDL3.createVBox({x: 0, y: 0, w: dw - 36 - 148, h: 48,
+                        VBox tv = SDL3.createVBox({x: 0, y: 0, w: dw - 36 - 148, h: rowH - 6.0,
                                                    pad_x: 0, pad_y: 2, spacing: 2})
                         tv.add(ui.lblFit(from + " " + act, 11.5, pl.C_TXT, true),
                                {grow: 0, shrink: 0, basis: 16, align: 0})
-                        tv.add(ui.lblFit("“" + ct + "”", 11, pl.C_TXT_MID, false),
-                               {grow: 0, shrink: 0, basis: 16, align: 0})
+                        // 正文：多行折行（上面已按 measure_h 算好高度）
+                        tv.add(ctLbl, {grow: 0, shrink: 0, basis: ctH, align: 0})
                         tv.add(ui.lblFit("《" + pln + "》 · " + cmt_ago(ts), 9.5, pl.C_TXT_DIM, false),
                                {grow: 0, shrink: 0, basis: 14, align: 0})
                         row.add(tv, {grow: 1, shrink: 1, align: 1})
@@ -1491,7 +1500,7 @@ extend pl.Player {
                         })
                         row.add(dbtn, {grow: 0, shrink: 0, basis: 24, align: 1})
                         body.add(row, {grow: 0, shrink: 0, basis: 54, align: 3})
-                        bh = bh + 54.0 + 6.0
+                        bh = bh + rowH + 6.0
                     }
                     SDL3.markFrameRedraw()
                 }
