@@ -119,8 +119,9 @@ func make_avatar(acc.Account a, string imgPath, float d): Button {
 //   这里用模块级标志挡住，窗口关掉时才复位 ✓
 var _loginOpen = false
 
-export func show(func():void onChanged = null, bool force = false) {
-    if _loginOpen { return }
+// 返回 bool（★ 2026-11-08）：true = 阻塞跑完了模态循环；false = 主循环已在跑，只注册了窗口
+export func show(func():void onChanged = null, bool force = false): bool {
+    if _loginOpen { return false }
     _loginOpen = true
     acc.Account cur = acc.current()          // 内存态优先（"记住我"没勾时只活在本次运行 ✓）
     bool logged = acc.is_logged_in(cur)
@@ -597,7 +598,9 @@ export func show(func():void onChanged = null, bool force = false) {
         if authBusy[0] or avBusy[0] or not stDone[0] { SDL3.markFrameRedraw() }
     })
 
-    SDL3.runModal(dlg,
+    // blocked：true = 本次真的把模态循环跑完了（窗口关掉才返回）
+    //          false = 主循环已在跑，只注册了窗口 —— 关窗要靠 _loginOpen 标志判断 ✓
+    bool blocked = SDL3.runModal(dlg,
         func(Event ev): bool {
             if ev.isQuit() { return false }
             if ev.isWindowClose() {
@@ -758,5 +761,7 @@ export func show(func():void onChanged = null, bool force = false) {
             SDL3.dialogFramePaint(r, dw, tbH + dh)
         })
     SDL3.markFrameRedraw()
+    // 返回 runModal 的结果：true = 真的阻塞跑完了；false = 主循环已在跑，只注册了窗口
+    return blocked
 }
 
