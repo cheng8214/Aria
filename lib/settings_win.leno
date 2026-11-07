@@ -13,6 +13,8 @@ import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
 import "./settings.leno" as cfg
 import "./account.leno" as acc
+import "./version.leno" as ver
+import threads as th
 import strings
 use SDL3.(Event, Renderer, Window, TitleBar, Label, Button, SpinBox, Edit, HBox, VBox, Slider,
           Scancode, RadioButton, TabControl, CheckBox)
@@ -60,15 +62,70 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     //   图标数组要补齐：调用方只传了 3 个（第 4 页只显示文字）
     Array[string] tabIc = []
     for tabIcons to ti { tabIc.add(ti) }
-    while tabIc.len() < 4 { tabIc.add("") }
+    while tabIc.len() < 5 { tabIc.add("") }
     TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(cw), h: 380,
-                                             tabs: ["常规", "下载", "外观", "账号"], active: 0,
+                                             tabs: ["常规", "下载", "外观", "账号", "关于"], active: 0,
                                              tab_icons: tabIc, tab_icon_size: 16.0,
                                              bg_color: #00000000, border: false})
     // ★ 固定高度：**不能再 grow** —— 和下面的 spacer 同时 grow:1 会平分剩余空间，
     //   Tab 只剩一半高 ⇒ 页内容被裁、看起来重叠
     //   380 = tab_h(34) + 内容区 346：「下载」页最下面那行提示在 y=320，得留出富余 ✓
     root.add(tabs, {grow: 0, shrink: 0, basis: 380, align: 3})
+
+    // ==================== 页 4：关于 / 更新（★ 2026-11-07 用户要求）====================
+    //   "在设置里加更新按钮，并能看到最新版本的更新日志"
+    //   检查走线程（/api/version 可能几百毫秒），回信在 render 回调里收
+    tabs.addToPage(4, SDL3.createLabel({text: "Aria 音乐", font_size: 15}), 0, 14)
+    tabs.addToPage(4, SDL3.dialogLabel("当前版本 " + ver.APP_VERSION, 12), 0, 46)
+
+    Button chkBtn = SDL3.createButton({w: 104, h: 30, text: "检查更新", type: "dark", font_size: 12})
+    chkBtn.set_tip("向服务端查询最新客户端版本")
+    tabs.addToPage(4, chkBtn, 0, 76)
+    Label updLbl = SDL3.createLabel({text: "点「检查更新」看看有没有新版本", font_size: 11.5})
+    tabs.addToPage(4, updLbl, 116, 82)
+
+    Button goBtn = SDL3.createButton({w: 104, h: 30, text: "立即更新", font_size: 12})
+    goBtn.set_visible(false)
+    goBtn.set_tip("下载完成后自动重启，替换旧 exe")
+    tabs.addToPage(4, goBtn, 0, 116)
+
+    // 更新日志：多行自动折行（Label 的 wrap ✓）
+    Label notesLbl = SDL3.createLabel({text: "", font_size: 11.5, wrap: true, wrap_w: _float(cw - 16)})
+    tabs.addToPage(4, notesLbl, 0, 156)
+
+    Channel vCh = th.channel(2)
+    Array[bool] vBusy = [false]
+    Array[string] vUrl = [""]
+    Array[int] vSize = [0]
+
+    chkBtn.on_click(func() {
+        if vBusy[0] { return }
+        vBusy[0] = true
+        updLbl.set_text("正在检查…")
+        notesLbl.set_text("")
+        goBtn.set_visible(false)
+        var a0 = acc.current()
+        string base = if a0.base != "" then a0.base else "https://s4.v100.vip:5767"
+        th.start(ver.check_update, base, vCh)
+        SDL3.markFrameRedraw()
+    })
+
+    goBtn.on_click(func() {
+        if vBusy[0] or vUrl[0] == "" { return }
+        vBusy[0] = true
+        goBtn.set_enabled(false)
+        updLbl.set_text("正在下载…（完成后会自动重启）")
+        SDL3.markFrameRedraw()
+        var a0 = acc.current()
+        string base = if a0.base != "" then a0.base else "https://s4.v100.vip:5767"
+        th.start(ver.download_update, base, vUrl[0], vSize[0], vCh, "")
+    })
+
+    // ⚠ 模态窗静止时不重绘 ⇒ render 不跑 ⇒ 回信收不到（登录窗踩过）
+    //   有在途任务才要帧，空闲时完全不动作 ✓
+    dlg.addTimer(150, func() {
+        if vBusy[0] { SDL3.markFrameRedraw() }
+    })
 
     // ==================== 页 0：常规 ====================
     tabs.addToPage(0, SDL3.createLabel({text: "并行下载线程数（封面分片 / 多首并行）", font_size: 13}), 0, 20)
@@ -365,7 +422,50 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
             if closing { return false }
             return true
         },
-        func(Renderer r) { SDL3.dialogFramePaint(r, dw, tbH + dh) })
+        func(Renderer r) {
+            // ★ 2026-11-07：更新检查 / 下载的回信（模态窗里只能在这里收）
+            if vBusy[0] {
+                var m = vCh.try_receive()
+                if m != null {
+                    var a = m as Array
+                    if a != null and a.len() >= 2 {
+                        string tag = _str(a[0])
+                        if tag == "upd" {
+                            vBusy[0] = false
+                            if _str(a[1]) == "1" {
+                                string uv = _str(a[2])
+                                string notes = if a.len() > 4 then _str(a[4]) else ""
+                                vUrl[0] = if a.len() > 5 then _str(a[5]) else ""
+                                vSize[0] = _int(_str(a[3]))
+                                updLbl.set_text("发现新版本 " + uv + "（" + strings.fmt_size(vSize[0]) + "）")
+                                notesLbl.set_text(if notes != "" then notes else "（该版本没有提供更新日志）")
+                                goBtn.set_visible(true)
+                                goBtn.set_enabled(true)
+                            } else {
+                                string err = if a.len() > 6 then _str(a[6]) else ""
+                                if err == "" or err == "empty version" {
+                                    updLbl.set_text("已经是最新版本 (" + ver.APP_VERSION + ")")
+                                } else {
+                                    updLbl.set_text("检查失败：" + err)
+                                }
+                            }
+                        } else if tag == "dl" {
+                            vBusy[0] = false
+                            if _str(a[1]) == "1" {
+                                updLbl.set_text("更新完成，正在重启…")
+                                SDL3.markFrameRedraw()
+                                SDL3.quit()          // 退出后 update.bat 完成替换 ✓
+                            } else {
+                                updLbl.set_text("更新失败：" + _str(a[2]))
+                                goBtn.set_enabled(true)
+                            }
+                        }
+                    }
+                    SDL3.markFrameRedraw()
+                }
+            }
+            SDL3.dialogFramePaint(r, dw, tbH + dh)
+        })
     SDL3.markFrameRedraw()
 }
 
