@@ -35,7 +35,7 @@ use pl.LibraryData
 import "SDL3" as SDL3
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
           HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
-          VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
+          VirtualGrid, Canvas, Font, Widget, TabControl, Panel, Timer)
 import "../music_data.leno" as data
 use data.(Song, Shelf, NavItem)
 import "web_net" as net
@@ -1792,7 +1792,12 @@ extend pl.Player {
         win.addTimer(200, func() { on_tick() })
         // 歌词刷新**独立定时器**（33ms ≈ 30fps）：帧间隔由定时器保证均匀，
         //   不依赖"渲染回调里再请求下一帧"那条链路（那条会忽快忽慢 ⇒ 一顿一顿 ✗）
-        win.addTimer(33, func() { lyr_ui_tick() })
+        // ★ 2026-11-08：关掉「到点自动重绘」。
+        //   框架默认把定时器每拍都当成需要重绘，33ms 的心跳会让窗口**空闲时也 30fps 全量重绘**，
+        //   实测吃掉半个核（用户报 CPU 3% → 10%）。lyr_ui_tick 内部本来就会按需请求：
+        //   频谱那段显式 markFrameRedraw()，歌词滚动由 lyric.tick 自己判断（没歌词就不重绘）✓
+        Timer lyrT = win.addTimer(33, func() { lyr_ui_tick() })
+        lyrT.autoRedraw = false
         // （轻提示的 33ms 定时器已移除：框架 sdl_toast 自己按淡入/淡出时刻唤醒 ✓）
     }
 
