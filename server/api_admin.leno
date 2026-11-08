@@ -49,13 +49,14 @@ export func api_admin_users(Dict req): Dict {
     if lim <= 0 or lim > 500 { lim = 100 }
     var rows = db.all("SELECT id, username, nickname, aver, role, created, last_login "
                       + "FROM users ORDER BY id ASC LIMIT ?", [lim])
-    Array[Dict] out = []
-    for rows to r {
-        out.add({id: _int(_str(r.get("id", "0"))), username: _str(r.get("username", "")),
-                 nickname: _str(r.get("nickname", "")), aver: _int(_str(r.get("aver", "0"))),
-                 role: _int(_str(r.get("role", "0"))), created: _int(_str(r.get("created", "0"))),
-                 lastLogin: _int(_str(r.get("last_login", "0")))})
-    }
+    // ★ 2026-11-09：改用 `map`（原来是"空数组 + 循环 + add 一个字面量"）。
+    //   纯转换、无状态、无 break ⇒ 与原来等价 ✓
+    Array[Dict] out = rows.map(func(Dict r) {
+        return {id: _int(_str(r.get("id", "0"))), username: _str(r.get("username", "")),
+                nickname: _str(r.get("nickname", "")), aver: _int(_str(r.get("aver", "0"))),
+                role: _int(_str(r.get("role", "0"))), created: _int(_str(r.get("created", "0"))),
+                lastLogin: _int(_str(r.get("last_login", "0")))}
+    })
     return http.json({ok: true, users: out})
 }
 

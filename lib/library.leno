@@ -199,11 +199,9 @@ export func toggle(Array[string] likes, string key): Array[string] {
 }
 
 export func remove(Array[string] likes, string key): Array[string] {
-    Array[string] out = []
-    for likes to s {
-        if s != key { out.add(s) }
-    }
-    return out
+    // ★ 2026-11-09：改用 `filter`（原来是 4 行"空数组 + 循环 + if + add"）。
+    //   谓词无状态（只看元素本身）⇒ 与原来逐字等价，且元素类型 `Array[string]` 保留 ✓
+    return likes.filter(func(string s) { return s != key })
 }
 
 // 追加 key（不重复）
