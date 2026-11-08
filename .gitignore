@@ -28,3 +28,7 @@ client.err
 
 # 管理员账号密码（明文，别进仓库）
 server/admin.json
+
+# 本机账号凭据（含 token，绝不入库）
+account.json
+account.json.*
