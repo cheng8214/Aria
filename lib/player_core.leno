@@ -314,13 +314,13 @@ extend pl.Player {
         if tv != null and _str(tv) != "" { toast("轻提示：这段文字会在 2.4 秒后自动淡出") }
 
         // ★ 2026-11-08 用户要求：**必须注册登录才能使用**
-    //   未登录 ⇒ 主循环起来之后立刻弹强制登录窗（force=true：关不掉，点关闭/X/ESC 都直接退出程序）
-    //   不能放在 win.run 之前直接调 —— 模态窗要求主循环已在跑，否则 runModal 会立刻返回 ✗
-    if not acc.is_logged_in(acc.current()) {
-        // 统一走 enforce_login：它会置 sq.loginOpen，让 on_tick 整段短路
-        //   （否则 tick 仍在跑，会把登录窗里的输入焦点抢走 ✗）
-        win.addTimerOnce(300, func() { enforce_login() })
-    }
+    //   ① 先向服务端确认本地 token 是否真的有效（本地文件可伪造 —— 黑盒实测过：
+    //      往 account.json 写 {"token":"随便"} 就能跳过登录，全程无网络请求 ✗）。
+    //      这一步是同步的（最多 3 秒），放在建窗口之前，断网时启动会稍慢但不会闪。
+    //   ② 未通过 ⇒ 主循环起来后弹强制登录窗（force：关不掉，X/ESC 直接退程序）。
+    //      不能放在 win.run 之前直接调 —— 模态窗要求主循环已在跑，否则会立刻返回。
+    acc.verify_remote()
+    win.addTimerOnce(300, func() { enforce_login() })
 
     win.run(func(Event ev): bool { return on_event(ev) },
                 func(Renderer r) { paint_bg(r) })
@@ -1033,7 +1033,9 @@ extend pl.Player {
     //   防重入由 login_win 内部的 _loginOpen 负责 —— 这里**不能**再用 sq.loginOpen 设标志：
     //   show() 在主循环已跑时只注册窗口就返回，置位/复位会和 tick 的短路互相锁死 ✗
     func enforce_login() {
-        if acc.is_logged_in(acc.current()) { return }
+        // ★ 2026-11-08 安全修复：光看"本地文件里有 token"不算登录（可伪造，
+        //   黑盒实测往 account.json 写个假 token 就能绕过）。必须 **服务端确认过** ✓
+        if acc.is_verified() and acc.is_logged_in(acc.current()) { return }
         loginwin.show(null, true)
     }
 

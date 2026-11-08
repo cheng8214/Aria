@@ -87,6 +87,7 @@ export func remember(Account a, bool keep) {
     _memAcc = a
     _hasMem = true
     _curLoaded = false          // 账号变了 ⇒ current() 下次重读（含内存态，直接从 _memAcc 拿）
+    _verified = true            // ★ 刚通过服务端登录/注册 ⇒ 这个 token 是可信的 ✓
     if keep {
         save(a)
         return
@@ -100,7 +101,47 @@ export func remember(Account a, bool keep) {
 }
 
 // 会话内清掉内存态（登出 / 换账号时调）
-export func drop_mem() { _hasMem = false }
+export func drop_mem() { _hasMem = false; _verified = false }
+
+// ==================== token 的服务端校验（★ 2026-11-08 安全修复）====================
+//   漏洞现场（被黑盒复现）：`is_logged_in` 只判断 `token != ""`，完全没联网 ——
+//   往 account.json 里写 {"token":"随便什么"} 就能跳过「必须登录」，而且程序不会改写它。
+//   现在：**必须由服务端确认**。GET /api/me 返回 ok 才算登录；
+//   连不上 / 超时 / 401 / 返回体不对，一律当作未登录，并且把本地凭据清掉（否则下次又"看着像登录"）。
+//
+//   取舍：这是"宁可误杀"的策略 —— 后端不可达时用户会被要求登录。
+//   如果以后要做离线可用，正确做法是服务端签发带过期时间的 token、客户端本地验签，
+//   而不是像原来那样"本地有 token 就放行"。
+var _verified = false
+
+export func is_verified(): bool { return _verified }
+
+export func verify_remote(): bool {
+    Account a = current()
+    if a.token == "" {
+        _verified = false
+        return false
+    }
+    // 专用短超时（3 秒）：启动时要等它，连不上就别让用户干等 8 秒 ✓
+    bool ok = false
+    HttpClient c = net.createClient()
+    if c.isOk() {
+        c.setTimeout(3000)
+        c.addHeaders(["Accept: application/json", "Authorization: Bearer " + a.token])
+        Response r = c.get(join_url(a.base, "/api/me"))
+        c.close()
+        if r.statusCode == 200 {
+            var d = r.json() as Dict
+            if d != null and _str(d.get("ok", "false")) == "true" { ok = true }
+        }
+    }
+    _verified = ok
+    if not ok {
+        // token 不被认可（或服务器根本连不上）⇒ 本地这份凭据作废
+        logout(a)
+    }
+    return ok
+}
 
 // 地址规范化：空的回默认；没写协议就补 http://（用户多半只填 1.2.3.4:8090）
 export func normalize_base(string s): string {
