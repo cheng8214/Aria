@@ -21,6 +21,54 @@ export func health(Dict req): Dict {
     return http.json({ok: true, service: "aria-server", version: cfg.VERSION})
 }
 
+// ==================== 登录限流（★ 2026-11-08 防密码爆破）====================
+//   原来 api_login 失败只 `sec_log` 记一行、不阻止继续尝试 ⇒ 密码可以被无限次试。
+//   而服务端在公网（s4.v100.vip:5767），拿常见弱密码字典跑几小时就能撞开。
+//   对比一下风险量级：token 被拷走最多用 30 天（服务端逐请求验 expires ✓），
+//   密码被破则是永久（攻击者还能改密码把你锁在外面）。
+//   策略：同一 (IP, 用户名) 连续失败 LOGIN_MAX_FAIL 次 ⇒ 锁 LOGIN_LOCK_SEC 秒；
+//        锁定期内直接 429，**不查库**（避免被拿来打 CPU）；到期自动失效（按 until 判断）；
+//        成功登录清掉该 key ✓
+const int LOGIN_MAX_FAIL = 5
+const int LOGIN_LOCK_SEC = 300
+
+func _fail_key(Dict req, string name): string {
+    return util.req_ip(req) + "|" + name.to_lower()
+}
+
+// 剩余锁定秒数（0 = 没锁）
+func login_lock_left(Dict req, string name): int {
+    var r = db.first("SELECT until FROM login_fails WHERE k = ?", [_fail_key(req, name)])
+    if r.len() == 0 { return 0 }
+    int until = _int(_str(r.get("until", "0")))
+    int now = util.nowSec()
+    if until <= now { return 0 }
+    return until - now
+}
+
+// 记一次失败；够阈值就上锁（cnt 归零，解锁后再给满额机会）
+func login_fail(Dict req, string name) {
+    string k = _fail_key(req, name)
+    var r = db.first("SELECT cnt FROM login_fails WHERE k = ?", [k])
+    if r.len() == 0 {
+        db.run("INSERT INTO login_fails(k, cnt, until) VALUES(?, 1, 0)", [k])
+        return
+    }
+    int cnt = _int(_str(r.get("cnt", "0"))) + 1
+    if cnt >= LOGIN_MAX_FAIL {
+        db.run("UPDATE login_fails SET cnt = 0, until = ? WHERE k = ?",
+               [util.nowSec() + LOGIN_LOCK_SEC, k])
+        util.sec_log("AUTH_LOCK", "ip=" + util.req_ip(req) + " user=" + name
+                     + " cnt=" + _str(cnt) + " lock=" + _str(LOGIN_LOCK_SEC) + "s")
+        return
+    }
+    db.run("UPDATE login_fails SET cnt = ? WHERE k = ?", [cnt, k])
+}
+
+func login_success(Dict req, string name) {
+    db.run("DELETE FROM login_fails WHERE k = ?", [_fail_key(req, name)])
+}
+
 // ==================== 注册 / 登录 ====================
 // POST /api/register  {"username","password","question","answer"} → {ok, token, expiresIn, user}
 //   ★ 2026-11-03：注册必填密保（q + answer）—— 没密保就没法自助找回密码，
@@ -62,21 +110,30 @@ export func api_login(Dict req): Dict {
     string pass = _str(b.get("password", ""))
     if name == "" or pass == "" { return util.err400("用户名和密码都要填") }
 
+    // ★ 2026-11-08：先看是否还在锁定期 —— 放在查库之前，被爆破时也不消耗 CPU
+    int lockLeft = login_lock_left(req, name)
+    if lockLeft > 0 {
+        return http.status(429, "尝试次数过多，请 " + _str(lockLeft) + " 秒后再试")
+    }
+
     var u = db.first("SELECT id, salt, kdf, pass_hash FROM users WHERE username = ?", [name])
     // 用户名不存在与密码错给同一条报错（不泄露"这个号存不存在"）
     //   ★ 审计：失败只记"谁在试"，**不记密码**（日志泄露比爆破更糟 ✗）
     if u.len() == 0 {
         util.sec_log("AUTH_FAIL", "ip=" + util.req_ip(req) + " user=" + name + " reason=no-such-user")
+        login_fail(req, name)
         return util.err401("用户名或密码不对")
     }
     string salt = _str(u.get("salt", ""))
     if auth.hashPass(salt, pass) != _str(u.get("pass_hash", "")) {
         util.sec_log("AUTH_FAIL", "ip=" + util.req_ip(req) + " user=" + name + " reason=bad-password")
+        login_fail(req, name)
         return util.err401("用户名或密码不对")
     }
 
     int uid = _int(_str(u.get("id", "0")))
     db.run("UPDATE users SET last_login = ? WHERE id = ?", [util.nowSec(), uid])
+    login_success(req, name)          // 登录成功 ⇒ 清掉失败计数 ✓
     string tok = auth.issueToken(uid, req)
     print("[login] " + name + " (uid=" + _str(uid) + ")")
     return http.json({ok: true, token: tok, expiresIn: cfg.TOKEN_TTL, user: me_obj(user_row(name))})

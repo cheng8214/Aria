@@ -258,6 +258,14 @@ export func initSchema() {
         + "cid INTEGER NOT NULL,"
         + "ts INTEGER NOT NULL,"
         + "PRIMARY KEY(uid, kind, cid))")
+    // ★ 2026-11-08：登录失败计数（防密码爆破）
+    //   为什么用表而不是内存 Dict：服务端是 4 个 worker 线程，模块级 Dict 各线程共享
+    //   但并发 add/remove 没有锁 ⇒ 计数不准甚至崩；SQLite 的写有锁，跨线程天然安全 ✓
+    //   k = "ip|username"（按 IP 限，防止换用户名绕过；也按用户名限，防止换 IP 打同一个号）
+    conn().exec("CREATE TABLE IF NOT EXISTS login_fails ("
+        + "k TEXT PRIMARY KEY,"
+        + "cnt INTEGER NOT NULL,"
+        + "until INTEGER NOT NULL)")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_sid ON playlist_comments(sid, id)")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_pc_parent ON playlist_comments(parent)")
     conn().exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spl_uid_pid ON shared_playlists(uid, pid)")
