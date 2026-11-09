@@ -432,13 +432,11 @@ export func save_shard(string id, string title, string artist, string root, stri
 export func finish_ff(string file, string title, string artist, int tags,
                       string lrcText, string picUrl) {
     if file == "" or not files.exists(file) { return }
-    // 去扩展名拿 base —— ⚠ 不能用字节下标切（中文路径会切坏），走 split（同 scan 的口径 ✓）
+    // 去扩展名拿 base —— ★ 2026-11-10：改用 `dirs.stem`（原来是自己 `split(".")` 再拼回去，
+    //   那是"没有 stem"时代的绕法，且对隐藏文件 `".a"` 会把整名吃掉 ✗）。
+    //   stem 与 extname 严格互补：`stem + extname == basename`；照旧不用字节下标切（中文路径会切坏）✓
     string nm = dirs.basename(file)
-    var parts = strings.split(nm, ".")
-    string stem = parts[0]
-    if parts.len() >= 2 {
-        for 1 : parts.len() - 2 to k { stem = stem + "." + parts[k] }
-    }
+    string stem = dirs.stem(file)
     string dir = file.replace(nm, "")
     string base = dir + stem
     // ① 歌词：解析站给的原文直接落同名 .lrc

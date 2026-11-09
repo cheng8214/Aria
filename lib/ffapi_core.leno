@@ -25,6 +25,7 @@ import "WebNet" as net
 import jsons
 import strings
 import times
+import dirs          // ext() 用 dirs.extname（2026-11-10：取扩展名不必再 split 全路径）
 
 use net.(Response, HttpClient)
 
@@ -174,9 +175,12 @@ export struct Parsed {
         if url == "" { return "" }
         int q = url.find("?")
         string path = if q >= 0 then url.slice(0, q - 1) else url
-        var parts = path.split(".")          // 没有 rfind ⇒ 按点切开取最后一段
-        if parts.len() < 2 { return "" }
-        return parts[parts.len() - 1].to_lower()
+        // ★ 2026-11-10：原来这里写着"没有 rfind ⇒ 按点切开取最后一段"（把整条 URL 按 '.'
+        //   切开再取末段 —— 域名里的点、目录里的点都会混进来）。现在有 `dirs.extname`：
+        //   它只看**文件名段**、只认**最后一个点**、隐藏文件不算扩展名 ⇒ 正好是这里要的口径 ✓
+        string ex = dirs.extname(path)
+        if ex == "" { return "" }
+        return ex.byte_slice(1, ex.byte_len() - 1).to_lower()
     }
 
     func lossless(): bool { return ext() == "flac" }
