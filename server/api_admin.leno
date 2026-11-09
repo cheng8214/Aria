@@ -16,6 +16,24 @@ import "./auth.leno" as auth
 import "./api_playlist.leno" as pl
 import "./admin_page.leno" as adminpg
 
+// ==================== 数据结构 ====================
+// ★ 2026-11-09（P1）：用户列表从 `Array[Dict]` 改成 `Array[User]`。
+//   原来是"每个字段一句 `_int(_str(r.get("x", "0")))`"的手写映射 —— 字段改名不报错、
+//   少写一个字段也不报错。现在 `jsons.fill(u, r)` 按**字段声明类型**自动填：
+//     · SQLite 的 `column_text` 给的全是字符串 ⇒ 字符串→数字由 fill 负责
+//     · JSON 里多出来的列自动忽略；缺的列保留默认值
+//   字段顺序刻意与原来的 Dict 字面量一致（id/username/nickname/aver/role/created/lastLogin），
+//   这样序列化出来的 JSON **逐字节不变**。
+struct User {
+    int id = 0
+    string username = ""
+    string nickname = ""
+    int aver = 0
+    int role = 0
+    int created = 0
+    int lastLogin = 0
+}
+
 // ==================== 页面 ====================
 // GET /admin → 管理面板页面（HTML 在 admin_page.leno 里，单独一个文件 ✓）
 //   页面与 /api/* **同源** ⇒ 浏览器不会发跨域预检，也就不需要本地代理了
@@ -49,13 +67,15 @@ export func api_admin_users(Dict req): Dict {
     if lim <= 0 or lim > 500 { lim = 100 }
     var rows = db.all("SELECT id, username, nickname, aver, role, created, last_login "
                       + "FROM users ORDER BY id ASC LIMIT ?", [lim])
-    // ★ 2026-11-09：改用 `map`（原来是"空数组 + 循环 + add 一个字面量"）。
-    //   纯转换、无状态、无 break ⇒ 与原来等价 ✓
-    Array[Dict] out = rows.map(func(Dict r) {
-        return {id: _int(_str(r.get("id", "0"))), username: _str(r.get("username", "")),
-                nickname: _str(r.get("nickname", "")), aver: _int(_str(r.get("aver", "0"))),
-                role: _int(_str(r.get("role", "0"))), created: _int(_str(r.get("created", "0"))),
-                lastLogin: _int(_str(r.get("last_login", "0")))}
+    // ★ 2026-11-09（P1）：`Array[Dict]` + 7 句手写 `_int(_str(...))` → `Array[User]` + `jsons.fill`。
+    //   注意列名 `last_login` 与字段名 `lastLogin` **不一致** ⇒ 先改键名再填，
+    //   fill 只认字段名（不做蛇形/驼峰自动映射，避免"看起来能对上"的隐式约定）。
+    Array[User] out = rows.map(func(Dict r) {
+        Dict row = r.copy()
+        if row.has("last_login") { row.set("lastLogin", row.get("last_login")) }
+        User u = new User()
+        jsons.fill(u, row)
+        return u
     })
     return http.json({ok: true, users: out})
 }
