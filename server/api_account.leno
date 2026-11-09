@@ -32,6 +32,49 @@ export func health(Dict req): Dict {
 const int LOGIN_MAX_FAIL = 5
 const int LOGIN_LOCK_SEC = 300
 
+// ==================== 注册限流（★ 2026-11-09）====================
+//   登录做了限流，注册却没做 —— 同一台机器可以无限建号：把用户名占掉、
+//   把 users 表撑大、把「谁是本人」这件事搅浑。
+//   复用 login_fails 表（k 前缀区分），语义差异：
+//     · 登录：cnt 累加到阈值 ⇒ until = 锁 5 分钟（cnt 归零）
+//     · 注册：cnt 是**窗口内计数**，until 是**窗口结束时间**；到点自动重新计
+//   ⇒ 同一个 IP 每小时最多建 REG_MAX_PER_HOUR 个号。
+const int REG_MAX_PER_HOUR = 5
+const int REG_WINDOW_SEC = 3600
+
+func _reg_key(Dict req): string {
+    return "reg|" + util.req_ip(req)
+}
+
+// 剩余禁止注册的秒数（0 = 可以注册）
+func reg_lock_left(Dict req): int {
+    var r = db.first("SELECT cnt, until FROM login_fails WHERE k = ?", [_reg_key(req)])
+    if r.len() == 0 { return 0 }
+    int until_ = _int(_str(r.get("until", "0")))
+    int now = util.nowSec()
+    if until_ <= now { return 0 }              // 窗口已过 ⇒ 重新开始
+    int cnt = _int(_str(r.get("cnt", "0")))
+    if cnt < REG_MAX_PER_HOUR { return 0 }
+    return until_ - now
+}
+
+// 记一次成功注册（失败的注册不计，否则打错密码也会被限）
+func reg_hit(Dict req) {
+    string k = _reg_key(req)
+    int now = util.nowSec()
+    var r = db.first("SELECT cnt, until FROM login_fails WHERE k = ?", [k])
+    if r.len() == 0 {
+        db.run("INSERT INTO login_fails(k, cnt, until) VALUES(?, 1, ?)", [k, now + REG_WINDOW_SEC])
+        return
+    }
+    int until_ = _int(_str(r.get("until", "0")))
+    if until_ <= now {
+        db.run("UPDATE login_fails SET cnt = 1, until = ? WHERE k = ?", [now + REG_WINDOW_SEC, k])
+        return
+    }
+    db.run("UPDATE login_fails SET cnt = cnt + 1 WHERE k = ?", [k])
+}
+
 func _fail_key(Dict req, string name): string {
     return util.req_ip(req) + "|" + name.to_lower()
 }
@@ -74,6 +117,11 @@ func login_success(Dict req, string name) {
 //   ★ 2026-11-03：注册必填密保（q + answer）—— 没密保就没法自助找回密码，
 //     而桌面端用户丢密码后**没有别的路**（没有邮箱/手机号体系）。答案与密码一样加盐哈希 ✓
 export func api_register(Dict req): Dict {
+    // ★ 2026-11-09：放在解析 body 之前 —— 被限流时连 JSON 都不用解 ✓
+    int regLeft = reg_lock_left(req)
+    if regLeft > 0 {
+        return http.status(429, "本机注册过于频繁，请 " + _str(regLeft / 60 + 1) + " 分钟后再试")
+    }
     var b = util.body_json(req)
     string name = _str(b.get("username", "")).trim()
     string pass = _str(b.get("password", ""))
@@ -97,6 +145,7 @@ export func api_register(Dict req): Dict {
          auth.hashPass(asalt, ans), (if admin.in_admin_list(name) then 1 else 0)])
     int uid = db.lastId()
     if uid <= 0 { return http.jsonStatus(500, {ok: false, error: "建号失败（数据库写入异常）"}) }
+    reg_hit(req)                      // ★ 2026-11-09：只有**成功建号**才计入配额
     string tok = auth.issueToken(uid, req)
     print("[register] " + name + " (uid=" + _str(uid) + ")" +
           (if admin.in_admin_list(name) then " [admin]" else ""))
