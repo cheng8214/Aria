@@ -389,6 +389,24 @@ export func api_playlist_comment(Dict req): Dict {
 // GET /api/playlist/comments?id=N&limit=50
 //   返回**两层结构**：顶层评论（新的在前）+ 各自的回复（早的在前，最多带 3 条 + replyCount）
 //   ★ 2026-11-06 评论区升级：一次给全，客户端不用再按 parent 自己拼 ✓
+// ★ 2026-11-09（P1）：评论行从 Dict 改成 struct。
+//   原来是 11 句 `_int(_str(r.get("x", "0")))` —— 字段改名不报错、少一个也不报错。
+//   `jsons.fill` 按字段声明类型自动填（DB 的 column_text 全是字符串，由它转数字）。
+//   字段名与输出 JSON 的键逐字一致（含 `reply_uid` / `reply_nick` 这两个下划线名）。
+struct Comment {
+    int id = 0
+    int uid = 0
+    string nickname = ""
+    int aver = 0
+    string content = ""
+    int ts = 0
+    int parent = 0
+    int likes = 0
+    bool liked = false
+    int reply_uid = 0
+    string reply_nick = ""
+}
+
 export func api_playlist_comments(Dict req): Dict {
     int sid = http.queryInt(req, "id", 0)
     int lim = http.queryInt(req, "limit", 50)
@@ -417,47 +435,48 @@ export func api_playlist_comments(Dict req): Dict {
         if nn == "" { nn = _str(uu.get("username", "")) }
         nickMap.set(_str(uu.get("id", "0")), nn)
     }
-    Array[Dict] all = []
-    for 0 : rows.len() - 1 to i {
-        var r = rows[i]
-        string nick = _str(r.get("nickname", ""))
-        if nick == "" { nick = _str(r.get("username", "")) }
-        all.add({id: _int(_str(r.get("id", "0"))), uid: _int(_str(r.get("uid", "0"))),
-                 nickname: nick, aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
-                 parent: _int(_str(r.get("parent", "0"))), likes: _int(_str(r.get("likes", "0"))),
-                 liked: _int(_str(r.get("liked", "0"))) > 0,
-                 reply_uid: _int(_str(r.get("reply_uid", "0"))),
-                 reply_nick: _str(nickMap.get(_str(r.get("reply_uid", "0")), ""))})
-    }
+    // ★ 2026-11-09（P1）：11 句 `_int(_str(r.get("x","0")))` → struct + `jsons.fill`
+    Array[Comment] all = rows.map(func(Dict r) {
+        Comment c = new Comment()
+        // 同名字段（id/uid/nickname/aver/content/ts/parent/likes/reply_uid）由 fill 按类型填
+        jsons.fill(c, r)
+        // nickname 为空 ⇒ 退 username（fill 不做这种回退）
+        if c.nickname == "" { c.nickname = _str(r.get("username", "")) }
+        // ⚠ `liked` 是 `COUNT(*)`，可能是 "2"；fill 的"字符串→bool"只认 "1"/"0"
+        //   ⇒ 必须填完再按 > 0 覆盖，否则「已点赞」永远不亮（同 api_notice 的 replied）
+        c.liked = _int(_str(r.get("liked", "0"))) > 0
+        // "回复 @某人" 的昵称：DB 取不到，查 nickMap
+        c.reply_nick = _str(nickMap.get(_str(r.get("reply_uid", "0")), ""))
+        return c
+    })
     Array[Dict] out = []
     int n = 0
     for 0 : all.len() - 1 to k {
-        var t = all[k]
-        if _int(_str(t.get("parent", "0"))) != 0 { continue }     // 只从顶层出发
+        Comment t = all[k]
+        if t.parent != 0 { continue }     // 只从顶层出发
         if n >= lim { break }
         n = n + 1
-        int tid = _int(_str(t.get("id", "0")))
-        Array[Dict] reps = []
+        int tid = t.id
+        Array[Comment] reps = []
         int cnt = 0
         for 0 : all.len() - 1 to j {
-            var c = all[j]
-            if _int(_str(c.get("parent", "0"))) != tid { continue }
+            Comment c = all[j]
+            if c.parent != tid { continue }
             cnt = cnt + 1
             // ★ 2026-11-06 用户要求：回复**不再折叠**（全给，最多 20 条兜底 ✓）
             if reps.len() < 20 { reps.add(c) }                    // 新的在前
         }
         // 回复按"早的在上"展示 ⇒ 反转（只反转取到的那 3 条）
-        Array[Dict] rev = []
+        Array[Comment] rev = []
         int m = reps.len() - 1
         while m >= 0 {
             rev.add(reps[m])
             m = m - 1
         }
-        out.add({id: tid, uid: _int(_str(t.get("uid", "0"))), nickname: _str(t.get("nickname", "")),
-                 aver: _int(_str(t.get("aver", "0"))), content: _str(t.get("content", "")),
-                 ts: _int(_str(t.get("ts", "0"))), parent: 0,
-                 likes: _int(_str(t.get("likes", "0"))), liked: _str(t.get("liked", "false")) == "true",
+        // 输出仍用 Dict（对外 JSON 形状不变），但字段直接读 struct ⇒ 不再有 _int(_str(...))
+        out.add({id: tid, uid: t.uid, nickname: t.nickname, aver: t.aver,
+                 content: t.content, ts: t.ts, parent: 0,
+                 likes: t.likes, liked: t.liked,
                  reply_uid: 0, reply_nick: "",
                  replyCount: cnt, replies: rev})
     }
