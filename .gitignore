@@ -32,3 +32,4 @@ server/admin.json
 # 本机账号凭据（含 token，绝不入库）
 account.json
 account.json.*
+.cm

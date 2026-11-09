@@ -21,7 +21,7 @@
 //
 // 约定：本文件不 print、不含 main() ⇒ CLI 与 GUI 共用。
 import "Crypto" as crypto
-import "web_net" as net
+import "WebNet" as net
 import jsons
 import strings
 import times

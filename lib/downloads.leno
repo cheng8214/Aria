@@ -7,7 +7,7 @@
 //   import "./lib/downloads.leno" as dl
 //   bool ok = dl.save("661608480", "晴天", "周杰伦", root)      // 返回是否成功落盘
 //   Array[Song] songs = dl.scan(root)                          // 扫已下载的
-import "web_net" as net
+import "WebNet" as net
 import "kuwo_core.leno" as kuwo
 import "kuwo_cover.leno" as cover          // 下载时顺带把封面落成同名 .jpg ✓
 import "kuwo_lyric.leno" as kuwo_lyric     // 歌词（逐字优先，退回标准 LRC ✓）

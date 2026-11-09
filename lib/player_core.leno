@@ -31,7 +31,7 @@ use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageVie
           VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
 import "../music_data.leno" as data
 use data.(Song, Shelf, NavItem)
-import "web_net" as net
+import "WebNet" as net
 import "./kuwo_core.leno" as kuwo
 import "./kuwo_cover.leno" as cover
 import "./kuwo_artist.leno" as kart

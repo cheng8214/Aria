@@ -10,7 +10,7 @@
 //   搜索：   ["OK",""] / ["ERR",原因]  + 数据行 [歌名,歌手,专辑,时长秒,格式,体积,id]
 //   首页：   ["REC",""] …数据行… ["NEW",""] …数据行…   （失败 ["ERR",原因]）
 //   封面：   ["REC"] 之外的普通消息是 [id, 本地路径]
-import "web_net" as net
+import "WebNet" as net
 import "kuwo_core.leno" as kuwo
 import "kuwo_playlist.leno" as plq      // 歌单（推荐列表 / 详情）
 import dirs

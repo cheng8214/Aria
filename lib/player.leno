@@ -8,7 +8,7 @@
 import "./store.leno" as store          // 本地持久化（喜欢 / 最近播放 → 缓存\library.json）
 import "SDL3" as SDL3
 import "../music_data.leno" as data
-import "web_net" as net
+import "WebNet" as net
 import "./kuwo_core.leno" as kuwo   // 酷我音乐（搜索/直链）
 import "./kuwo_cover.leno" as cover // 酷我封面（详情页 pic120 → 500px 大图）
 import "./kuwo_artist.leno" as kart // 热门歌手（官方歌手页 SSR → 圆形头像）

@@ -5,7 +5,7 @@
 // 验四件事：① 本地算的签名站方认（不认就是 403）；② 搜索回来的是网易云同款 SongInfo；
 //          ③ 能解析出真实音频直链（含音质档）；④ 直链能真的落盘 ✓
 import "../lib/ffapi_core.leno" as ff
-import "web_net" as net
+import "WebNet" as net
 
 func head(string s, int n): string {
     if s.len() <= n { return s }

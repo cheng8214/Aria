@@ -3,7 +3,7 @@
 //   对照：curl 打同一个地址是 HTTP 200/206 完全正常 ⇒ 问题在客户端这一侧
 //
 // 用法：build\leno.exe "leno_gui\应用\Aria\tools\test_ffurl.leno"
-import "web_net" as net
+import "WebNet" as net
 import "../lib/ffapi_core.leno" as ff
 
 use net.(HttpClient, Response)

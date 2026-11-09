@@ -12,7 +12,7 @@
 //
 // 用法与 kuwo_core 一致：调用方传 HttpClient，失败一律返回空（不抛异常）。
 import jsons
-import "web_net" as net
+import "WebNet" as net
 import "./kuwo_core.leno" as kuwo
 use net.(HttpClient, Response)
 use kuwo.SongInfo

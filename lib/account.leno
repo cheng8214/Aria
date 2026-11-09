@@ -16,7 +16,7 @@ import jsons
 import files
 import dirs
 import strings
-import "web_net" as net
+import "WebNet" as net
 import "./settings.leno" as cfg
 use net.(HttpClient, Response)
 

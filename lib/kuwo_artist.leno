@@ -11,7 +11,7 @@
 //
 // ⚠ 不换 /500/ 大图：圆形头像最大显示 ~100px，120px 图解码只有 120×120×4 ≈ 57KB ✓
 // ⚠ 网络调用（hot / avatars）都**要在工作线程里跑**，界面线程只读结果 ✓
-import "web_net" as net
+import "WebNet" as net
 import strings
 import dirs
 import files

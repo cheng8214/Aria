@@ -17,7 +17,7 @@
 //
 // 约定：**一首歌一次请求**，文件按 `<id>.jpg` 落盘，命中缓存直接返回（零请求 ✓）
 //   失败返回 ""（调用方保持占位图即可，别抛异常）
-import "web_net" as net
+import "WebNet" as net
 import strings
 import dirs
 import files
