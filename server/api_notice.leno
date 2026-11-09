@@ -88,17 +88,20 @@ export func api_notices(Dict req): Dict {
     }
 
     // 合并排序（时间倒序）+ 只留 lim 条
-    Array[Dict] sorted = []
-    while out.len() > 0 and sorted.len() < lim {
-        int bi = 0
-        int bt = -1
-        for 0 : out.len() - 1 to i {
-            int t = _int(_str(out[i].get("ts", "0")))
-            if t > bt { bt = t; bi = i }
-        }
-        sorted.add(out[bi])
-        out.remove(bi)
-    }
+    //   ★ 2026-11-09：改用 `sort(比较器)` + 截前 lim 条。
+    //   原来是"每轮从头线性找最大 + `out.remove(bi)`" —— 找最大 O(n)，而 remove 还要
+    //   整体前移又是 O(n)，最坏 lim×n 次比较 + lim×n 次搬移。全量排序 O(n log n)
+    //   更短也更快（lim 大时差得更多）。
+    //   等价性：`sort` 是**稳定**的 ⇒ 相等 ts 保持原序；原实现用 `t > bt` 严格比较、
+    //   相等时保留先遇到的那条 ⇒ 顺序完全一致 ✓
+    out.sort(func(Dict a, Dict b) {
+        int ta = _int(_str(a.get("ts", "0")))
+        int tb = _int(_str(b.get("ts", "0")))
+        return tb - ta                                  // 时间倒序（大的在前）
+    })
+    //   截断用 `[a:b]` 切片（闭区间）—— Array 没有 slice() 方法，这是它的切片语法
+    Array[Dict] sorted = out
+    if out.len() > lim { sorted = out[0 : lim - 1] }
 
     int unread = 0
     for sorted to one {
