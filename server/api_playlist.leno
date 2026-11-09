@@ -173,7 +173,28 @@ export func api_playlist_unshare(Dict req): Dict {
 
 // ==================== 列表 / 详情 ====================
 // 一行的展示形态（列表 / 详情共用）：封面 sid 取第一首，避免传图 ✓
-export func shared_row(Dict r): Dict {
+// ★ 2026-11-09（P1）：分享歌单的一行从 Dict 改成 struct。
+//   原来 12 个字段各写一句 `_int(_str(r.get("x", "0")))` —— 字段改名不报错、
+//   少一个也不报错。现在 `jsons.fill` 按**声明类型**自动填，只剩 3 个**算出来的**字段手工赋。
+//   字段名刻意与输出 JSON 的键一致（含 `cover_sid` / `has_cover` 这两个下划线名），
+//   所以序列化结果**逐字节不变**。
+struct SharedRow {
+    int id = 0
+    string name = ""
+    string desc = ""
+    int uid = 0
+    string nickname = ""
+    int aver = 0
+    int count = 0            // 算出来的：songs 数组长度
+    int plays = 0
+    int likes = 0
+    string cover_sid = ""    // 算出来的：songs[0][0]
+    int has_cover = 0        // 算出来的：cover 列非空
+    int created = 0
+    int updated = 0
+}
+
+export func shared_row(Dict r): SharedRow {
     string songsJson = _str(r.get("songs", "[]"))
     string coverSid = ""
     int cnt = 0
@@ -192,15 +213,19 @@ export func shared_row(Dict r): Dict {
     string nick = _str(r.get("nickname", ""))
     if nick == "" { nick = _str(r.get("username", "")) }
     // has_cover：作者分享时带了自己的封面图（客户端优先用它，没有才按 cover_sid 取酷我封面 ✓）
-    bool hasCv = _str(r.get("cover", "")) != ""
-    return {id: _int(_str(r.get("id", "0"))), name: _str(r.get("name", "")),
-            desc: _str(r.get("desc", "")), uid: _int(_str(r.get("uid", "0"))),
-            nickname: nick, aver: _int(_str(r.get("aver", "0"))),
-            count: cnt, plays: _int(_str(r.get("plays", "0"))),
-            likes: _int(_str(r.get("likes", "0"))),          // 点赞数（卡片/详情都显示 ✓）
-            cover_sid: coverSid, has_cover: (if hasCv then 1 else 0),
-            created: _int(_str(r.get("created", "0"))),
-            updated: _int(_str(r.get("updated", "0")))}
+    bool hasCv = _str(r.get("cover", "") ) != ""
+
+    // ① 直接同名的 9 个字段（id/name/desc/uid/nickname/aver/plays/likes/created/updated）
+    //   由 fill 按类型填；`nickname` 先被填成 DB 的 nickname，下面再按"空则退 username"覆盖。
+    SharedRow o = new SharedRow()
+    jsons.fill(o, r)
+
+    // ② 3 个算出来的字段
+    o.count = cnt
+    o.cover_sid = coverSid
+    o.has_cover = if hasCv then 1 else 0
+    o.nickname = nick
+    return o
 }
 
 // GET /api/playlists?sort=hot|new&limit=N（需登录）→ 全站分享的歌单
@@ -214,8 +239,7 @@ export func api_playlists(Dict req): Dict {
     var rows = db.all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                    + "u.username, u.nickname, u.aver FROM shared_playlists p "
                    + "JOIN users u ON u.id = p.uid ORDER BY " + order + " LIMIT ?", [lim])
-    Array[Dict] out = []
-    for 0 : rows.len() - 1 to i { out.add(shared_row(rows[i])) }
+    Array[SharedRow] out = rows.map(func(Dict r) { return shared_row(r) })
     return http.json({ok: true, sort: sort, playlists: out})
 }
 
@@ -251,8 +275,8 @@ export func api_playlist_info(Dict req): Dict {
     } catch e {
         print("[share] 详情解析 songs 失败：" + _str(e))
     }
-    Dict meta = shared_row(r)
-    meta.set("plays", _int(_str(r.get("plays", "0"))) + 1)   // 返回里的次数与刚才 +1 后的库内值一致 ✓
+    SharedRow meta = shared_row(r)
+    meta.plays = _int(_str(r.get("plays", "0"))) + 1   // 返回里的次数与刚才 +1 后的库内值一致 ✓
     return http.json({ok: true, playlist: meta, songs: rows})
 }
 

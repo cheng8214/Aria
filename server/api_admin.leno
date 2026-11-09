@@ -162,8 +162,7 @@ export func api_admin_playlists(Dict req): Dict {
     var rows = db.all("SELECT p.id, p.uid, p.name, p.desc, p.songs, p.plays, p.likes, p.created, p.updated, p.cover, "
                       + "u.username, u.nickname, u.aver FROM shared_playlists p "
                       + "JOIN users u ON u.id = p.uid ORDER BY p.id DESC LIMIT ?", [lim])
-    Array[Dict] out = []
-    for rows to r { out.add(pl.shared_row(r)) }
+    Array[pl.SharedRow] out = rows.map(func(Dict r) { return pl.shared_row(r) })
     return http.json({ok: true, playlists: out})
 }
 
