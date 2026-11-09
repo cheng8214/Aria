@@ -9,11 +9,31 @@
 import "./db.leno" as db
 import "./util.leno" as util
 import "HTTP" as http
+import jsons                 // ★ 2026-11-09：通知条目改用 struct + jsons.fill
 import times
 
 // GET /api/notices?limit=50
 //   → {ok, unread, items: [{kind:"reply"|"like", cid, parent, sid, plname,
 //                           from, fromUid, aver, content, ts}]}
+// ★ 2026-11-09（P1）：通知条目从 Dict 改成 struct。
+//   reply / like 两类字段完全相同（11 个），用 `kind` 区分 ⇒ 一个结构体装得下。
+//   字段名与输出 JSON 的键**逐字一致**（含 `from` / `fromUid`），序列化结果不变。
+//   ⚠ `replied` 在 DB 里是 **COUNT**（可能是 "2"），不是布尔 ——
+//     fill 的字符串→bool 只认 "1"/"0"/"true"/"false"，所以这一项填完要手工覆盖。
+struct Notice {
+    string kind = ""
+    int cid = 0
+    int parent = 0
+    int sid = 0
+    string plname = ""
+    string from = ""
+    int fromUid = 0
+    int aver = 0
+    string content = ""
+    int ts = 0
+    bool replied = false
+}
+
 export func api_notices(Dict req): Dict {
     string name = _str(req["user"])
     var me0 = db.first("SELECT id, notice_ts FROM users WHERE username = ?", [name])
@@ -23,7 +43,7 @@ export func api_notices(Dict req): Dict {
     int lim = http.queryInt(req, "limit", 50)
     if lim <= 0 or lim > 100 { lim = 50 }
 
-    Array[Dict] out = []
+    Array[Notice] out = []
 
     // ① 别人回复了我的评论
     //   `reply_uid = 我` 覆盖"回复了我的回复"；`parent` 指向我发的顶层评论覆盖"直接在楼里回我"
@@ -50,12 +70,12 @@ export func api_notices(Dict req): Dict {
         var r = reps[i]
         string nn = _str(r.get("nick", ""))
         if nn == "" { nn = _str(r.get("uname", "")) }
-        out.add({kind: "reply", cid: _int(_str(r.get("cid", "0"))),
-                 parent: _int(_str(r.get("parent", "0"))), sid: _int(_str(r.get("sid", "0"))),
-                 plname: _str(r.get("plname", "")), from: nn,
-                 fromUid: _int(_str(r.get("fromUid", "0"))), aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
-                 replied: _int(_str(r.get("replied", "0"))) > 0})
+        Notice n = new Notice()
+        jsons.fill(n, r)                  // cid/parent/sid/plname/fromUid/aver/content/ts
+        n.kind = "reply"
+        n.from = nn
+        n.replied = _int(_str(r.get("replied", "0"))) > 0   // COUNT ⇒ 手工判 >0
+        out.add(n)
     }
 
     // ② 别人赞了我的评论
@@ -78,13 +98,12 @@ export func api_notices(Dict req): Dict {
         var r = likes[i]
         string nn = _str(r.get("nick", ""))
         if nn == "" { nn = _str(r.get("uname", "")) }
-        out.add({kind: "like", cid: _int(_str(r.get("cid", "0"))),
-                 parent: _int(_str(r.get("parent", "0"))),
-                 sid: _int(_str(r.get("sid", "0"))), plname: _str(r.get("plname", "")),
-                 from: nn, fromUid: _int(_str(r.get("fromUid", "0"))),
-                 aver: _int(_str(r.get("aver", "0"))),
-                 content: _str(r.get("content", "")), ts: _int(_str(r.get("ts", "0"))),
-                 replied: _int(_str(r.get("replied", "0"))) > 0})
+        Notice n = new Notice()
+        jsons.fill(n, r)
+        n.kind = "like"
+        n.from = nn
+        n.replied = _int(_str(r.get("replied", "0"))) > 0   // COUNT ⇒ 手工判 >0
+        out.add(n)
     }
 
     // 合并排序（时间倒序）+ 只留 lim 条
@@ -94,18 +113,16 @@ export func api_notices(Dict req): Dict {
     //   更短也更快（lim 大时差得更多）。
     //   等价性：`sort` 是**稳定**的 ⇒ 相等 ts 保持原序；原实现用 `t > bt` 严格比较、
     //   相等时保留先遇到的那条 ⇒ 顺序完全一致 ✓
-    out.sort(func(Dict a, Dict b) {
-        int ta = _int(_str(a.get("ts", "0")))
-        int tb = _int(_str(b.get("ts", "0")))
-        return tb - ta                                  // 时间倒序（大的在前）
+    out.sort(func(Notice a, Notice b) {
+        return b.ts - a.ts                              // 时间倒序（大的在前）
     })
     //   截断用 `[a:b]` 切片（闭区间）—— Array 没有 slice() 方法，这是它的切片语法
-    Array[Dict] sorted = out
+    Array[Notice] sorted = out
     if out.len() > lim { sorted = out[0 : lim - 1] }
 
     int unread = 0
     for sorted to one {
-        if _int(_str(one.get("ts", "0"))) > readTs { unread = unread + 1 }
+        if one.ts > readTs { unread = unread + 1 }
     }
     // ★ 2026-11-06：`mark=1` 时顺手把已读位置推到现在 —— 客户端打开列表就一个请求搞定，
     //   不用再单发 `/api/notices/read`（日志里每次开弹窗两条请求，一条纯属多余 ✓）
