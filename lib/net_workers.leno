@@ -18,6 +18,8 @@ import files
 import "kuwo_lyric.leno" as klyr      // 官方 newlyric 接口（逐字 lrcx=1 优先 ✓，移植自 LenoMusic）
 import "kuwo_cover.leno" as cover
 import "ffapi_core.leno" as ff        // 飞飞解析站（高音质试听 / 下载 ✓）
+// ★ 2026-11-10：账号类操作返回标准 Result（_auth_row 在这里拆包）
+import "Result" as rstd
 import "account.leno" as acc          // 账号上报（P1：听歌 / 下载记录 ✓）
 import "avatar_crop.leno" as avcrop   // 头像裁剪（纯 CPU，可在线程里跑 ✓）
 import strings
@@ -784,9 +786,14 @@ export func playlist_stats_fetch(acc.Account a, string pid, Channel ch) {
 // 回信统一是 `["login"/"register"/"reset"/"profile", ok, msg, …]`，
 //   AuthResult **不跨线程传**（struct 里字段多，转成数组更稳）✓
 
-func _auth_row(string kind, acc.AuthResult r): Array[string] {
-    return [kind, (if r.ok then "1" else "0"), r.msg, r.token, _str(r.uid),
-            r.username, r.nickname, r.bio, _str(r.aver), _str(r.expires)]
+// ★ 2026-11-10：账号类操作改成标准 Result ⇒ 回信行在这里统一拆包（失败位/消息/其余字段）
+func _auth_row(string kind, rstd.Result[acc.AuthOk] r): Array[string] {
+    if r.isErr() {
+        return [kind, "0", r.msg, "", "0", "", "", "", "0", "0"]
+    }
+    acc.AuthOk v = r.val
+    return [kind, "1", "", v.token, _str(v.uid),
+            v.username, v.nickname, v.bio, _str(v.aver), _str(v.expires)]
 }
 
 export func login_op(string base, string user, string pass, Channel ch) {

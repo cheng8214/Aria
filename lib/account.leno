@@ -18,6 +18,9 @@ import dirs
 import strings
 import "WebNet" as net
 import "./settings.leno" as cfg
+// ★ 2026-11-10：账号类操作统一返回标准 Result（见 AuthOk 的说明）
+import "Result" as rstd
+use rstd.Result
 use net.(HttpClient, Response)
 
 // ★ 2026-11-05：默认服务端改成线上（服务端已部署 https://s4.v100.vip:5767）。
@@ -40,10 +43,10 @@ export struct Account {
     int aver = 0           // 头像版本号（0 = 没设置过；换头像 +1 ⇒ 缓存文件名跟着变 ✓）
 }
 
-// 登录/注册的结果（成功时带 token，失败时 msg 是给用户看的一句话）
-export struct AuthResult {
-    bool ok = false
-    string msg = ""
+// 登录/注册/改资料/找回密码：**统一走标准 Result**（2026-11-10，P2 契约收敛）
+//   以前是一个自造的 `AuthResult{ok, msg, token, username, ...}` —— 那是"第 6 套错误形态"。
+//   现在成功载荷收进 `AuthOk`，失败用 `Result` 的 code + msg（msg 仍是给用户看的那句话）。
+export struct AuthOk {
     string token = ""
     string username = ""
     int uid = 0
@@ -277,7 +280,7 @@ func err_text(Response r): string {
 }
 
 // 解析响应里的 "user" 对象（服务端所有涉及用户的接口都回同一形状，见 server.leno 的 me_obj ✓）
-func fill_user(AuthResult out, Response r) {
+func fill_user(AuthOk out, Response r) {
     var d = r.json()
     if d == null { return }
     var u = d.get("user") as Dict
@@ -290,57 +293,55 @@ func fill_user(AuthResult out, Response r) {
 }
 
 // 从成功响应里填结果（login 与 register 的返回结构一致：{ok, token, expiresIn, user}）
-func fill_ok(AuthResult out, Response r): AuthResult {
+func fill_ok(Response r): Result[AuthOk] {
     var d = r.json()
     if d == null {
-        out.msg = "服务器返回的不是 JSON"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.PARSE, "服务器返回的不是 JSON")
     }
+    AuthOk out = new AuthOk()
     out.token = _str(d.get("token", ""))
     out.expires = _int(_str(d.get("expiresIn", "0")))
     fill_user(out, r)
-    out.ok = out.token != ""
-    if not out.ok { out.msg = "服务器没有返回 token" }
-    return out
+    if out.token == "" {
+        return rstd.err[AuthOk](rstd.ErrCode.AUTH, "服务器没有返回 token")
+    }
+    return rstd.ok(out)
+}
+
+// HTTP 失败 ⇒ 分类：连不上（statusCode 0）= NET，其余（4xx/5xx）= AUTH
+func _err_res(Response r): Result[AuthOk] {
+    if r.statusCode == 0 {
+        return rstd.err[AuthOk](rstd.ErrCode.NET, err_text(r))
+    }
+    return rstd.err[AuthOk](rstd.ErrCode.AUTH, err_text(r))
 }
 
 // ==================== 接口 ====================
-export func login(string base, string user, string pass): AuthResult {
-    AuthResult out = new AuthResult()
+export func login(string base, string user, string pass): Result[AuthOk] {
     string u = user.trim()
     if u == "" or pass == "" {
-        out.msg = "用户名和密码都要填"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.INVALID_ARG, "用户名和密码都要填")
     }
     string body = jsons.encode({username: u, password: pass})
     Response r = do_post(normalize_base(base), "/api/login", body, "")
-    if not r.ok() {
-        out.msg = err_text(r)
-        return out
-    }
-    return fill_ok(out, r)
+    if not r.ok() { return _err_res(r) }
+    return fill_ok(r)
 }
 
 // 注册：★ 2026-11-03 加**密保**（question / answer）—— 丢密码时唯一的自助找回途径
 //   ⚠ 答案是**必填**的：老账号（没有密保）只能由管理员在服务端重置，别让新用户再踩一次
-export func register(string base, string user, string pass, string q, string ans): AuthResult {
-    AuthResult out = new AuthResult()
+export func register(string base, string user, string pass, string q, string ans): Result[AuthOk] {
     string u = user.trim()
     if u == "" or pass == "" {
-        out.msg = "用户名和密码都要填"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.INVALID_ARG, "用户名和密码都要填")
     }
     if q.trim() == "" or ans.trim() == "" {
-        out.msg = "密保问题和答案都要填（忘记密码时靠它找回）"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.INVALID_ARG, "密保问题和答案都要填（忘记密码时靠它找回）")
     }
     string body = jsons.encode({username: u, password: pass, question: q.trim(), answer: ans.trim()})
     Response r = do_post(normalize_base(base), "/api/register", body, "")
-    if not r.ok() {
-        out.msg = err_text(r)
-        return out
-    }
-    return fill_ok(out, r)
+    if not r.ok() { return _err_res(r) }
+    return fill_ok(r)
 }
 
 // 登出：先让服务端吊销 token，再删本地（服务端不可达也照样删本地 —— 用户点了登出就得登出 ✓）
@@ -357,7 +358,7 @@ export func logout(Account a): bool {
 }
 
 // 由登录结果组装 Account（base 用规范化后的值，下次启动才不会又变回默认）
-export func to_account(string base, AuthResult r): Account {
+export func to_account(string base, AuthOk r): Account {
     Account a = new Account()
     a.base = normalize_base(base)
     a.token = r.token
@@ -401,15 +402,16 @@ export func refresh(Account a): Account {
 }
 
 // 改昵称 / 签名（id 与 username 不可改 —— 服务端也拒绝）
-export func update_profile(Account a, string nick, string bio): AuthResult {
-    AuthResult out = new AuthResult()
-    if a.token == "" { out.msg = "请先登录"; return out }
+export func update_profile(Account a, string nick, string bio): Result[AuthOk] {
+    if a.token == "" {
+        return rstd.err[AuthOk](rstd.ErrCode.AUTH, "请先登录")
+    }
     string body = jsons.encode({nickname: nick, bio: bio})
     Response r = do_post(a.base, "/api/profile", body, a.token)
-    if not r.ok() { out.msg = err_text(r); return out }
+    if not r.ok() { return _err_res(r) }
+    AuthOk out = new AuthOk()
     fill_user(out, r)
-    out.ok = true
-    return out
+    return rstd.ok(out)
 }
 
 // 上传头像（本地图片路径）：返回新版本号 >0 = 成功；-1 = 图太大；0 = 其它失败
@@ -497,25 +499,18 @@ export func avatar_path(string base, int uid, int aver, string cacheDir): string
 }
 
 // 用密保找回密码：{username, answer, password} ⇒ 服务端校验答案后改密码，并吊销全部 token
-export func reset(string base, string user, string ans, string pass): AuthResult {
-    AuthResult out = new AuthResult()
+export func reset(string base, string user, string ans, string pass): Result[AuthOk] {
     string u = user.trim()
     if u == "" or ans.trim() == "" {
-        out.msg = "用户名和密保答案都要填"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.INVALID_ARG, "用户名和密保答案都要填")
     }
     if pass.byte_len() < 6 {
-        out.msg = "新密码至少 6 位"
-        return out
+        return rstd.err[AuthOk](rstd.ErrCode.INVALID_ARG, "新密码至少 6 位")
     }
     string body = jsons.encode({username: u, answer: ans.trim(), password: pass})
     Response r = do_post(normalize_base(base), "/api/reset", body, "")
-    if not r.ok() {
-        out.msg = err_text(r)
-        return out
-    }
-    out.ok = true
-    return out
+    if not r.ok() { return _err_res(r) }
+    return rstd.ok(new AuthOk())
 }
 
 // ==================== 听歌 / 下载上报队列（★ 2026-11-03 P1）====================

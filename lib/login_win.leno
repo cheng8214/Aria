@@ -683,8 +683,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
                                 if tabsBox.len() > 0 { tabsBox[0].set_visible(true) }
                             } else {
                                 // login / register：登录态写盘 + 关窗
-                                var rr = new acc.AuthResult()
-                                rr.ok = true
+                                //   ★ 2026-11-10：acc 的返回改成 Result[AuthOk]，这里解出载荷
+                                var rr = new acc.AuthOk()
                                 rr.token = aa[3]
                                 rr.uid = _int(aa[4])
                                 rr.username = aa[5]
