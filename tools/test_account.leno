@@ -46,7 +46,8 @@ main() {
     print("⑤ badPass  ok=" + _str(w.ok) + " msg=" + w.msg)
 
     // ⑥ 重复注册
-    var d = acc.register(base, user, "secret123")
+    // ★ 2026-11-09：`register` 现在要 5 个参数（加了密保问题/答案，用于找回密码）
+    var d = acc.register(base, user, "secret123", "我的第一只宠物", "旺财")
     print("⑥ dupReg   ok=" + _str(d.ok) + " msg=" + d.msg)
 
     // ⑦ 连不上服务器（端口 9 一般没人监听）

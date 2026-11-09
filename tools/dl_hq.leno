@@ -23,19 +23,23 @@ main() {
     print("=== 搜索：" + kw)
     var list = ff.search(c, kw, 5)
     print("    命中 " + _str(list.len()) + " 首")
+    // ⚠ 行结构：`ffapi_core.search` 返回 `Array[Array[string]]`，每行是
+    //     [sid, name, artist, album, 时长秒, 封面]
+    //   ★ 2026-11-09：这里原来写的是 `s.display()` / `s.id` / `s.fee`（旧的 struct 形态），
+    //     search 改成行协议后没跟着改 ⇒ 一直编译不过（`Array[string]` 没有 display）。
     for list to s {
-        print("    " + s.display() + "  id=" + s.id + "  fee=" + _str(s.fee))
+        print("    " + s[1] + " / " + s[2] + "  id=" + s[0] + "  时长=" + s[4] + "s")
     }
     if list.len() == 0 { c.close(); print("没有结果"); return }
 
     var song = list[0]
-    print("=== 逐档解析（高 → 低）：" + song.name + " / " + song.artist)
+    print("=== 逐档解析（高 → 低）：" + song[1] + " / " + song[2])
     Array[string] order = [ff.LEVEL_SKY, ff.LEVEL_DOLBY, ff.LEVEL_JYMASTER, ff.LEVEL_HIRES,
                            ff.LEVEL_LOSSLESS, ff.LEVEL_JYEFFECT, ff.LEVEL_EXHIGH, ff.LEVEL_STANDARD]
-    var best = ff.music(c, song.id, ff.LEVEL_STANDARD)     // 兜底
+    var best = ff.music(c, song[0], ff.LEVEL_STANDARD)     // 兜底
     bool got = false
     for order to lv {
-        var q = ff.music(c, song.id, lv)
+        var q = ff.music(c, song[0], lv)
         if q.valid() {
             print("    " + lv + "  ⇒  ." + q.ext() + "  " + q.size + "  标签<" + q.level + ">")
             if not got { best = q; got = true }   // 顺序是高→低 ⇒ 第一个能拿到的就是最高档 ✓

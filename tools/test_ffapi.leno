@@ -23,8 +23,10 @@ main() {
     print("=== ① 搜索：周杰伦")
     var list = ff.search(c, "周杰伦", 3)
     print("    命中 " + _str(list.len()) + " 首")
+    // ⚠ 行结构：[sid, name, artist, album, 时长秒, 封面]（search 返回行数组，不是 struct）
+    //   ★ 2026-11-09：原来是 `s.display()` / `s.id` / `s.fee`（旧 struct 形态），已改
     for list to s {
-        print("    " + s.display() + "  id=" + s.id + "  fee=" + _str(s.fee))
+        print("    " + s[1] + " / " + s[2] + "  id=" + s[0] + "  时长=" + s[4] + "s")
     }
     if list.len() == 0 {
         print("    搜索为空 —— 签名不被认 / 站方改版，后面的没法测")
@@ -33,7 +35,7 @@ main() {
     }
 
     print("=== ② 解析直链（standard → exhigh → lossless 逐档试）")
-    var p = ff.music_best(c, list[0].id, [])
+    var p = ff.music_best(c, list[0][0], [])          // 行第 0 列 = sid
     if not p.valid() {
         print("    没解析出直链")
     } else {
@@ -46,9 +48,11 @@ main() {
     print("=== ②b 各音质档实测（看站方到底给哪档）")
     Array[string] lv = [ff.LEVEL_STANDARD, ff.LEVEL_EXHIGH, ff.LEVEL_LOSSLESS, ff.LEVEL_HIRES, ff.LEVEL_JYMASTER]
     var probe = list[0]
-    for list to s { if s.playable() { probe = s; break } }
+    // ★ 2026-11-09：`s.playable()` 是旧 struct 形态的方法 —— 行协议（[sid,name,artist,
+    //   album,时长,封面]）里没有这一列，挑"可播放的那条"要靠解析试，不适合放在探针里。
+    //   直接用第一条搜到的歌探测各档（与原**兜底行为**一致：全都不可播时 probe 仍是 list[0]）。
     for lv to one {
-        var q = ff.music(c, probe.id, one)
+        var q = ff.music(c, probe[0], one)
         if q.valid() {
             string tag = if q.lossless() then "  [真无损]" else "  [有损]"
             print("    " + one + "  ⇒  标签<" + q.level + ">  实际 ." + q.ext() + "  " + q.size + tag)
@@ -69,7 +73,7 @@ main() {
     }
 
     print("=== ④ 无损直链可达性（只探 Content-Length，不真下 60MB）")
-    var hq = ff.music(c, probe.id, ff.LEVEL_LOSSLESS)
+    var hq = ff.music(c, probe[0], ff.LEVEL_LOSSLESS)      // 行第 0 列 = sid
     if hq.valid() {
         int sz = net.remoteSize(hq.url)
         print("    ." + hq.ext() + "  remoteSize=" + _str(sz) + " 字节（≈" + _str(sz / 1048576) + " MB）")
