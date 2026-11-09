@@ -2173,8 +2173,8 @@ extend pl.Player {
                         if not urlIsPlay and urows[0].len() >= 4 {
                             int jidx = dl_job_of_path(urows[0][3])
                             if jidx >= 0 {
-                                dlJobs[jidx][6] = urows[0][1]
-                                dlJobs[jidx][7] = urows[0][2]
+                                dlJobs[jidx].got = _int(urows[0][1])
+                                dlJobs[jidx].tot = _int(urows[0][2])
                                 // ★ 进度**只刷单元格**，绝不整页重建 ——
                                 //   原来每涨 5% 就 rebuild 整页 ⇒ 画面闪烁、hover 丢失
                                 //   （用户实测："下一首时刷新居然闪烁；酷我下很多首都不闪" ✓）
@@ -2199,11 +2199,10 @@ extend pl.Player {
                         string zp = if urows[0].len() > 3 then urows[0][3] else ""
                         int zidx = dl_job_of_path(zp)
                         if zidx >= 0 {
-                            Array[string] jz = dlJobs[zidx]
-                            if jz[3] == "5" { jz[3] = "3" }
-                            if urows[0].len() > 1 { jz[6] = urows[0][1] }
-                            if urows[0].len() > 2 and urows[0][2] != "0" { jz[7] = urows[0][2] }
-                            dlJobs[zidx] = jz
+                            dl.Job jz = dlJobs[zidx]
+                            if jz.state == dl.JobState.running { jz.state = dl.JobState.paused }
+                            if urows[0].len() > 1 { jz.got = _int(urows[0][1]) }
+                            if urows[0].len() > 2 and urows[0][2] != "0" { jz.tot = _int(urows[0][2]) }
                             dl_untrack_path(zp)
                             save_dl()
                             if curNav == -2 { rebuild_content() }
@@ -2227,17 +2226,14 @@ extend pl.Player {
                             string donePath = if urows[0].len() > 1 then urows[0][1] else ""
                             int didx = dl_job_of_path(donePath)
                             if didx >= 0 {
-                                Array[string] jd = dlJobs[didx]
-                                jd[3] = "1"                      // 已完成（百分比自动 100 ✓）
+                                dl.Job jd = dlJobs[didx]
+                                jd.state = dl.JobState.done       // 已完成（百分比自动 100 ✓）
                                 // 字节数用**磁盘上的真实大小**：服务端给的 Content-Range 总量有偏差，
                                 //   拿它当最终大小会在「大小」列上少几百字节 ✓
                                 var finf = dirs.stat(urows[0][1])
-                                int fsz = if finf.size > 0 then finf.size else _int(jd[6])
-                                if jd.len() > 7 {
-                                    jd[6] = _str(fsz)
-                                    jd[7] = _str(fsz)
-                                }
-                                dlJobs[didx] = jd
+                                int fsz = if finf.size > 0 then finf.size else jd.got
+                                jd.got = fsz
+                                jd.tot = fsz
                                 dl_untrack_path(donePath)
                                 // ★ 小易下载的「附件收尾」（歌词 / 封面 / 内嵌）：
                                 //   酷我那条在 `save_shard` 里顺手做了，小易走 `fetch_url` 只有音频本体
@@ -2247,7 +2243,7 @@ extend pl.Player {
                                 if pl.g_dlLyric { ffTags = ffTags | 1 }
                                 if pl.g_embedTag { ffTags = ffTags | 2 }
                                 if pl.g_dlCover { ffTags = ffTags | 4 }
-                                threads.start(dl.finish_ff, donePath, jd[1], jd[2], ffTags, urlFfLrc, urlFfPic)
+                                threads.start(dl.finish_ff, donePath, jd.title, jd.artist, ffTags, urlFfLrc, urlFfPic)
                                 urlFfLrc = ""
                                 urlFfPic = ""
                                 refresh_dl_btn()
@@ -2285,10 +2281,9 @@ extend pl.Player {
                                 string ep = if urows[0].len() > 2 then urows[0][2] else ""
                                 int eidx = dl_job_of_path(ep)
                                 if eidx >= 0 {
-                                    Array[string] je = dlJobs[eidx]
-                                    je[3] = "2"
-                                    je[4] = if urows[0].len() > 1 then urows[0][1] else "下载失败"
-                                    dlJobs[eidx] = je
+                                    dl.Job je = dlJobs[eidx]
+                                    je.state = dl.JobState.failed
+                                    je.note = if urows[0].len() > 1 then urows[0][1] else "下载失败"
                                     dl_untrack_path(ep)
                                     refresh_dl_btn()
                                     save_dl()
@@ -2466,31 +2461,29 @@ extend pl.Player {
             while pm != null {
                 var pa = pm as Array[string]
                 if pa != null and pa.len() >= 2 and dlCur >= 0 and dlCur < dlJobs.len() {
-                    Array[string] j = dlJobs[dlCur]
+                    dl.Job j = dlJobs[dlCur]
                     string kind = pa[0]
                     if kind == "P" {
-                        j[6] = pa[1]
-                        if pa.len() >= 3 { j[7] = pa[2] }
-                        dlJobs[dlCur] = j
+                        j.got = _int(pa[1])
+                        if pa.len() >= 3 { j.tot = _int(pa[2]) }
                         // ★ 2026-10-30：进度只刷单元格，**不再整页重建** ——
                         //   重建会让正在 hover 的那行瞬间"失去悬停"（用户实测 ✗），
                         //   而且每 1MB 重建一次 100 行的表，滚动位置也会跳 ✓
                         dl_patch_row(dlCur)
                     } else if kind == "D" {
-                        j[3] = "1"
-                        j[4] = ""
-                        j[6] = pa[1]
-                        j[7] = pa[1]      // 完成 = 100%（服务端 Content-Range 总长会有偏差，别用它算 ✓）
+                        j.state = dl.JobState.done
+                        j.note = ""
+                        j.got = _int(pa[1])
+                        j.tot = _int(pa[1])   // 完成 = 100%（服务端 Content-Range 总长会有偏差，别用它算 ✓）
                         // 第 4 项是**实际落盘的格式**（flac 取不到会退 mp3）⇒ 覆盖入队时的预判 ✓
-                        if pa.len() >= 4 and pa[3] != "" { j[5] = pa[3].to_upper() }
-                        dlJobs[dlCur] = j
+                        if pa.len() >= 4 and pa[3] != "" { j.fmt = pa[3].to_upper() }
                         // ★ P1：下载完成上报（只报 源 / 格式 / 体积，**不传直链** ✓）
                         //   ⚠ 2026-11-04：源按**任务的第 9 项**判定（`ff` = 小易，空 = 小酷），
                         //     不能用 `g_source` —— 那是搜索页当前选中项，跟这条下载任务无关 ✗
-                        if j[0] != "" and acc.is_logged_in(acc.current()) {
-                            acc.queue_push({kind: "download", sid: j[0], title: j[1], artist: j[2],
-                                            source: (if dl.src_of(j) == "ff" then "ff" else "kuwo"),
-                                            quality: "", fmt: j[5], size: _int(j[7])})
+                        if j.id != "" and acc.is_logged_in(acc.current()) {
+                            acc.queue_push({kind: "download", sid: j.id, title: j.title, artist: j.artist,
+                                            source: (if j.src == "ff" then "ff" else "kuwo"),
+                                            quality: "", fmt: j.fmt, size: j.tot})
                         }
                         dlBusy = false
                         dlCur = -1
@@ -2505,19 +2498,17 @@ extend pl.Player {
                         // worker 已停手（暂停）：已下部分留在 `.part`，下次从那里续传 ✓
                         //   ⚠ 只在状态还是"下载中"时改成暂停：用户可能已经点了"全部开始"，
                         //     那条晚到的 Z 不能把刚恢复的排队状态又按回去 ✗
-                        if j[3] == "5" { j[3] = "3" }
-                        j[6] = pa[1]
-                        if pa.len() >= 3 and pa[2] != "0" { j[7] = pa[2] }
-                        dlJobs[dlCur] = j
+                        if j.state == dl.JobState.running { j.state = dl.JobState.paused }
+                        j.got = _int(pa[1])
+                        if pa.len() >= 3 and pa[2] != "0" { j.tot = _int(pa[2]) }
                         dlBusy = false
                         dlCur = -1
                         refresh_dl_btn()
                         save_dl()
                         if curNav == -2 { rebuild_content() }
                     } else if kind == "E" {
-                        j[3] = "2"
-                        j[4] = pa[1]
-                        dlJobs[dlCur] = j
+                        j.state = dl.JobState.failed
+                        j.note = pa[1]
                         dlBusy = false
                         dlCur = -1
                         refresh_dl_btn()
@@ -2563,17 +2554,16 @@ extend pl.Player {
             if di >= 0 {
                 dlBusy = true
                 dlCur = di
-                Array[string] j = dlJobs[di]
-                j[3] = "5"                                   // 5 = 下载中（不是排队）
-                j[6] = "0"
-                dlJobs[di] = j
+                dl.Job j = dlJobs[di]
+                j.state = dl.JobState.running                // 下载中（不是排队）
+                j.got = 0
                 if curNav == -2 { rebuild_content() }
                 // 位标志：1 = 同时存 .lrc，2 = 内嵌封面/歌词，4 = 同时存封面 .jpg（设置里三个开关 ✓）
                 int dlTags = 0
                 if pl.g_dlLyric { dlTags = dlTags | 1 }
                 if pl.g_embedTag { dlTags = dlTags | 2 }
                 if pl.g_dlCover { dlTags = dlTags | 4 }
-                threads.start(dl.save_shard, j[0], j[1], j[2], ui.cacheRoot(), pl.g_preferFmt, dlTags, dlCh, dlCtl)
+                threads.start(dl.save_shard, j.id, j.title, j.artist, ui.cacheRoot(), pl.g_preferFmt, dlTags, dlCh, dlCtl)
                 SDL3.markFrameRedraw()
             }
         }

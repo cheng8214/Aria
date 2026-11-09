@@ -367,7 +367,9 @@ export struct Player {
     ImageView accImg
     // ----- 下载列表（侧栏第二个入口；队列数据在 lib/downloads.leno 的协议里）-----
     Button dlBtn
-    Array[Array[string]] dlJobs = []      // 行：[id, 歌名, 歌手, 状态, 说明, 格式, 已下, 总]（会落盘 ✓）
+    // ★ 2026-11-09（P1）：队列从「9 列行数组」改成 `Array[Job]`（见 downloads.leno 的 Job）。
+    //   字段有名字、状态是 enum、字节数是 int；磁盘格式不变（load/save 边界各转一次）。
+    Array[dl.Job] dlJobs = []
     bool dlBusy = false                   // 是否正在下载（一次只下一个 ✓）
     bool dlLoaded = false                 // 队列是否已从磁盘读回（见 save_dl 的防护 ✓）
     int dlTab = 0                         // 下载页的 Tab：0=进行中 / 1=已完成 / 2=全部

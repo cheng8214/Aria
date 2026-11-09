@@ -66,18 +66,18 @@ extend pl.Player {
     func toggle_one_dl(string id) {
         if id == "" { return }
         // 点的是"正在下的那条" ⇒ 先让 worker 停手，否则状态和实际会打架
-        if dlBusy and dlCur >= 0 and dlCur < dlJobs.len() and dlJobs[dlCur][0] == id {
+        if dlBusy and dlCur >= 0 and dlCur < dlJobs.len() and dlJobs[dlCur].id == id {
             dlCtl.send("pause")
         }
         // ★ 小易那条不占 `dlBusy` / `dlCur`（那是酷我下载器的指针）⇒ 必须单独认人，
         //   否则 pause 命令**根本发不出去**，线程照样下到底 ✗（用户实测的根因）
         if dlFfId != "" and dlFfId == id { dlCtl.send("pause") }
-        string ns = dl.toggle_pause(dlJobs, id)
+        int ns = dl.toggle_pause(dlJobs, id)
         // ★ 小易任务被改成"排队"(0) 后必须自己起线程：`next_index` 会跳过 ff 任务，
         //   不在这里接手就永远卡在排队 ✗
-        if ns == "0" {
+        if ns == dl.JobState.queued {
             for 0 : dlJobs.len() - 1 to i {
-                if dlJobs[i].len() > 0 and dlJobs[i][0] == id { restart_ff_job(i); break }
+                if dlJobs[i].id == id { restart_ff_job(i); break }
             }
         }
         save_dl()

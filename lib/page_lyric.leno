@@ -1082,18 +1082,18 @@ extend pl.Player {
     //     现在先按队列里记的格式找，再兜底 flac / mp3
     func play_job(int jobIdx) {
         if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
-        Array[string] j = dlJobs[jobIdx]
-        if j.len() < 4 or j[3] != "1" { return }
-        string base = dirs.join(dl.dir_of(ui.cacheRoot()), dl.safe_name(j[2] + " - " + j[1]))
-        string want = if j.len() > 5 then j[5].to_lower() else ""
+        dl.Job j = dlJobs[jobIdx]
+        if j.state != dl.JobState.done { return }
+        string base = dirs.join(dl.dir_of(ui.cacheRoot()), dl.safe_name(j.artist + " - " + j.title))
+        string want = j.fmt.to_lower()
         string f = ""
         if want != "" and files.exists(base + "." + want) { f = base + "." + want }
         else if files.exists(base + ".flac") { f = base + ".flac" }
         else if files.exists(base + ".mp3") { f = base + ".mp3" }
         if f == "" { return }
         Song sg = new Song()
-        sg.title = j[1]
-        sg.artist = j[2]
+        sg.title = j.title
+        sg.artist = j.artist
         sg.path = f
         play_song(sg)
     }

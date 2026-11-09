@@ -2074,7 +2074,7 @@ extend pl.Player {
         int pend = dl.pending(dlJobs)
         int doneN = 0
         for dlJobs to j0 {
-            if j0.len() > 3 and j0[3] == "1" { doneN = doneN + 1 }
+            if j0.state == dl.JobState.done { doneN = doneN + 1 }
         }
         string sub = "还没有下载任务 · 搜索结果里右击「下载」"
         if dlJobs.len() > 0 {
@@ -2116,10 +2116,9 @@ extend pl.Player {
         Array[int] done = []
         Array[int] allJ = []
         for 0 : dlJobs.len() - 1 to i {
-            Array[string] j = dlJobs[i]
-            if j.len() < 4 { continue }
+            dl.Job j = dlJobs[i]
             allJ.add(i)
-            if j[3] == "1" { done.add(i) } else { doing.add(i) }
+            if j.state == dl.JobState.done { done.add(i) } else { doing.add(i) }
         }
         tabs.setPageLayout(0, dl_tab_page(doing, cwAll, false))
         tabs.setPageLayout(1, dl_tab_page(done, cwAll, true))
@@ -2179,7 +2178,7 @@ extend pl.Player {
             if dlPathKeys[i] == path {
                 string id = dlPathIds[i]
                 for 0 : dlJobs.len() - 1 to k {
-                    if dlJobs[k].len() > 3 and dlJobs[k][0] == id { return k }
+                    if dlJobs[k].id == id { return k }
                 }
             }
         }
@@ -2218,20 +2217,19 @@ extend pl.Player {
             numI.add(nc[1] as Canvas)
         }
         for idxs to jobIdx {
-            Array[string] j = dlJobs[jobIdx]
+            dl.Job j = dlJobs[jobIdx]
             // 列：序号（控件）/ 歌曲（行控件）/ 格式 / 大小 / 进度 / 状态
-            rows.add(["", "", j[5], dl.size_of(j), dl.percent_of(j), dl.state_text(j)])
+            rows.add(["", "", j.fmt, dl.size_of(j), dl.percent_of(j), dl.state_text(j)])
             Song dsg = new Song()
-            dsg.title = j[1]
-            dsg.artist = j[2]
-            dsg.sid = j[0]                    // ★ 行尾那颗"暂停/继续"靠它回查队列 ✓
+            dsg.title = j.title
+            dsg.artist = j.artist
+            dsg.sid = j.id                    // ★ 行尾那颗"暂停/继续"靠它回查队列 ✓
             // ★ 2026-11-01：行首封面 —— 原来这一列永远是音符占位图，
             //   明明下载目录里已有同名 .jpg（「本地音乐」能显示），下载列表却看不到 ✗
             dsg.cover = dl.job_cover(j, ui.cacheRoot())
-            string st = if j.len() > 3 then j[3] else ""
             RowHooks hk = hkPause
-            if st == "1" { hk = hkDone }
-            else if st == "3" or st == "2" { hk = hkPlay }
+            if j.state == dl.JobState.done { hk = hkDone }
+            else if j.state == dl.JobState.paused or j.state == dl.JobState.failed { hk = hkPlay }
             rowV.add(rv.song_row(dsg, 58.0, hk))
         }
         Table t = SDL3.createTable({x: 0, y: 0, w: w, h: 380.0,
@@ -2281,7 +2279,7 @@ extend pl.Player {
     func dl_patch_row(int jobIdx) {
         if curNav != -2 { return }
         if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
-        Array[string] j = dlJobs[jobIdx]
+        dl.Job j = dlJobs[jobIdx]
         bool hit = false
         for 0 : dlTables.len() - 1 to ti {
             if ti >= dlMaps.len() { break }

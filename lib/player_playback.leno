@@ -330,7 +330,7 @@ extend pl.Player {
             //      ⇒ 下到错误页、瞬间完成、还存成 .mp3 ✗ 用户实测）
             dl.enqueue(dlJobs, sg.sid, sg.title, sg.artist, "FLAC", "ff")
             for 0 : dlJobs.len() - 1 to kq {
-                if dlJobs[kq].len() > 3 and dlJobs[kq][0] == sg.sid { dlJobs[kq][3] = "5" }
+                if dlJobs[kq].id == sg.sid { dlJobs[kq].state = dl.JobState.running }
             }
             refresh_dl_btn()
             toast(sg.title + "：正在解析最高音质…")

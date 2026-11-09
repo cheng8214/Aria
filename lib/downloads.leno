@@ -22,6 +22,37 @@ import "Sys" as Sys        // 打开目录 / 选中文件 / 删到回收站 —�
                            //   不要再自己拼 `cmd /c start` 那套（跨平台分支白写一遍 ✗）
 use data.Song
 
+// ==================== 下载队列的数据形态（★ 2026-11-09，P1 记录类型）====================
+// 队列原来是一行 9 列的 `Array[string]`：
+//     [id, title, artist, state, note, fmt, got, tot, src]
+// 每个取值点都要 `_int(j[6])`、状态比较是 `j[3] == "5"` 这种字符串码，
+// 而且**每处都得先 `if j.len() >= 8`** 防老数据 —— 少写一个判断就 index out of range。
+//
+// 改成 struct 后：字段有名字、状态是 enum、字节数是 int，且不需要长度防御。
+//
+// ⚠ **磁盘格式没变**：`save_jobs` / `load_jobs` 本来写的就是**对象数组**（带字段名，
+//   见 save_jobs 上方那段注释），所以转换只发生在读写两个边界上，
+//   旧的 `downloads.json` 原样能读，不需要迁移。
+enum JobState {
+    queued = 0      // 排队
+    done = 1        // 已完成
+    failed = 2      // 失败
+    paused = 3      // 已暂停
+    running = 5     // 下载中
+}
+
+struct Job {
+    string id = ""
+    string title = ""
+    string artist = ""
+    int state = JobState.queued
+    string note = ""        // 失败原因（state == failed 时给用户看）
+    string fmt = "MP3"
+    int got = 0             // 已下字节
+    int tot = 0             // 总字节（0 = 未知）
+    string src = ""         // "ff" = 小易；"" = 酷我
+}
+
 // ==================== 文件管理器相关（全部走 LenoSys，跨平台由它处理 ✓）====================
 // 打开目录：Sys.openWith 在 Windows 上是 ShellExecute ⇒ 目录会用资源管理器打开 ✓
 export func open_dir(string d): bool {
@@ -114,17 +145,16 @@ export func art_of(string dir, string title, string artist): string {
 //        · 小易（ff）源 = `covers/ff_<id>.jpg`（见 net_workers 的 ffsearch ✓）
 //        · 酷我源      = `covers/<id>_120.jpg`（见 kuwo_cover 的 cache_name ✓）
 //   都没有就返回 ""，由调用方显示音符占位图 ✓
-export func job_cover(Array[string] j, string root): string {
-    if j.len() < 3 { return "" }
-    string art = art_of(root, j[1], j[2])
+export func job_cover(Job j, string root): string {
+    string art = art_of(root, j.title, j.artist)
     if files.exists(art) { return art }
-    if j[0] == "" { return "" }
+    if j.id == "" { return "" }
     string cd = dirs.join(root, "covers")
-    if j.len() > 8 and j[8] == "ff" {                 // 小易源（src 见 job_new 的第 9 项 ✓）
-        string f1 = dirs.join(cd, "ff_" + j[0] + ".jpg")
+    if j.src == "ff" {                                // 小易源
+        string f1 = dirs.join(cd, "ff_" + j.id + ".jpg")
         return if files.exists(f1) then f1 else ""
     }
-    string f2 = dirs.join(cd, cover.cache_name(j[0], "120"))
+    string f2 = dirs.join(cd, cover.cache_name(j.id, "120"))
     return if files.exists(f2) then f2 else ""
 }
 
@@ -454,24 +484,26 @@ export func fmt_size(int b): string {
 //   两条音源的**下载器完全不同** —— 小易的 id 是网易云 id，丢给酷我下载器
 //   会取不到直链、只拿到错误页、还被存成 `.mp3`（用户实测："点继续瞬间下好，
 //   一看变成 mp3 了" ✗）⇒ 队列必须记下来源，`next_index` 才不会张冠李戴 ✓
-export func job_new(string id, string title, string artist, string fmt, string src = ""): Array[string] {
-    return [id, title, artist, "0", "", fmt, "0", "0", src]
+export func job_new(string id, string title, string artist, string fmt, string src = ""): Job {
+    Job j = new Job()
+    j.id = id
+    j.title = title
+    j.artist = artist
+    j.fmt = fmt
+    j.src = src
+    return j          // state 默认 queued，got/tot 默认 0
 }
 
-// 该任务的音源（"ff" = 小易 / "" = 酷我）；老数据没有第 9 项 ⇒ 当酷我 ✓
-export func src_of(Array[string] j): string {
-    if j.len() > 8 { return j[8] }
-    return ""
-}
+// 该任务的音源（"ff" = 小易 / "" = 酷我）
+//   ★ 2026-11-09：老数据"没有第 9 项 ⇒ 当酷我"的兼容**已下沉到 load_jobs**，
+//   这里退化成纯取字段。保留函数是为了不让 3 个调用点跟着改。
+export func src_of(Job j): string { return j.src }
 
 // 进度百分比文本（给 Table 的 progress 单元格：写 "37" 或 "100" ✓）
-export func percent_of(Array[string] j): string {
-    if j.len() < 8 { return "0" }
-    if j[3] == "1" { return "100" }          // 已完成一律 100%（不受服务端总长误差影响 ✓）
-    int got = _int(j[6])
-    int tot = _int(j[7])
-    if tot <= 0 { return "0" }
-    int p = got * 100 / tot
+export func percent_of(Job j): string {
+    if j.state == JobState.done { return "100" }   // 已完成一律 100%（不受服务端总长误差影响 ✓）
+    if j.tot <= 0 { return "0" }
+    int p = j.got * 100 / j.tot
     if p > 100 { p = 100 }
     return _str(p)
 }
@@ -479,12 +511,11 @@ export func percent_of(Array[string] j): string {
 // 大小文本：**已下 / 总大小**（2026-10-30 用户要求：要能一眼看出下了多少 ✓）
 //   · 已完成 ⇒ 只报总量（再写 "110 MB / 110 MB" 是废话）
 //   · 总长未知（排队中 / 服务端没给 Content-Range）⇒ 只显示已下那一半
-export func size_of(Array[string] j): string {
-    if j.len() < 8 { return "—" }
-    int got = _int(j[6])
-    int tot = _int(j[7])
+export func size_of(Job j): string {
+    int got = j.got
+    int tot = j.tot
     if tot <= 0 { return if got > 0 then fmt_size(got) else "—" }
-    if j[3] == "1" { return fmt_size(tot) }
+    if j.state == JobState.done { return fmt_size(tot) }
     if got > tot { got = tot }
     if got <= 0 { return fmt_size(tot) }
     // 单位相同时只写一次：`14.3 MB / 28.6 MB` → `14.3 / 28.6 MB`（省近一半宽度 ✓）
@@ -497,20 +528,20 @@ export func size_of(Array[string] j): string {
 }
 
 // 加入队列（同 id 且在排队/已完成 ⇒ 不重复加）；返回加了几个
-export func enqueue(Array[Array[string]] q, string id, string title, string artist, string fmt, string src = ""): int {
+export func enqueue(Array[Job] q, string id, string title, string artist, string fmt, string src = ""): int {
     if id == "" { return 0 }
     for q to j {
-        if j.len() >= 2 and j[0] == id { return 0 }
+        if j.id == id { return 0 }
     }
     q.add(job_new(id, title, artist, fmt, src))
     return 1
 }
 
 // 下一个待下载的下标（-1 = 没有）
-export func next_index(Array[Array[string]] q): int {
+export func next_index(Array[Job] q): int {
     for 0 : q.len() - 1 to i {
-        Array[string] j = q[i]
-        if j.len() >= 4 and j[3] == "0" {
+        Job j = q[i]
+        if j.state == JobState.queued {
             // ★ 小易（ff）任务**绝不交给酷我下载器** —— 它只由自己的流程
             //   （`ffplay` 解析直链 → `fetch_url`）驱动。混进来就会用网易云 id
             //   去求酷我直链 ⇒ 拿到错误页 ⇒ 瞬间"完成"且存成 .mp3 ✗
@@ -524,23 +555,24 @@ export func next_index(Array[Array[string]] q): int {
 // 「还在下」的任务数（侧栏角标用）
 //   ⚠ "0"=排队 / "5"=下载中 **都算**：ff 源直链下载用的是 "5"，
 //     只认 "0" 的话侧栏永远显示「下载」而不是「下载 (1)」✗
-export func pending(Array[Array[string]] q): int {
+export func pending(Array[Job] q): int {
     int n = 0
     for q to j {
-        if j.len() >= 4 and (j[3] == "0" or j[3] == "5") { n = n + 1 }
+        if j.state == JobState.queued or j.state == JobState.running { n = n + 1 }
     }
     return n
 }
 
 // 状态文案（下载列用）
 //   0 排队 / 1 完成 / 2 失败 / 3 **已暂停** / 5 下载中
-export func state_text(Array[string] j): string {
-    if j.len() < 4 { return "" }
-    if j[3] == "0" { return "排队中" }
-    if j[3] == "5" { return "下载中" }
-    if j[3] == "1" { return "已完成" }
-    if j[3] == "3" { return "已暂停" }
-    return if j.len() >= 5 and j[4] != "" then "失败：" + j[4] else "失败"
+export func state_text(Job j): string {
+    switch j.state {
+        case JobState.queued { return "排队中" }
+        case JobState.running { return "下载中" }
+        case JobState.done { return "已完成" }
+        case JobState.paused { return "已暂停" }
+        default { return if j.note != "" then "失败：" + j.note else "失败" }
+    }
 }
 
 // ==================== 队列的暂停 / 恢复 / 持久化（★ 2026-10-30）====================
@@ -551,37 +583,36 @@ export func state_text(Array[string] j): string {
 export func store_path(string root): string { return dirs.join(root, "downloads.json") }
 
 // 有没有"还在进行"的任务（排队 0 / 下载中 5）—— 关窗提示用它判断 ✓
-export func has_active(Array[Array[string]] q): bool {
+export func has_active(Array[Job] q): bool {
     for q to j {
-        if j.len() >= 4 and (j[3] == "0" or j[3] == "5") { return true }
+        if j.state == JobState.queued or j.state == JobState.running { return true }
     }
     return false
 }
 
-// 全部暂停：排队 / 下载中 → 3。返回改了几条
-export func pause_all(Array[Array[string]] q): int {
+// 全部暂停：排队 / 下载中 → paused。返回改了几条
+//   ★ struct 是引用语义 ⇒ 直接改 `j.state` 就生效，**不需要** `q[i] = j` 回写
+export func pause_all(Array[Job] q): int {
     int n = 0
     for 0 : q.len() - 1 to i {
-        Array[string] j = q[i]
-        if j.len() >= 4 and (j[3] == "0" or j[3] == "5") {
-            j[3] = "3"
-            q[i] = j
+        Job j = q[i]
+        if j.state == JobState.queued or j.state == JobState.running {
+            j.state = JobState.paused
             n = n + 1
         }
     }
     return n
 }
 
-// 全部开始：已暂停(3) / 失败(2) → 排队(0)。返回改了几条
+// 全部开始：已暂停 / 失败 → 排队。返回改了几条
 //   失败的一起放开：多数失败是"链接过期"，重下时会重新取直链 ⇒ 值得再试一次 ✓
-export func resume_all(Array[Array[string]] q): int {
+export func resume_all(Array[Job] q): int {
     int n = 0
     for 0 : q.len() - 1 to i {
-        Array[string] j = q[i]
-        if j.len() >= 4 and (j[3] == "3" or j[3] == "2") {
-            j[3] = "0"
-            j[4] = ""
-            q[i] = j
+        Job j = q[i]
+        if j.state == JobState.paused or j.state == JobState.failed {
+            j.state = JobState.queued
+            j.note = ""
             n = n + 1
         }
     }
@@ -589,30 +620,35 @@ export func resume_all(Array[Array[string]] q): int {
 }
 
 // 单条切换暂停：排队/下载中 → 3；已暂停/失败 → 0。返回改后的状态
-export func toggle_pause(Array[Array[string]] q, string id): string {
+export func toggle_pause(Array[Job] q, string id): int {
     for 0 : q.len() - 1 to i {
-        Array[string] j = q[i]
-        if j.len() >= 4 and j[0] == id {
-            if j[3] == "0" or j[3] == "5" { j[3] = "3" } else if j[3] == "3" or j[3] == "2" { j[3] = "0"; j[4] = "" }
-            q[i] = j
-            return j[3]
+        Job j = q[i]
+        if j.id == id {
+            if j.state == JobState.queued or j.state == JobState.running {
+                j.state = JobState.paused
+            } else if j.state == JobState.paused or j.state == JobState.failed {
+                j.state = JobState.queued
+                j.note = ""
+            }
+            return j.state
         }
     }
-    return ""
+    return -1              // 没找到（原来是返回空串；现在用 -1 表示"没这个人"）
 }
 
 // 落盘（整份写；队列只有几十条 ⇒ 一次写很小 ✓）
 //   ⚠ 存成**对象数组**而不是行数组：JSON 读回来的是 Array[any]，按行下标取要反复收窄，
 //     字段名一改就静默错位；对象逐字段读（jsons.get_str 给默认值）最稳 ✓
-export func save_jobs(string root, Array[Array[string]] q) {
+export func save_jobs(string root, Array[Job] q) {
     try {
         dirs.mkdir_p(root)
         Array[Dict] rows = []
         for q to j {
-            if j.len() >= 8 {
-                rows.add({id: j[0], title: j[1], artist: j[2], state: j[3],
-                          note: j[4], fmt: j[5], got: j[6], total: j[7], src: src_of(j)})
-            }
+            // ⚠ **磁盘格式保持不变**：state / got / total 仍写成字符串（旧文件的形态），
+            //   这样新老版本能互读，`downloads.json` 不需要迁移。
+            rows.add({id: j.id, title: j.title, artist: j.artist, state: _str(j.state),
+                      note: j.note, fmt: j.fmt, got: _str(j.got), total: _str(j.tot),
+                      src: j.src})
         }
         jsons.write_file(store_path(root), {version: 1, jobs: rows})
     } catch e {
@@ -631,8 +667,8 @@ export func save_jobs(string root, Array[Array[string]] q) {
 export var _load_bad = false
 export func load_bad(): bool { return _load_bad }
 
-export func load_jobs(string root): Array[Array[string]] {
-    Array[Array[string]] out = []
+export func load_jobs(string root): Array[Job] {
+    Array[Job] out = []
     _load_bad = false
     string p = store_path(root)
     if not files.exists(p) { return out }
@@ -645,17 +681,21 @@ export func load_jobs(string root): Array[Array[string]] {
                     if it is Dict => r {
                         string id = jsons.get_str(r, "id", "")
                         if id == "" { continue }
-                        string st = jsons.get_str(r, "state", "0")
-                        if st == "5" { st = "3" }
-                        out.add([id,
-                                 jsons.get_str(r, "title", ""),
-                                 jsons.get_str(r, "artist", ""),
-                                 st,
-                                 jsons.get_str(r, "note", ""),
-                                 jsons.get_str(r, "fmt", "MP3"),
-                                 jsons.get_str(r, "got", "0"),
-                                 jsons.get_str(r, "total", "0"),
-                                 jsons.get_str(r, "src", "")])
+                        Job j = new Job()
+                        j.id = id
+                        j.title = jsons.get_str(r, "title", "")
+                        j.artist = jsons.get_str(r, "artist", "")
+                        int st = _int(jsons.get_str(r, "state", "0"))
+                        // "下载中"(running) 重启后一律降级成"已暂停"(paused)：那条线程早没了，
+                        //   留着 running 会显示成"永远在下"的假象 ✗
+                        if st == JobState.running { st = JobState.paused }
+                        j.state = st
+                        j.note = jsons.get_str(r, "note", "")
+                        j.fmt = jsons.get_str(r, "fmt", "MP3")
+                        j.got = _int(jsons.get_str(r, "got", "0"))
+                        j.tot = _int(jsons.get_str(r, "total", "0"))
+                        j.src = jsons.get_str(r, "src", "")   // 老数据没有这一项 ⇒ ""（酷我）✓
+                        out.add(j)
                     }
                 }
             } else {

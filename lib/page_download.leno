@@ -100,7 +100,8 @@ extend pl.Player {
     //   ⚠ 已暂停也算"没结束" —— 那是用户主动停的，报"全部完成"会骗人 ✗
     func dl_all_settled(): bool {
         for dlJobs to j {
-            if j.len() > 3 and (j[3] == "0" or j[3] == "5" or j[3] == "3") { return false }
+            if j.state == dl.JobState.queued or j.state == dl.JobState.running
+               or j.state == dl.JobState.paused { return false }
         }
         return true
     }
@@ -132,16 +133,17 @@ extend pl.Player {
         if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
         // ⚠ 已经有一条小易在跑 ⇒ 不并发（两个线程写同一个文件必坏 ✗）
         if dlFfId != "" { return }
-        Array[string] j = dlJobs[jobIdx]
-        if dl.src_of(j) != "ff" { return }
+        dl.Job j = dlJobs[jobIdx]
+        if j.src != "ff" { return }
         // 旧数据（加 `src` 字段之前入队的）没有音源标记 ⇒ 认不出来，只能提示重下
         Song sg = new Song()
-        sg.sid = j[0]
-        sg.title = j[1]
-        sg.artist = j[2]
+        sg.sid = j.id
+        sg.title = j.title
+        sg.artist = j.artist
         sg.src = "ff"
-        j[3] = "5"                       // 下载中：绝不留下 "0"（那会被酷我下载器抢走 ✗）
-        dlJobs[jobIdx] = j
+        // 下载中：绝不留下 queued（那会被酷我下载器抢走 ✗）
+        //   ★ struct 是引用语义 ⇒ 直接改，不需要 `dlJobs[jobIdx] = j` 回写
+        j.state = dl.JobState.running
         dlFfId = sg.sid                  // ★ 记下"这条在跑"⇒ 暂停命令才发得出去 ✓
         urlTarget = [sg]
         dlPgShown = -5                   // 进度节流复位（否则第二次从 100 起算、不再刷新 ✓）
@@ -156,10 +158,9 @@ extend pl.Player {
     // 起一条"排队中"的小易任务（串行：结束一条再起下一条 ✓）
     func resume_ff_jobs() {
         for 0 : dlJobs.len() - 1 to i {
-            Array[string] j = dlJobs[i]
-            if j.len() < 4 { continue }
-            if dl.src_of(j) != "ff" { continue }
-            if j[3] != "0" { continue }
+            dl.Job j = dlJobs[i]
+            if j.src != "ff" { continue }
+            if j.state != dl.JobState.queued { continue }
             restart_ff_job(i)
             return
         }
@@ -198,7 +199,7 @@ extend pl.Player {
         int total = dlJobs.len()
         int done = 0
         for dlJobs to jj {
-            if jj.len() > 3 and jj[3] == "1" { done = done + 1 }
+            if jj.state == dl.JobState.done { done = done + 1 }
         }
         bool active = dl.has_active(dlJobs)
         Array[string] tips = []
