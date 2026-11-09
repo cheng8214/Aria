@@ -43,11 +43,11 @@ export func build(VBox target, HomeCtx c) {
         var r0 = new Shelf()
         r0.title = "继续收听"
         r0.sub = "最近播放 · " + _str(c.recent.len()) + " 首"
+        // ★ 2026-11-09：原来是"空数组 + 逐条 add + 到量 break"，本质是**取前 maxRecent 条**。
+        //   改用 `[a:b]` 切片：闭区间、**超界自动钳位**（maxRecent > 实际条数时就是全部）、
+        //   返回**新数组**（copy 语义 ⇒ 与原来逐条拷贝一致，不会与 c.recent 互相影响 ✓）
         Array[Song] one = []
-        for 0 : c.recent.len() - 1 to i {
-            if one.len() >= c.maxRecent { break }
-            one.add(c.recent[i])
-        }
+        if c.maxRecent > 0 { one = c.recent[0 : c.maxRecent - 1] }
         r0.items = one
         shelf(target, r0, true, 0, c)
         shown = shown + 1
