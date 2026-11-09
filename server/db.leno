@@ -113,6 +113,19 @@ export func lastId(): int { return conn().lastInsertRowid() }
 //   ★ 2026-11-04 为什么加：一次误操作把 aria.db 清空，用户 / 歌单 / 听歌记录全没了，
 //     而且**没有第二份可恢复**（git 不跟踪 db、系统卷影也没开）⇒ 数据毁一次就是永久损失。
 //     这里在"打开数据库之前"复制，备份的是上一次运行结束时的完整状态 ✓
+// ★ 2026-11-09：清理过期的上报事件。
+//   为什么必须清：`events` 是**写入最频繁**的表 —— 客户端每 ~3 秒上报一条播放事件，
+//   听歌 1 小时 = 1200 行，一个用户一年就到百万级；原来只有「删用户」时才连表清掉，
+//   正常使用的数据库只会无限涨。
+//   keepDays <= 0 ⇒ 不清理（配置成 0 可以关掉这个行为）。
+//   ⚠ 口径变化：/api/admin/stats 里的「累计播放/下载」是 COUNT(*) over events，
+//     清理之后它变成「近 keepDays 天」。这是有意的取舍 —— 无限膨胀比统计口径更糟 ✓
+export func purgeEvents(int keepDays): int {
+    if keepDays <= 0 { return 0 }
+    int cutoff = util.nowSec() - keepDays * 86400
+    return run("DELETE FROM events WHERE ts < ?", [cutoff])
+}
+
 export func backup(string dbPath) {
     if not files.exists(dbPath) { return }
     string dir = dirs.join(cfg.data_dir(), "backups")
@@ -203,6 +216,10 @@ export func initSchema() {
         + "completed INTEGER NOT NULL DEFAULT 0,"
         + "ts INTEGER NOT NULL)")
     conn().exec("CREATE INDEX IF NOT EXISTS idx_events_uid_kind ON events(uid, kind, ts)")
+    // ★ 2026-11-09：按时间清理 events 需要 ts 上的索引（否则全表扫）。
+    //   events 是**写入最频繁**的表：客户端每 ~3 秒上报一条播放事件 ⇒ 听歌 1 小时 1200 行，
+    //   一个用户一年就到百万级。原来只有"删用户"时才清（api_admin），表会无限涨 ✗
+    conn().exec("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)")
     // ★ 2026-11-04 P2：分享到广场的歌单
     //   `pid` = 客户端本地歌单 id：同一个人重复分享同一张歌单时**更新**而不是堆一堆重复项
     //   `songs` 存 JSON：[[sid, 歌名, 歌手], …]（**sid 和歌名都要**，理由见 api_playlist_share）

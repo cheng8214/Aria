@@ -97,6 +97,10 @@ main() {
     db.busyTimeout(3000)
     db.backup(dbPath)                 // 每次启动先留一份（保留最近 10 份 ✓）
     db.initSchema()
+    // ★ 2026-11-09：清理 180 天前的上报事件。events 每 ~3 秒一条（客户端上报），
+    //   不清的话表会无限涨（一个用户一年百万级）。放在启动时做，一次就够 ✓
+    var purged = db.purgeEvents(180)
+    if purged > 0 { print("清理过期上报事件：" + _str(purged) + " 条（保留 180 天）") }
     admin.ensure_admin_from_json()    // admin.json 指定管理员；没有就自动建号（★ 优先于环境变量）
     admin.promote_admins()            // 兼容老办法：ARIA_ADMIN 环境变量里的账号也提成管理员 ✓
 
