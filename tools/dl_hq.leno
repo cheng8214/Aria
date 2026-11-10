@@ -63,7 +63,9 @@ main() {
         return
     }
 
-    string f = outDir + "\\" + ff.safe_filename(best.name, best.artist, best.ext())
+    // ★ 2026-11-10（§5.4）：改用 `dirs.join` —— 原来写死 "\\" ⇒ 只在这台 Windows 上对，
+    //   而且 outDir 以 / 结尾时会拼出 `a//b`（本文件 43 行允许用户传任意形状的目录）
+    string f = dirs.join(outDir, ff.safe_filename(best.name, best.artist, best.ext()))
     print("=== 下载最高可用档：" + best.size + "  ." + best.ext())
     print("    → " + f)
     int n = ff.download_parsed(c, best, f)

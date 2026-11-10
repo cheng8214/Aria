@@ -1,11 +1,30 @@
 # 应用侧的 [requires]：import 期校验模块包版本，比"调用点报没有方法"早得多
+#
+# ★ 2026-11-10（§5.3）：补齐成"实际 import 到的每个包"。此前只写了 3 个，
+#   而 aria.leno 实际用到 9 个模块包（Crypto / HTTP / Music / Result / SQLite / UUID / Compress
+#   都在用）—— 那些包缺版本校验 ⇒ 换台机器跑旧运行时会等到具体调用点才报「没有方法」。
 [package]
 name = "Aria"
 version = "0.1.0"
 
 [requires]
-LenoSDL3 = ">=0.1.1"
-# LenoWeb：酷我搜索用它的 web_net（HTTP 客户端）
-LenoWeb  = ">=1.0.0"
-# LenoSys：只给自检探针用（ARIA_STRESS 打印进程内存，见 aria.leno）
-LenoSys  = ">=0.1.0"
+# 窗口 / 控件 / 文件对话框（Table.source_row 等新接口自 0.1.1 起）
+LenoSDL3     = ">=0.1.1"
+# 酷我搜索用它的 web_net（HTTP 客户端）；web_charset / Web / WebHtml 也在这个包
+LenoWeb      = ">=1.0.0"
+# 自检探针用（ARIA_STRESS 打印进程内存，见 aria.leno）
+LenoSys      = ">=0.1.0"
+# 登录摘要 / 随机（auth、token）
+LenoCrypto   = ">=1.1.0"
+# 本地 HTTP 服务（server/ 下的接口）
+LenoHTTP     = ">=0.2.9"
+# 播放核心（Music 包的 audio / Sound）
+LenoMusic    = ">=2.0.0"
+# 账号类操作的返回类型是标准 Result[AuthOk]
+LenoResult   = ">=0.1.0"
+# 本地库（收藏 / 播放记录）用 sqlite3
+LenoSqlite   = ">=1.0.0"
+# 设备号 / 会话 id
+LenoUUID     = ">=0.1.0"
+# web_gzip（LenoWeb 内部 `import "Compress"`，项目侧一并声明，避免旧运行时缺包）
+LenoCompress = ">=0.2.0"
