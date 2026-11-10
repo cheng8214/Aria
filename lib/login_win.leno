@@ -170,6 +170,13 @@ export func show(func():void onChanged = null, bool force = false): bool {
     //   两个分支（已登录的资料页 / 未登录的表单）里的控件互相不可见 ⇒ 用单元素数组带到 onRender ✓
     Channel authCh = th.channel(2)
     Array[bool] authBusy = [false]
+    // ★ 2026-11-10：窗口级"回车提交"回调。do_* 是 else 分支里的局部函数，
+    //   分支外的 onEvent 看不见（实测编译报「未定义函数 do_login」✗）⇒ 在分支里把
+    //   "按当前可见表单分发"封成回调装进数组；数组是引用，闭包按值捕获也读得到 ✓
+    Array[func():void] enterSubmitBox = []
+    // 只有"本来接了 on_enter 的输入框"才允许窗口级回车提交 ——
+    //   注册页 / 找回页故意只在最后一个字段回车提交（填一半就发请求太烦 ✗），别破坏这个口径 ✓
+    Array[Edit] enterOk = []
     Array[Button] loginBtnBox = []
     Array[Button] regBtnBox = []
     Array[Button] rsBtnBox = []
@@ -470,6 +477,9 @@ export func show(func():void onChanged = null, bool force = false): bool {
         // 登录动作抽成具名局部函数：**按钮点击 与 输入框回车 共用同一段逻辑**
         //   （原来只有按钮接了 ⇒ 密码框里敲回车没反应，用户实测报的 bug ✗）
         func do_login() {
+            // ★ 2026-11-10 防重入：同一条回车 KEY_DOWN 会先到窗口 onEvent、再广播给 Edit
+            //   （两条路都指向这里）⇒ 有在途任务时直接忽略，免得发出两次登录请求 ✗
+            if authBusy[0] { return }
             if trim_text(userEdit.get_text()) == "" or passEdit.get_text() == "" {
                 statusBar.set_bg_color(ERR_BG)
                 statusLbl.set_text_color(ERR_TX)
@@ -496,6 +506,7 @@ export func show(func():void onChanged = null, bool force = false): bool {
         //   （按控件树顺序 = 账号 → 密码 → 立即登录 → 记住我 → 忘记密码 ✓）
         // 注册动作（同样按钮 / 回车共用 ✓）
         func do_register() {
+            if authBusy[0] { return }         // 同上：窗口级回车 + Edit.on_enter 只算一次 ✓
             string u = trim_text(rUser.get_text())
             string p = rPass.get_text()
             string q = trim_text(rQ.get_text())
@@ -554,6 +565,7 @@ export func show(func():void onChanged = null, bool force = false): bool {
         })
         // 重置密码动作（按钮 / 回车共用 ✓）
         func do_reset() {
+            if authBusy[0] { return }         // 同上：窗口级回车 + Edit.on_enter 只算一次 ✓
             statusBar.set_bg_color(BUSY_BG)
             statusLbl.set_text_color(TXT_MID)
             statusLbl.set_text("正在重置…")
@@ -577,6 +589,22 @@ export func show(func():void onChanged = null, bool force = false): bool {
         tabReset.add(rsUser)
         tabReset.add(rsAns)
         tabReset.add(rsPass)
+        enterOk.add(userEdit)
+        enterOk.add(passEdit)
+        enterOk.add(rA)
+        enterOk.add(rsPass)
+        // 回车按"当前可见的那一屏"分发：找回密码面板 → 重置；注册页 → 注册；其余 → 登录 ✓
+        enterSubmitBox.add(func() {
+            // ⚠ 控件也要走数组：闭包按值捕获局部变量 ⇒ 直接写 resetPane/tabs 会拿到副本
+            //   （本文件顶部注释记过这个坑，onRender 里的控件全用 xxxBox 带出去 ✓）
+            if resetPaneBox.len() > 0 and resetPaneBox[0].is_visible() {
+                do_reset()
+            } else if tabsBox.len() > 0 and tabsBox[0].get_active() == 1 {
+                do_register()
+            } else {
+                do_login()
+            }
+        })
     }
 
     tb.on_close(func() {
@@ -624,6 +652,15 @@ export func show(func():void onChanged = null, bool force = false): bool {
                 if any_focused(tabReset) { tab_move(tabReset, back) }
                 else if any_focused(tabReg) { tab_move(tabReg, back) }
                 else { tab_move(tabLogin, back) }
+                return true
+            }
+            // ★ 2026-11-10：回车提交走**窗口级兜底**（用户实测"输完密码回车没反应"✗）
+            //   Edit.on_enter 依赖"事件派到控件 + 控件自己 focused"这一整条链，多窗口焦点链、
+            //   小键盘回车（KP_ENTER）、IME 组合态都可能让它断。窗口 onEvent 先于控件广播收到
+            //   按键（sdl_window 的事件循环）⇒ 焦点在任一输入框时按当前可见表单分发一次 ✓
+            //   do_* 里的 authBusy 防重入会挡住随后 Edit.on_enter 的第二次调用 ✓
+            if not logged and ev.isKeyDown() and (ev.scancode() == Scancode.RETURN or ev.scancode() == Scancode.KP_ENTER) and any_focused(enterOk) {
+                if enterSubmitBox.len() > 0 { enterSubmitBox[0]() }
                 return true
             }
             if closing[0] { return false }
