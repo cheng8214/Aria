@@ -33,7 +33,12 @@
 
 import "./lib/player.leno" as pl
 use pl.Player
-import "./lib/player_core.leno" as pcore
+// ⚠ 下面 7 行**别删**：别名在入口里虽没被引用，但 import 是**有副作用**的 ——
+//   Player 的方法按职责分散在这些文件的 `extend pl.Player { }` 里，加载 extend 段靠 import ✓
+//   2026-11-10 实测：全删后 --check 报「类型 'struct Player' 没有方法 'run'」✗
+//   （只留 player_core.leno 一行也能编译过 —— 它 import 了其余 6 个；但显式列全不依赖
+//    lib 内部的 import 关系，以后调整 lib 时不会突然缺方法 ✓）
+import "./lib/player_core.leno" as pcore12
 import "./lib/page_lyric.leno" as plyr
 import "./lib/page_search.leno" as psearch
 import "./lib/page_rank.leno" as prank

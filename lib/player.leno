@@ -328,6 +328,9 @@ export struct Player {
     //   点它打开「设置 → 账号」页（登录/注册/退出都在那里，见 settings_win.leno）
     Button accAvatar
     Button accName
+    // ★ 2026-11-10：侧栏账号入口**当前画的是不是"已登录"** ——
+    //   tick 里拿它跟真实登录态比，不一致就补刷一次（见 sync_login_ui ✓）
+    bool accShownLogged = false
     // ★ P1 上报：一条一条发（Channel 容量 4 够用），reportBusy 防重入 ✓
     //   玩法：tick 里 peek 队首 → 线程发 → 收信后 pop；断网就一直留在队列里下次再试
     Channel reportCh

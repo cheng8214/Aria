@@ -1805,6 +1805,9 @@ extend pl.Player {
     }
 
     func on_tick() {
+        // ★ 2026-11-10：登录态变了就先把侧栏账号入口刷对（兜底，见 sync_login_ui 的注释）
+        //   放在 enforce_login 之前：退出登录时先显示「立即登录」，再弹强制登录窗 ✓
+        sync_login_ui()
         // ★ 2026-11-08：每拍检查登录态。**不要**用标志短路整个 tick ——
         //   那会和 enforce_login 的置位互相锁死（实测：登录后 tick 停摆、退出登录也不弹窗 ✗）
         //   防重入交给 login_win 内部的 _loginOpen，重复调用是空操作 ✓

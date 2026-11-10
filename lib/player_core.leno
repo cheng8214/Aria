@@ -538,11 +538,23 @@ extend pl.Player {
         refresh_account_ui()
     }
 
+    // 登录态兜底同步（★ 2026-11-10）
+    //   为什么还要它：登录 / 退出可能发生在**其它窗口**里（强制登录窗、将来的其它入口），
+    //   那些地方一旦漏掉 onChanged 回调，侧栏就停在旧文字上 ——
+    //   用户实测：登录成功后侧栏仍是「立即登录」+ 默认音符头像，点一次头像（open_notices
+    //   里顺手 refresh_account_ui）才变 ✗。tick 每拍比一次「登录 / 未登录」这个粗粒度状态，
+    //   变了就补刷；改昵称 / 换头像这种不改状态的变化仍由 login_win 的 onChanged 负责 ✓
+    func sync_login_ui() {
+        if acc.is_logged_in(acc.current()) != accShownLogged { refresh_account_ui() }
+    }
+
     // 侧栏账号入口按登录态刷新（启动 / 登录 / 注册 / 退出后都调它）
     //   ⚠ 头像圆里放"用户名首字"：Button 纯文字默认居中（ALIGN_CENTER）⇒ 30px 圆里正好一个字 ✓
     func refresh_account_ui() {
         var a = acc.current()
-        if acc.is_logged_in(a) {
+        bool lg = acc.is_logged_in(a)
+        accShownLogged = lg              // 记下"已经画成什么样"，供 sync_login_ui 比对 ✓
+        if lg {
             string nm = if a.nickname != "" then a.nickname else a.username
             // ★ 2026-11-03：有头像就显示头像图（服务端版本号变了会重新下载 ⇒ 换头像立刻生效）
             //   没有就退回"昵称首字"的圆 —— 两种都能用，不强求用户传图 ✓
@@ -1039,7 +1051,12 @@ extend pl.Player {
         // ★ 2026-11-08 安全修复：光看"本地文件里有 token"不算登录（可伪造，
         //   黑盒实测往 account.json 写个假 token 就能绕过）。必须 **服务端确认过** ✓
         if acc.is_verified() and acc.is_logged_in(acc.current()) { return }
-        loginwin.show(null, true)
+        // ★ 2026-11-10 修：这里**必须**把 onChanged 传进去。
+        //   之前传 null ⇒ 在强制登录窗里登录/注册成功后没人通知主界面，
+        //   侧栏顶部还是「立即登录」+ 默认音符头像（用户截图），
+        //   直到点一次头像（open_notices 里顺手 refresh_account_ui）才变 ✗
+        //   退出登录同理：回调里也刷一次，避免残留上一位用户的名字 ✓
+        loginwin.show(func() { refresh_account_ui() }, true)
     }
 
     // 自动更新：检查回信与下载回信（★ 2026-11-07）
