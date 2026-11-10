@@ -61,6 +61,9 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func toggle_one_dl(string id) {
@@ -135,7 +138,7 @@ extend pl.Player {
                            if pl.g_preferFmt == "lossless" then "FLAC" else "MP3")
         toast(if n > 0 then "已加入下载队列：" + sg.title else "已在下载列表里：" + sg.title)
         refresh_dl_btn()
-        if curNav == -2 { rebuild_content() }
+        if curNav == NavPage.downloads { rebuild_content() }
         SDL3.markFrameRedraw()
     }
 
@@ -446,9 +449,10 @@ extend pl.Player {
     // 某个导航页要显示的歌曲 —— **只用真实数据**，没有就返回空（界面显示空状态）✓
     func page_songs(int idx): Array[Song] {
         // 这两个页面走**虚拟网格**（只建可见卡片，几千条也不卡 ✓）⇒ 这里返回全量
-        if idx == 1 { return liked_songs() }                // 我喜欢
-        if idx == 2 { return recentSongs }                  // 最近播放
-        if idx == 3 { return dl.scan(ui.cacheRoot()) }         // 本地音乐 = 已下载
+        // ★ 2026-11-10（§2.2）：`idx` 就是 curNav 的标签页号 ⇒ 用 NavTab 成员
+        if idx == NavTab.liked { return liked_songs() }              // 我喜欢
+        if idx == NavTab.recent { return recentSongs }               // 最近播放
+        if idx == NavTab.local { return dl.scan(ui.cacheRoot()) }    // 本地音乐 = 已下载
         return []                                           // 歌单：还没有实现来源
     }
 
@@ -606,7 +610,7 @@ extend pl.Player {
     func apply_hot_artists(Array[Array[string]] rows) {
         artistLoading = false
         hotArtists = rows
-        if curNav == 5 { rebuild_content() }
+        if curNav == NavTab.discover { rebuild_content() }
         if rows.len() > 0 {
             int shards = 3
             if rows.len() < shards { shards = rows.len() }
@@ -964,9 +968,9 @@ extend pl.Player {
             searchBtn.set_text_color(pl.C_ACCENT)
             query = ""
             // ★ 2026-11-06 修（用户实测：在广场点搜索，搜完又跳回广场/首页，看不到结果）：
-            //   这里原来写 `curNav = 0`（首页）⇒ rebuild 画的是首页，搜索结果根本没显示 ✗
+            //   这里原来写 `curNav = NavTab.home`（首页）⇒ rebuild 画的是首页，搜索结果根本没显示 ✗
             //   搜索结果页的编号是 `-1`（小易那一路 2026-10-30 就改对了，见 player_tick 的 ffCh 分支）
-            curNav = -1
+            curNav = NavPage.search
             // 主导航全部取消高亮（结果页不是"首页"，高亮错了会让人以为没搜）
             for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
             for 0 : plBtns.len() - 1 to i {
@@ -996,7 +1000,7 @@ extend pl.Player {
             print("[artist] 丢弃过期回信：" + meta[3] + "（当前 " + artistArg + "）")
             return
         }
-        if curNav != -3 {
+        if curNav != NavPage.artist {
             // 已经离开歌手页 ⇒ 别让"正在加载"标记把后续搜索全挡住（见 set_nav 的注释 ✓）
             searching = false
             artistMore = false

@@ -63,6 +63,9 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func lrc_path_of(string filePath): string {
@@ -199,7 +202,7 @@ extend pl.Player {
 
     // 歌词推进（33ms 定时器）：读位置 → 交给 LyricView 走一步（换行 / 缓动滚动 / 淡入）✓
     func lyr_ui_tick() {
-        if curNav != -6 { return }
+        if curNav != NavPage.lyrics { return }
         if playing and sndOk {
             float p2 = snd.getPosition()
             if p2 >= 0.0 { pos = p2 }
@@ -270,23 +273,23 @@ extend pl.Player {
         // ★ 大列表（我喜欢 / 最近播放）走**虚拟网格页**：卡片是真控件（每张 7 个），
         //   上百张之后每帧布局/绘制就会拖垮界面（1000 张实测一帧几百毫秒 ✗）
         //   vg 只构建可见的十几张，滚动时回收复用 ⇒ 几千条也稳 ✓
-        if curNav == 1 or curNav == 2 {
+        if curNav == NavTab.liked or curNav == NavTab.recent {
             var bigSongs = page_songs(curNav)
             if bigSongs.len() > 0 {
                 // 两页都给卡片删除钮：我喜欢 = 取消收藏；最近播放 = 只去掉播放记录
                 //   （★ 2026-10-31 用户要求：最近播放卡片上也能删，且要能「全部删除」✓）
-                if curNav == 2 {
+                if curNav == NavTab.recent {
                     pageAction2Text = "全部删除"
                     pageAction2 = func() { clear_recent() }
                 }
                 show_grid_page(page_name(curNav), "共 " + _str(bigSongs.len()) + " 首",
-                               bigSongs, if curNav == 2 then 2 else 1)
+                               bigSongs, if curNav == NavTab.recent then 2 else 1)
                 return
             }
         }
-        // 歌词页（curNav = -6）：**自己带标题**，所以在"默认标题"之前就分流 ✓
+        // 歌词页（curNav = NavPage.lyrics）：**自己带标题**，所以在"默认标题"之前就分流 ✓
         //   （放在后面的话会多出一行 page_name() 的标题 + "共 N 首" 副标题 ✗）
-        if curNav == -6 {
+        if curNav == NavPage.lyrics {
             show_lyric_page()
             return
         }
@@ -298,43 +301,43 @@ extend pl.Player {
         // **不再有演示数据** —— 副标题只说真实情况，
         //   没有内容就留空（页面正文会给"这里还没有歌曲"）✓
         string sub = ""
-        if curNav == 0 {
+        if curNav == NavTab.home {
             int tot = recentSongs.len() + recSongs.len() + newSongs.len()
             if homeLoading { sub = "正在加载推荐…" }
             else { sub = if tot > 0 then "继续收听 / 为你推荐 / 最近添加 · 共 " + _str(tot) + " 首" else "还没有内容 · 搜一首歌开始听" }
-        } else if curNav == 2 {
+        } else if curNav == NavTab.recent {
             sub = if recentSongs.len() > 0 then "最近播放 · " + _str(recentSongs.len()) + " 首" else "还没有播放记录"
-        } else if curNav == 3 {
+        } else if curNav == NavTab.local {
             int dn = dl.scan(ui.cacheRoot()).len()
             sub = if dn > 0 then "已下载 · " + _str(dn) + " 首（cache\\downloads）" else "还没有下载 · 搜索后右击歌曲「下载」"
-        } else if curNav == -2 {
+        } else if curNav == NavPage.downloads {
             // ★ 2026-10-30 补：下载列表**空态**时原来落到最后的 else 分支，
             //   副标题会写成"还没有喜欢的歌 · 点卡片上的爱心图标"（串到「我喜欢」的文案了 ✗）
             int jn = dlJobs.len()
             sub = if jn > 0 then "共 " + _str(jn) + " 个任务" else "还没有下载任务 · 搜索结果里右击「下载」"
-        } else if curNav == -3 {
+        } else if curNav == NavPage.artist {
             sub = "歌手：" + artistArg
-        } else if curNav == -4 {
+        } else if curNav == NavPage.song {
             Song one = find_song(songArg)
             sub = if one.artist != "" then one.artist else "歌曲详情"
-        } else if curNav == 4 {
+        } else if curNav == NavTab.rank {
             sub = "听见此刻的热门 · 点卡片看完整榜单"
-        } else if curNav == -10 {
+        } else if curNav == NavPage.myPlaylists {
             sub = "共 " + _str(myLists.len()) + " 个歌单 · 点卡片进入"
         } else if curNav >= navBtns.len() and curNav - navBtns.len() < myLists.len() {
             sub = ""   // 曲目数/播放提示已在歌单页头部（封面右侧）说明，这里不重复 ✓
-        } else if curNav == -7 {
+        } else if curNav == NavPage.playlist {
             // 在线歌单详情：曲目数 / 加载中（原来落到 6 的广场分支，标题也串成"广场" ✗）
             sub = if plSongsLoading then "正在加载歌单…"
                   else if plSongs.len() > 0 then "共 " + _str(plSongs.len()) + " 首 · 双击播放"
                   else "这个歌单还没有可播放的曲目"
-        } else if curNav == 6 {
+        } else if curNav == NavTab.square {
             sub = if acc.is_logged_in(acc.current())
                   then "此刻大家正在听 · " + _str(sq.users.len()) + " 位听众在广场上"
                   else "登录后可以看到其他用户和全站热门"
-        } else if curNav == -11 {
+        } else if curNav == NavPage.sharedPlaylists {
             sub = "大家分享的歌单 · 点开次数最多 / 最近分享"
-        } else if curNav == -12 {
+        } else if curNav == NavPage.sharedPlaylist {
             // 副标题留空：分享者/首数已经写在封面卡片里（与本地歌单页的版式对齐 ✓）
             sub = ""
         } else if curNav > 4 {
@@ -348,13 +351,13 @@ extend pl.Player {
         }
         if query != "" { sub = "搜索「" + query + "」" }
         // 歌曲页的副标题固定是歌手名，别被"酷我「周杰伦」· 12 首"顶掉 ✓
-        if netMsg != "" and curNav != -4 { sub = netMsg }
+        if netMsg != "" and curNav != NavPage.song { sub = netMsg }
         // 副标题行：左边文字，右边可以挂**页面级动作**（目前只有广场的「实时更新」——
         //   参考图里它就贴在副标题右侧；单独占一行会离标题很远、看着像浮在页面上 ✗）
         HBox subRow = SDL3.createHBox({x: 0, y: 0, w: _float(cardSize.content_w()), h: 24,
                                        pad_x: 0, pad_y: 0, spacing: 10})
         subRow.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 1, shrink: 1, align: 1})
-        if curNav == 6 and acc.is_logged_in(acc.current()) {
+        if curNav == NavTab.square and acc.is_logged_in(acc.current()) {
             Button rf = SDL3.createButton({text: "实时更新", w: 84, h: 22, radius: 11, font_size: 10.5,
                                            bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
                                            border_color: pl.C_LINE, text_color: pl.C_TXT_MID,
@@ -380,7 +383,7 @@ extend pl.Player {
         //   ⚠ 但**歌曲页 / 下载页**不能用这张表：它们自己的分支在后面，
         //     而这里只看 `netSongs.len()` —— 歌曲页为了补"相关歌曲"会把 netSongs 填满，
         //     于是先命中这张表、把歌曲页顶掉（点歌名后跳到"搜索结果"）
-        if netSongs.len() > 0 and curNav != -4 and curNav != -2 and curNav != -6 {
+        if netSongs.len() > 0 and curNav != NavPage.song and curNav != NavPage.downloads and curNav != NavPage.lyrics {
             int rowH = 58
             // 每行一个行控件（封面 + 歌名/歌手 + ♥/⬇）—— 第 0 列交给它渲染 ✓
             // ⚠ 这些数组是**字段**（不是局部变量）：歌手页滚到底续页时要往同一张表里
@@ -419,7 +422,7 @@ extend pl.Player {
             // ★ 2026-11-01：**歌手页不要「大小」列** —— 酷我 artistMusic 只给时长/专辑，
             //   不给歌曲体积 ⇒ 那一列永远是空的，看着像漏数据 ✗（搜索结果有体积，照旧 5 列 ✓）
             //   哪天真拿到体积，把下面 artistTbl 的三行还原成 5 列即可
-            bool artistTbl = curNav == -3
+            bool artistTbl = curNav == NavPage.artist
             Array[string] tblHdrs = if artistTbl
                                     then ["", "歌曲", "专辑", "时长"]
                                     else ["", "歌曲", "专辑", "时长", "大小"]
@@ -481,7 +484,7 @@ extend pl.Player {
                                          //   ⚠ 必须在这里设（**add 进布局之前**）：Widget 是 struct，
                                          //     布局里那份副本是 add 时拷过去的 —— 之后再设只设到我们这份副本上 ✗
                                          tbSearch.on_reach_bottom(func() {
-                                             if curNav == -3 and not searching and not artistMore {
+                                             if curNav == NavPage.artist and not searching and not artistMore {
                                                  if artistTotal > 0 and netSongs.len() < artistTotal {
                                                      load_more_artist()
                                                  }
@@ -549,8 +552,8 @@ extend pl.Player {
             return
         }
 
-        // ==================== 歌曲页（curNav = -4，点卡片歌名进来）====================
-        if curNav == -4 {
+        // ==================== 歌曲页（curNav = NavPage.song，点卡片歌名进来）====================
+        if curNav == NavPage.song {
             // 这一页只有大封面 + 播放/下载按钮 + 下面那张相关歌曲表，**没有 ♥**
             //   ⇒ 底栏 ♥ 变化时别重建它（否则相关歌曲表会被整个再造一遍 ✗）
             trackCards = false
@@ -745,9 +748,9 @@ extend pl.Player {
             return
         }
 
-        // ==================== 下载列表（curNav = -2）====================
+        // ==================== 下载列表（curNav = NavPage.downloads）====================
         //   整页构建已抽到 `show_dl_page()`（Tab 分「进行中 / 已完成 / 全部」，2026-10-30 ✓）
-        if curNav == -2 {
+        if curNav == NavPage.downloads {
             show_dl_page()
             return
         }
@@ -755,7 +758,7 @@ extend pl.Player {
         // ==================== 本地音乐：**列表**====================
         //   为什么不再用卡片：本地曲库是"我的文件"，用户要看名字/歌手/来源，
         //   卡片一屏只放得下几首；列表 + 每行封面缩略图更合适 ✓
-        if curNav == 3 {
+        if curNav == NavTab.local {
             var lsongs = dl.scan(ui.cacheRoot())
             localCache = lsongs          // ★ 记住这次顺序：点击/右击都按它取行 ✓
             if lsongs.len() == 0 {
@@ -910,8 +913,8 @@ extend pl.Player {
             return
         }
 
-        // ==================== 我的歌单网格（curNav = -10，侧栏「更多歌单」进来）====================
-        if curNav == -10 {
+        // ==================== 我的歌单网格（curNav = NavPage.myPlaylists，侧栏「更多歌单」进来）====================
+        if curNav == NavPage.myPlaylists {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
@@ -920,14 +923,14 @@ extend pl.Player {
         }
 
         // ==================== 更多歌单 / 分享歌单详情（★ P2）====================
-        if curNav == -11 {
+        if curNav == NavPage.sharedPlaylists {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
             build_more_shared_page()
             return
         }
-        if curNav == -12 {
+        if curNav == NavPage.sharedPlaylist {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
@@ -945,9 +948,9 @@ extend pl.Player {
             return
         }
 
-        // ==================== 广场（curNav = 6，需登录）====================
+        // ==================== 广场（curNav = NavTab.square，需登录）====================
         //   内容：全站最热播放 / 下载最多 / 其他用户（服务端 /api/square 聚合 ✓）
-        if curNav == 6 {
+        if curNav == NavTab.square {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
@@ -955,11 +958,11 @@ extend pl.Player {
             return
         }
 
-        // ==================== 排行榜（curNav = 4）====================
+        // ==================== 排行榜（curNav = NavTab.rank）====================
         //   两种形态：
         //     ① 卡片墙：6 个常用榜，各显示前 3 首（一次线程拉完）
         //     ② 点卡片进某榜 → 完整列表（复用"序号列 + 行控件"的表格）
-        if curNav == 4 {
+        if curNav == NavTab.rank {
             // ★ 本页**不走 sv**：sv 的内容高是"自然高"，放里面的表格 grow 也撑不满 ⇒
             //   改用独立 page 容器（同 show_table_page）✓
             // 整页构建在 `lib/pages/rank.leno`（拆分第四步 ✓）
@@ -976,11 +979,11 @@ extend pl.Player {
             SDL3.markFrameRedraw()
             return
         }
-        // ==================== 发现（curNav = 5）====================
+        // ==================== 发现（curNav = NavTab.discover）====================
         //   参考「发现好音乐」：Tab（精选 / 热门歌手）
         //   精选 = 推荐歌单卡片墙（kuwo_playlist.recommend → workers.playlists）
         //   热门歌手 = 圆形头像网格（kuwo_artist.hot → 头像缓存在 cache/covers/ar_<名字>.jpg）
-        if curNav == 5 {
+        if curNav == NavTab.discover {
             // 整页构建在 `lib/pages/discover.leno`（拆分第三步 ✓）
             trackCards = false
             pageRebuildOnLike = false
@@ -1000,7 +1003,7 @@ extend pl.Player {
         //   头部（封面 + 名称 + 曲目数）+ 歌曲表格（复用"序号列 + 行控件"）
         //   ★ 2026-11-04：编号从 6 改成 -7 —— 6 是**广场**，两个页抢同一个号时
         //     "广场"分支写在前面 ⇒ 点歌单卡片永远落到广场（用户实测 ✗）
-        if curNav == -7 {
+        if curNav == NavPage.playlist {
             trackCards = false
             pageRebuildOnLike = false
             drop_last_page()
@@ -1017,7 +1020,7 @@ extend pl.Player {
         }
         // 首页：**只有真实数据**（继续收听 / 为你推荐 / 最近添加），没有就留空 ✓
         //   演示数据全部撤掉
-        if curNav == 0 and query == "" {
+        if curNav == NavTab.home and query == "" {
             // 整页构建搬到 `lib/pages/home.leno`（拆分第二步 ✓）：这里只打包状态、交给它铺
             page_home.build(content, home_ctx())
             return
@@ -1037,16 +1040,17 @@ extend pl.Player {
 
     // 当前导航页的名字（前 4 个是主导航，之后是歌单 ✓）
     func page_name(int idx): string {
-        if idx == -1 { return "搜索结果" }
-        if idx == -2 { return "下载列表" }      // 见 open_downloads ✓
-        if idx == -3 { return "歌手" }          // 点卡片上的歌手名进来（见 open_artist ✓）
-        if idx == -4 { return "歌曲" }          // 点卡片上的歌名进来（见 open_song ✓）
-        if idx == -7 { return if plTitle != "" then plTitle else "歌单" }   // 在线歌单详情（发现 / 排行榜卡片点进来）
-        if idx == -10 { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
-        if idx == -11 { return "更多歌单" }     // ★ P2：广场里大家分享的歌单 ✓
+        // ★ 2026-11-10（§2.2）：`idx` 就是 curNav，裸数字换成 NavPage 成员
+        if idx == NavPage.search { return "搜索结果" }
+        if idx == NavPage.downloads { return "下载列表" }      // 见 open_downloads ✓
+        if idx == NavPage.artist { return "歌手" }             // 点卡片上的歌手名进来（见 open_artist ✓）
+        if idx == NavPage.song { return "歌曲" }               // 点卡片上的歌名进来（见 open_song ✓）
+        if idx == NavPage.playlist { return if plTitle != "" then plTitle else "歌单" }   // 在线歌单详情（发现 / 排行榜卡片点进来）
+        if idx == NavPage.myPlaylists { return "我的歌单" }     // 侧栏「更多歌单」进来的网格页 ✓
+        if idx == NavPage.sharedPlaylists { return "更多歌单" } // ★ P2：广场里大家分享的歌单 ✓
         // ★ P2：某一张分享歌单的详情 —— 标题就用**歌单名**（与本地歌单页一致；
         //   原来写死"分享歌单"，页面顶上多出一整行、看着和本地歌单页对不上 ✗）
-        if idx == -12 { return if sq.shpName != "" then sq.shpName else "分享歌单" }
+        if idx == NavPage.sharedPlaylist { return if sq.shpName != "" then sq.shpName else "分享歌单" }
         var m = data.navMain()
         if idx >= 0 and idx < m.len() { return m[idx].name }
         // ★ P0：歌单页的标题就是歌单名（索引 = 主导航数量 + 序号，与 fill_side 一致 ✓）

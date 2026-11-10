@@ -1,0 +1,37 @@
+// test_nav.leno —— 页面标识的**值**是契约（2026-11-10，§2.2）
+//
+// 为什么值得单独钉一遍：`curNav` 的非负值不是"随便的编号"，而是
+// `music_data.navMain()` 的**数组下标**（player_core.leno 有注释：顺序与 curNav 索引绑定）；
+// 负值则是各处 `open_*` 直接赋给 curNav 的特殊页码。
+// 这些数字一旦漂移，症状是"点了某个标签进了另一个页面"，而且编译期完全看不出来 ⇒
+// 用断言把映射锁住：想改编号就必须同时改这张表，改不动就说明有人在依赖旧编号。
+import "../lib/nav.leno" as nav
+use nav.(NavPage, NavTab)
+
+main() {
+    // 主导航下标（顺序 = navMain()：首页 / 我喜欢 / 最近播放 / 本地音乐 / 排行榜 / 发现 / 广场）
+    assert_eq(NavTab.home, 0, "NavTab.home = 0（首页）");
+    assert_eq(NavTab.liked, 1, "NavTab.liked = 1（我喜欢）");
+    assert_eq(NavTab.recent, 2, "NavTab.recent = 2（最近播放）");
+    assert_eq(NavTab.local, 3, "NavTab.local = 3（本地音乐）");
+    assert_eq(NavTab.rank, 4, "NavTab.rank = 4（排行榜）");
+    assert_eq(NavTab.discover, 5, "NavTab.discover = 5（发现）");
+    assert_eq(NavTab.square, 6, "NavTab.square = 6（广场）");
+
+    // 特殊页（负值）
+    assert_eq(NavPage.search, -1, "NavPage.search = -1（搜索结果）");
+    assert_eq(NavPage.downloads, -2, "NavPage.downloads = -2（下载列表）");
+    assert_eq(NavPage.artist, -3, "NavPage.artist = -3（歌手）");
+    assert_eq(NavPage.song, -4, "NavPage.song = -4（歌曲）");
+    assert_eq(NavPage.lyrics, -6, "NavPage.lyrics = -6（歌词页）");
+    assert_eq(NavPage.playlist, -7, "NavPage.playlist = -7（在线歌单）");
+    assert_eq(NavPage.myPlaylists, -10, "NavPage.myPlaylists = -10（我的歌单）");
+    assert_eq(NavPage.sharedPlaylists, -11, "NavPage.sharedPlaylists = -11（更多歌单）");
+    assert_eq(NavPage.sharedPlaylist, -12, "NavPage.sharedPlaylist = -12（分享歌单详情）");
+
+    // 两类不能混：负值一定是特殊页，非负一定是导航下标
+    assert_eq(NavPage.search < 0 and NavPage.sharedPlaylist < 0, true, "特殊页全为负");
+    assert_eq(NavTab.home >= 0 and NavTab.square >= 0, true, "标签页全为非负");
+
+    print("test_nav passed（7 个标签页 + 9 个特殊页的编号契约）")
+}

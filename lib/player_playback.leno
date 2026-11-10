@@ -62,11 +62,14 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func apply_playlist_songs(Array[Array[string]] rows) {
         plSongsLoading = false
-        if rows.len() == 0 { if curNav == -7 { rebuild_content() }; return }
+        if rows.len() == 0 { if curNav == NavPage.playlist { rebuild_content() }; return }
         if rows[0].len() > 0 and rows[0][0] == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
             toast("歌单加载失败：" + why)
@@ -90,7 +93,7 @@ extend pl.Player {
         }
         plSongs = songs
         plSongsRows = trs
-        if curNav == -7 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == NavPage.playlist { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     // 歌单卡片 `pl_card` 已搬到 `lib/pages/discover.leno`（拆分第三步 ✓）
@@ -122,7 +125,7 @@ extend pl.Player {
         Array[string] ids = []
         for rows to r { if r.len() > 2 and r[2] != "" { ids.add(r[2]) } }
         if ids.len() > 0 { threads.start(workers.cover_shard, ids, ui.coverCacheDir(), coverCh) }
-        if curNav == 4 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == NavTab.rank { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     // 榜单卡片里点**歌名** ⇒ 直接播这一首
@@ -169,7 +172,7 @@ extend pl.Player {
         bangSongs = []
         bangRows = []
         threads.start(workers.bang, menus[idx][0], 100, bangCh)
-        if curNav == 4 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == NavTab.rank { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     // 榜单「全部下载」（2026-10-30）：整榜入下载队列
@@ -196,7 +199,7 @@ extend pl.Player {
     // 回信：首条是 [bid,""]，之后每首一行（与搜索同构 ✓）
     func apply_bang(Array[Array[string]] rows) {
         bangLoading = false
-        if rows.len() == 0 { if curNav == 4 { rebuild_content() }; return }
+        if rows.len() == 0 { if curNav == NavTab.rank { rebuild_content() }; return }
         string kind = rows[0][0]
         if kind == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
@@ -224,7 +227,7 @@ extend pl.Player {
         }
         bangSongs = songs
         bangRows = trs
-        if curNav == 4 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == NavTab.rank { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     func refresh_after_like(Song sg) {
@@ -657,7 +660,7 @@ extend pl.Player {
                 threads.start(workers.cover_shard, part, ui.coverCacheDir(), coverCh)
             }
         }
-        if curNav == 0 and netSongs.len() == 0 { rebuild_content() }
+        if curNav == NavTab.home and netSongs.len() == 0 { rebuild_content() }
         SDL3.markFrameRedraw()
     }
 

@@ -79,6 +79,9 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func run() {
@@ -952,7 +955,7 @@ extend pl.Player {
                         }
                         toast("点赞失败：检查服务端 / 网络")
                     }
-                    if mine and curNav == -12 { rebuild_content() }
+                    if mine and curNav == NavPage.sharedPlaylist { rebuild_content() }
                     SDL3.markFrameRedraw()
                 } else if kind == "comment" {
                     // ["comment", 歌单id, 评论id, "1"/"0", 失败原因]
@@ -987,7 +990,7 @@ extend pl.Player {
                     } else {
                         toast("评论失败：" + cerr)
                     }
-                    if curNav == -12 { rebuild_content() }
+                    if curNav == NavPage.sharedPlaylist { rebuild_content() }
                     SDL3.markFrameRedraw()
                 } else if kind == "cdel" {
                     // ["cdel", 评论id, "1"/"0"] —— 失败就把列表拉回来（乐观移除已做，撤销不了就重拉 ✓）
@@ -995,7 +998,7 @@ extend pl.Player {
                         toast("删除失败，稍后再试")
                         sq.cmtSid = ""
                         load_comments(sq.shpId)
-                        if curNav == -12 { rebuild_content() }
+                        if curNav == NavPage.sharedPlaylist { rebuild_content() }
                         SDL3.markFrameRedraw()
                     }
                 } else if kind == "clike" {
@@ -1007,7 +1010,7 @@ extend pl.Player {
                         toast("点赞失败：检查网络")
                         sq.cmtSid = ""          // 下次进详情页重拉，把乐观更新纠正回来 ✓
                     }
-                    if curNav == -12 { rebuild_content() }
+                    if curNav == NavPage.sharedPlaylist { rebuild_content() }
                     SDL3.markFrameRedraw()
                 } else if kind == "avatar" {
                     // ["avatar", uid, 本地路径]
@@ -1153,7 +1156,7 @@ extend pl.Player {
                     plist.save(ui.cacheRoot(), myLists)
                     toast("已分享到广场")
                     mark_square_dirty()
-                    if curNav == 6 or curNav == -11 { refresh_square() }
+                    if curNav == NavTab.square or curNav == NavPage.sharedPlaylists { refresh_square() }
                 } else {
                     toast("分享失败：检查服务端 / 网络")
                 }
@@ -1269,7 +1272,7 @@ extend pl.Player {
         sq.loading = true
         sq.failed = false
         threads.start(workers.square_fetch, acc.current(), sq.dataCh)
-        if curNav == 6 { rebuild_content() }
+        if curNav == NavTab.square { rebuild_content() }
         SDL3.markFrameRedraw()
         toast("正在刷新广场…")
     }
@@ -1343,7 +1346,7 @@ extend pl.Player {
         rebuild_content()
     }
 
-    // 打开一张分享歌单（进详情页 curNav = -12）
+    // 打开一张分享歌单（进详情页 curNav = NavPage.sharedPlaylist）
     //   先记下名字：详情回来之前页头就有东西显示（不然是一行空白 ✓）
     func open_shared_playlist(string id, string nm) {
         if id == "" { return }
@@ -1372,7 +1375,7 @@ extend pl.Player {
         sq.cmtReplyTo = ""
         sq.cmtReplyNick = ""
         if sq.shpCmtOpen and sq.shpId != "" { load_comments(sq.shpId) }
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
         SDL3.markFrameRedraw()
         if sq.shpCmtOpen {
             // 展开后滚到底：**必须延后一帧** —— 刚 rebuild 完布局还没算，
@@ -1434,7 +1437,7 @@ extend pl.Player {
         if cid == "" or cmt_is_open(cid) { return }
         sq.cmtOpen.add(cid)
         SDL3.markFrameRedraw()
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
     }
 
     // 按 cid 更新某条评论的赞数 / 点赞态（顶层与回复里都找 ✓）
@@ -1468,7 +1471,7 @@ extend pl.Player {
         sq.cmtReplyNick = nick
         sq.cmtReplyParent = parent
         SDL3.markFrameRedraw()
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
     }
 
     func cancel_reply() {
@@ -1476,7 +1479,7 @@ extend pl.Player {
         sq.cmtReplyNick = ""
         sq.cmtReplyParent = ""
         SDL3.markFrameRedraw()
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
     }
 
     // 给一条评论点赞（★ 乐观更新：先改数字，失败回滚 —— 与歌单点赞同一套 ✓）
@@ -1508,7 +1511,7 @@ extend pl.Player {
             if nl2 < 0 { nl2 = 0 }
             sq.cmts[pi][8] = _str(nl2)
         }
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
         SDL3.markFrameRedraw()
         threads.start(workers.like_comment, a, cid, on, accCh)
     }
@@ -1563,7 +1566,7 @@ extend pl.Player {
         sq.cmtReplyNick = ""
         sq.cmtReplyParent = ""
         sq.shpCmtOpen = true
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
         SDL3.markFrameRedraw()
         threads.start(workers.post_comment, a, sq.shpId, ct, parent, toCid, accCh)
     }
@@ -1590,7 +1593,7 @@ extend pl.Player {
         }
         sq.cmts = kt
         sq.cmtReplies = kr
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
         SDL3.markFrameRedraw()
         threads.start(workers.del_comment, a, cid, accCh)
     }
@@ -1606,7 +1609,7 @@ extend pl.Player {
         bool on = not sq.shpLiked
         sq.shpLiked = on
         if on { sq.shpLikes = sq.shpLikes + 1 } else if sq.shpLikes > 0 { sq.shpLikes = sq.shpLikes - 1 }
-        if curNav == -12 { rebuild_content() }
+        if curNav == NavPage.sharedPlaylist { rebuild_content() }
         SDL3.markFrameRedraw()
         if accCh != null {
             threads.start(workers.like_shared, a, sq.shpId, on, accCh)
@@ -1626,7 +1629,7 @@ extend pl.Player {
                 sq.moreLoading = false
                 var rows = arr[1] as Array[Dict]
                 if rows != null { sq.more = parse_shared(rows) } else { sq.more = [] }
-                if curNav == -11 { rebuild_content() }
+                if curNav == NavPage.sharedPlaylists { rebuild_content() }
             } else if kind == "comments" {
                 // 歌单评论回信：顶层（含 replies 嵌套）
                 //   每条：[cid, uid, 昵称, aver, 内容, ts, pending, parent, likes, liked, replyCount]
@@ -1648,7 +1651,7 @@ extend pl.Player {
                 }
                 sq.cmts = parsed
                 sq.cmtReplies = reps
-                if curNav == -12 { rebuild_content() }
+                if curNav == NavPage.sharedPlaylist { rebuild_content() }
             } else if kind == "plsync" {
                 // 已分享歌单的重传结果：ok / skip（没分享过）/ fail
                 sq.plSyncing = false
@@ -1689,7 +1692,7 @@ extend pl.Player {
                     sq.myPlays = 0
                     sq.myLikes = 0
                 }
-                if curNav >= navBtns.len() and curNav != -1 { rebuild_content() }
+                if curNav >= navBtns.len() and curNav != NavPage.search { rebuild_content() }
             } else if kind == "detail" {
                 sq.shpLoading = false
                 var d = arr[1] as Dict
@@ -1697,7 +1700,7 @@ extend pl.Player {
                     // ★ 2026-11-04：作者已经把这张歌单删了/取消分享了 ⇒ 明确告诉他，
                     //   并且**退回「更多歌单」**（别停在一张空白详情页上，用户实测很困惑 ✗）
                     toast("这张歌单已被作者删除")
-                    if curNav == -12 { set_nav(-11) }
+                    if curNav == NavPage.sharedPlaylist { set_nav(-11) }
                     continue
                 }
                 var meta = d.get("playlist") as Dict
@@ -1723,7 +1726,7 @@ extend pl.Player {
                         }
                     }
                 }
-                if curNav == -12 { rebuild_content() }
+                if curNav == NavPage.sharedPlaylist { rebuild_content() }
             }
         }
     }
@@ -1800,13 +1803,14 @@ extend pl.Player {
         bool changed = idx != curNav
         curNav = idx
         // 排行榜 / 发现：侧栏走的是 set_nav（不经过 nav_apply）⇒ 在这里触发首屏拉取 ✓
-        if idx == 4 { enter_rank() }
-        if idx == 5 { enter_discover() }
-        if idx == 6 { enter_square() }
-        if idx == -11 { enter_more_shared() }      // ★ P2：更多歌单（别人分享的）
+        // ★ 2026-11-10（§2.2）：裸数字换成 NavTab / NavPage 成员（见 lib/nav.leno）
+        if idx == NavTab.rank { enter_rank() }
+        if idx == NavTab.discover { enter_discover() }
+        if idx == NavTab.square { enter_square() }
+        if idx == NavPage.sharedPlaylists { enter_more_shared() }   // ★ P2：更多歌单（别人分享的）
         // 进「我喜欢」时再试一次补全：老数据只有 id、没有歌名，首次启动回填时
         // 排行榜/歌单/搜索那几个数组可能还没加载 ⇒ 到这里通常已经加载过了 ✓
-        if idx == 1 { backfill_liked() }
+        if idx == NavTab.liked { backfill_liked() }
         // 切到大列表页 ⇒ 从第一批重新开始（否则上次翻到 300 条会一直背着 ✓）
         searchBtn.set_bg_color(pl.C_TRANS)
         searchBtn.set_hover_color(#FFFFFFC8)
@@ -1859,7 +1863,7 @@ extend pl.Player {
         nav_update_btns()
     }
 
-    // 回到上次搜索（左侧「搜索结果」入口；curNav = -1 特指这一页）
+    // 回到上次搜索（左侧「搜索结果」入口；curNav = NavPage.search 特指这一页）
     func open_last_search() {
         if not hasLastSearch { return }
         netSongs = lastSongs
@@ -1867,7 +1871,7 @@ extend pl.Player {
         netIds = lastIds
         netMsg = "小酷「" + lastKwSaved + "」· " + _str(lastSongs.len()) + " 首（双击行播放）"
         searchTitle = "搜索结果"              // 从歌手页回来时可能还留着歌手名 ⇒ 复位 ✓
-        curNav = -1
+        curNav = NavPage.search
         for 0 : navBtns.len() - 1 to i { style_nav(navBtns[i], false) }
         for 0 : plBtns.len() - 1 to i {
             plBtns[i].set_text_color(pl.C_TXT_MID)
@@ -1883,9 +1887,9 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
-    // 打开下载列表（curNav = -2 特指这一页）
+    // 打开下载列表（curNav = NavPage.downloads 特指这一页）
     func open_downloads() {
-        curNav = -2
+        curNav = NavPage.downloads
         netSongs = []
         netRows = []
         netMsg = ""
@@ -2277,7 +2281,7 @@ extend pl.Player {
     //   ⚠ `Table.set_cell` 只改数据、**不请求重绘** ⇒ 这里必须自己 markFrameRedraw ✓
     //   找不到（这行不在当前 Tab / 已经换页）⇒ 什么都不做（切 Tab 时会整页重建 ✓）
     func dl_patch_row(int jobIdx) {
-        if curNav != -2 { return }
+        if curNav != NavPage.downloads { return }
         if jobIdx < 0 or jobIdx >= dlJobs.len() { return }
         dl.Job j = dlJobs[jobIdx]
         bool hit = false
@@ -2517,7 +2521,7 @@ extend pl.Player {
     //   ⚠ 旧实现每次点都 `nav_push(-6)`，关闭又 `nav_push(0)` ⇒ 连点 10 次要退 10 次才回到原页 ✗
     //   ⚠ 关闭必须走 `nav_back()`（出栈），不能再 push 一页首页（否则栈越来越深 ✗）
     func open_lyrics(bool enter) {
-        if curNav == -6 {
+        if curNav == NavPage.lyrics {
             // 已经在歌词页 ⇒ 不论 enter 传什么，都当"关闭"
             if histPos > 0 {
                 nav_back()                  // 回到进歌词前那一页

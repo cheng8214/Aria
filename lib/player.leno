@@ -56,6 +56,9 @@ use lv.LyricView
 use cards.(CardSize, CardHooks)
 use rv.RowHooks
 use lib.LibraryData
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 // ==================== 尺寸 ====================
 export const int WIN_W = 1200
@@ -243,7 +246,7 @@ export struct SquareState {
     int moreSort = 0                     // 更多歌单：0=最热（点开最多） 1=最新
     bool moreLoading = false
     Channel listCh                       // 歌单列表 / 详情的回信（消息带类型标记 ✓）
-    // 当前打开的分享歌单（curNav = -12 那一页用）
+    // 当前打开的分享歌单（curNav = NavPage.sharedPlaylist 那一页用）
     string shpId = ""
     string shpName = ""
     string shpDesc = ""
@@ -290,7 +293,7 @@ export struct Player {
     // ----- 侧栏状态 -----
     Array[Button] navBtns = []
     Array[Button] plBtns = []
-    int curNav = 0
+    int curNav = NavTab.home
 
     // ----- 搜索 -----
     // 搜索框：**可编辑下拉**（边输边给建议，见 sug_* 那一组 ✓）
@@ -546,9 +549,9 @@ export struct Player {
     CardSize cardSize
     CardHooks hooks
 
-    // ----- 歌词页（curNav = -6：点底栏头像 / 歌词按钮进来）-----
+    // ----- 歌词页（curNav = NavPage.lyrics：点底栏头像 / 歌词按钮进来）-----
     Channel lyrCh                 // 歌词线程回信（Array[string]，每行 "秒|文本"）
-    // ---- 排行榜（curNav = 4）----
+    // ---- 排行榜（curNav = NavTab.rank）----
     Channel bangCh                // 榜单回信（与搜索同构：首条 [bid,""]，之后每首一行）
     int bangIdx = 0               // 当前榜单下标（对应 kuwo.bangmenu()）
     bool bangLoading = false
@@ -559,7 +562,7 @@ export struct Player {
     Array[Array[string]] bangCards = []
     bool bangCardsLoading = false
     bool bangDetail = false       // true = 正在看某个榜的完整列表（否则是卡片墙）
-    // ---- 发现页（curNav = 5）：推荐歌单 ----
+    // ---- 发现页（curNav = NavTab.discover）：推荐歌单 ----
     Channel plCh                  // 推荐歌单回信（每行 [id,名,封面路径,播放量,曲目数,作者]）
     bool plAsked = false
     bool plLoading = false
@@ -586,7 +589,7 @@ export struct Player {
     // 圆形头像控件登记：头像下到一张就**就地**换图（整页重建会闪 ✗）
     Array[ImageView] artAvatars = []
     Array[string] artKeys = []
-    // ---- 歌手页（curNav = -3）：走酷我**歌手专用接口**（lib/kuwo_artist.leno 的 page()）----
+    // ---- 歌手页（curNav = NavPage.artist）：走酷我**歌手专用接口**（lib/kuwo_artist.leno 的 page()）----
     //   首屏 100 首，滚到底自动续 100（`tbSearch.near_bottom`，2026-11-01 给 Table 补的 ✓）
     Channel apageCh               // 回信：["META", 总数, artistid, 歌手名] + 每首一行
     string artistId = ""          // 当前歌手的 artistid（空 = 还没查到）

@@ -61,30 +61,33 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func nav_update_btns() {
         // ← 除了"历史栈还能退"，**排行榜详情页也能退**（退到卡片墙，见 nav_back 开头）
         //   不加这一条的话：从侧栏直接进排行榜（set_nav 不入栈）⇒ histPos=0 ⇒ 按钮灰着点不动 ✗
         // 歌单两层（详情 / 我的歌单网格）也必须能退 —— 它们只是 set_nav 切的页，不进历史栈 ✓
-        backBtn.set_enabled(histPos > 0 or (curNav == 4 and bangDetail) or curNav == -7
-                            or curNav == -10 or curNav == -11 or curNav == -12
+        backBtn.set_enabled(histPos > 0 or (curNav == NavTab.rank and bangDetail) or curNav == NavPage.playlist
+                            or curNav == NavPage.myPlaylists or curNav == NavPage.sharedPlaylists or curNav == NavPage.sharedPlaylist
                             or curNav >= navBtns.len())
         fwdBtn.set_enabled(histPos >= 0 and histPos < histNav.len() - 1)
         SDL3.markFrameRedraw()
     }
 
     func nav_back() {
-        // 在线歌单详情页（curNav = -7）：顶栏 ← 先回发现页（与排行榜详情同一套处理 ✓）
-        //   ⚠ 这里原来写的是 `curNav == 6` —— 而 6 是**广场** ⇒ 在广场按 ← 会莫名跳到发现页 ✗
-        if curNav == -7 {
-            curNav = 5
+        // 在线歌单详情页（curNav = NavPage.playlist）：顶栏 ← 先回发现页（与排行榜详情同一套处理 ✓）
+        //   ⚠ 这里原来写的是 `curNav == NavTab.square` —— 而 6 是**广场** ⇒ 在广场按 ← 会莫名跳到发现页 ✗
+        if curNav == NavPage.playlist {
+            curNav = NavTab.discover
             rebuild_content()
             nav_update_btns()
             return
         }
         // 排行榜详情页：顶栏的 ← 先退回**卡片墙**（它只是页内的一层，不该占历史栈 ✓）
-        if curNav == 4 and bangDetail {
+        if curNav == NavTab.rank and bangDetail {
             bangDetail = false
             rebuild_content()
             nav_update_btns()          // 回到卡片墙后 ← 该变灰（没东西可退了 ✓）
@@ -97,18 +100,18 @@ extend pl.Player {
             nav_update_btns()
             return
         }
-        if curNav == -10 {
+        if curNav == NavPage.myPlaylists {
             set_nav(0)
             nav_update_btns()
             return
         }
         // ★ 2026-11-04 P2：分享歌单两层 —— 详情 → 更多歌单 → 广场
-        if curNav == -12 {
+        if curNav == NavPage.sharedPlaylist {
             set_nav(-11)
             nav_update_btns()
             return
         }
-        if curNav == -11 {
+        if curNav == NavPage.sharedPlaylists {
             set_nav(6)
             nav_update_btns()
             return
@@ -130,7 +133,7 @@ extend pl.Player {
             // ★ 2026-11-01：改走**歌手专用接口**（以前是拿歌手名当关键词去 search，
             //   只有 30 首、还会混进同名歌手的歌）。首屏 100 首，滚到底再续 ✓
             artistArg = arg
-            curNav = -3
+            curNav = NavPage.artist
             searchTitle = arg                  // 结果表标题直接写歌手名 ✓
             artistId = ""
             artistTotal = 0
@@ -147,13 +150,13 @@ extend pl.Player {
             threads.start(kart.page, arg, "", 1, pl.ARTIST_PAGE_N, apageCh)
         } else if nav == -6 {
             // 歌词页：进页面就取歌词（同一首不重复取，见 request_lyric ✓）
-            curNav = -6
+            curNav = NavPage.lyrics
             rebuild_content()
             sv.set_scroll(0.0, 0.0)
             request_lyric()
         } else if nav == -4 {
             songArg = arg
-            curNav = -4
+            curNav = NavPage.song
             rebuild_content()
             sv.set_scroll(0.0, 0.0)
             // 相关歌曲：**按歌名搜**（同曲的其他版本/翻唱/同专辑），不是按歌手 ✗
@@ -253,7 +256,7 @@ extend pl.Player {
             newBatch = (newBatch + 1) % kws2.len()
             threads.start(workers.section, "NEW", kws2[newBatch], colsNow * 2, homeCh)
         }
-        if curNav == 0 { rebuild_content() }
+        if curNav == NavTab.home { rebuild_content() }
         SDL3.markFrameRedraw()
     }
 
@@ -352,7 +355,7 @@ extend pl.Player {
             if a[3] != "" { likedList[i].cover = a[3] }
             likedList[i].src = "ff"         // 能按这个 id 解析出歌 ⇒ 走小易那条播放路 ✓
             save_library()
-            if curNav == 1 { rebuild_content() }
+            if curNav == NavTab.liked { rebuild_content() }
             SDL3.markFrameRedraw()
             return
         }
@@ -487,7 +490,7 @@ extend pl.Player {
         if rows.len() == 0 {
             // 第 1 页就空 ⇒ 真没有；后续页空 ⇒ **没有更多了**（页码退回，别清空已有卡片 ✗）
             if plPage <= 1 { plCards = [] } else { plPage = plPage - 1 }
-            if curNav == 5 { rebuild_content() }
+            if curNav == NavTab.discover { rebuild_content() }
             return
         }
         if rows[0].len() > 0 and rows[0][0] == "ERR" {
@@ -499,7 +502,7 @@ extend pl.Player {
         // 第 1 页：整表替换；第 2 页起：**追加**（加载更多 ✓）
         if plPage <= 1 { plCards = rows }
         else { for rows to r { plCards.add(r) } }
-        if curNav == 5 {
+        if curNav == NavTab.discover {
             rebuild_content()
             page_disc.restore_scroll(plScrollY)   // 恢复滚动位置（否则跳回顶部 ✗）
             plScrollY = 0.0
@@ -510,7 +513,7 @@ extend pl.Player {
 
     // 点歌单卡片 ⇒ 进歌单详情（curNav = **-7**）
     //   ★ 2026-11-04 修（用户实测：在「发现」里点歌单卡片，页面跳到**广场** ✗）：
-    //     歌单详情原来也占 `curNav = 6`，而 6 是**广场**的编号 ⇒ 两个页面抢同一个号，
+    //     歌单详情原来也占 `curNav = NavTab.square`，而 6 是**广场**的编号 ⇒ 两个页面抢同一个号，
     //     而 page_lyric.build_content 里"广场"分支写在"歌单详情"前面 ⇒ 永远先命中广场 ✗
     //     ⇒ 歌单详情改用未被占用的 -7（-1 搜索 / -2 下载 / -3 歌手 / -4 歌曲 / -6 歌词 /
     //       -10 我的歌单 / -11 更多歌单 / -12 分享歌单详情 都已占用 ✓）
@@ -522,7 +525,7 @@ extend pl.Player {
         plSongsLoading = true
         plSongs = []
         plSongsRows = []
-        curNav = -7
+        curNav = NavPage.playlist
         threads.start(workers.playlistsongs, id, 100, plSongsCh)
         rebuild_content()
         sv.set_scroll(0.0, 0.0)

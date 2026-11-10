@@ -61,6 +61,9 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     // ==================== 下载队列：落盘 / 暂停 / 继续（★ 2026-10-30）====================
@@ -152,7 +155,7 @@ extend pl.Player {
         Sys.notify("继续下载", sg.title)
         threads.start(workers.ffplay, sg.sid, sg.title, sg.artist, "",
                       pw.dur_secs(""), ff_download_levels(), ffHighCh)
-        if curNav == -2 { rebuild_content() } else { SDL3.markFrameRedraw() }
+        if curNav == NavPage.downloads { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
     // 起一条"排队中"的小易任务（串行：结束一条再起下一条 ✓）

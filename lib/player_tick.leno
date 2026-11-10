@@ -79,6 +79,9 @@ import Sys
 import "Music" as audio
 use audio.(Sound, Spectrum)
 import "./ffapi_core.leno" as ffpg
+// ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
+import "./nav.leno" as nav
+use nav.(NavPage, NavTab)
 
 extend pl.Player {
     func add_to_queue(Song sg) {
@@ -385,7 +388,7 @@ extend pl.Player {
         }
     }
 
-    // ==================== 我的歌单（网格页，curNav = -10）====================
+    // ==================== 我的歌单（网格页，curNav = NavPage.myPlaylists）====================
     //   卡片观感照发现页「精选」：封面方图 + 歌单名 + N 首
     //   为什么不直接用 discover.pl_card：那个左上角徽标是**播放量**，本地歌单没有播放量，
     //   传 0 会显示成「0」反而怪 ⇒ 这里自己拼一个更简单的卡片 ✓
@@ -636,7 +639,7 @@ extend pl.Player {
         lastPage = page
     }
 
-    // ==================== 广场页（curNav = 6）====================
+    // ==================== 广场页（curNav = NavTab.square）====================
     //   ★ 2026-11-04 重做：整页搬进 lib/pages/square.leno（纯 UI + Context），
     //     这里只负责**打包状态与回调**（照 home/discover/rank 的同一套分工 ✓）
     //   页面：实时热播（大卡 + 3 张小卡 + 翻页）/ 热门下载（全部·今天·本周，双列 top5）
@@ -699,7 +702,7 @@ extend pl.Player {
         content.add(page, {grow: 0, shrink: 0, basis: h, align: 3})
     }
 
-    // ==================== 更多歌单（curNav = -11，★ P2）====================
+    // ==================== 更多歌单（curNav = NavPage.sharedPlaylists，★ P2）====================
     //   别人分享的歌单墙：「最热」（点开次数最多）/「最新」（最近分享或更新）
     func build_more_shared_page() {
         sv.set_visible(true)
@@ -754,7 +757,7 @@ extend pl.Player {
         return b
     }
 
-    // ==================== 分享歌单详情（curNav = -12，★ P2）====================
+    // ==================== 分享歌单详情（curNav = NavPage.sharedPlaylist，★ P2）====================
     //   页头（封面/名称/分享者/描述/播放全部）+ 歌曲列表（点哪首播哪首，整张进队列 ✓）
     func build_shared_detail_page() {
         sv.set_visible(true)
@@ -1305,7 +1308,7 @@ extend pl.Player {
             } else {
                 sq.failed = true
             }
-            if curNav == 6 { rebuild_content() }
+            if curNav == NavTab.square { rebuild_content() }
         }
     }
 
@@ -1898,7 +1901,7 @@ extend pl.Player {
             coverTestAt = 0
             string f = dirs.join(ui.coverCacheDir(), cover.cache_name(nowSid, "120"))
             try { files.delete(f) } catch e { print("[covertest] 删缓存失败：" + _str(e)) }
-            if curNav != -6 { open_lyrics(true) }
+            if curNav != NavPage.lyrics { open_lyrics(true) }
             threads.start(workers.cover_shard, [nowSid], ui.coverCacheDir(), coverCh)
             print("[covertest] 已删封面缓存并请求 sid=" + nowSid + "（进歌词页时应该是空的）")
         }
@@ -2079,7 +2082,7 @@ extend pl.Player {
                         lastIds = netIds
                         lastKwSaved = lastKw
                         hasLastSearch = true
-                        curNav = -1
+                        curNav = NavPage.search
                         searchBtn.set_text("搜索结果 (" + _str(ffGot) + ")")
                         searchBtn.set_text_color(pl.C_ACCENT)
                         nav_update_btns()
@@ -2205,7 +2208,7 @@ extend pl.Player {
                             if urows[0].len() > 2 and urows[0][2] != "0" { jz.tot = _int(urows[0][2]) }
                             dl_untrack_path(zp)
                             save_dl()
-                            if curNav == -2 { rebuild_content() }
+                            if curNav == NavPage.downloads { rebuild_content() }
                             SDL3.markFrameRedraw()
                         }
                         m3 = urlCh.try_receive()
@@ -2252,7 +2255,7 @@ extend pl.Player {
                                 dl.invalidate_scan()
                                 // 状态变了会跨 Tab 归类（进行中 → 已完成）⇒ 必须整页重建一次
                                 //   （进度那种高频刷新才走 dl_patch_row ✓）
-                                if curNav == -2 { rebuild_content() }
+                                if curNav == NavPage.downloads { rebuild_content() }
                             }
                             // 串行推进：这一条结束了，看看还有没有排队的小易任务 ✓
                             dlFfId = ""          // 本线程结束（不清的话下一条会被"防并发"挡住 ✓）
@@ -2289,7 +2292,7 @@ extend pl.Player {
                                     save_dl()
                                     dlFailSession = dlFailSession + 1
                                     notify_dl_settled()
-                                    if curNav == -2 { rebuild_content() }
+                                    if curNav == NavPage.downloads { rebuild_content() }
                                 }
                                 dlFfId = ""
                                 resume_ff_jobs()   // 失败也继续推进后面排队的小易任务 ✓
@@ -2304,7 +2307,7 @@ extend pl.Player {
         if not homeAsked and steps >= 3 {
             homeAsked = true
             homeLoading = true
-            if curNav == 0 and netSongs.len() == 0 { rebuild_content() }   // 立刻显示"正在加载"✓
+            if curNav == NavTab.home and netSongs.len() == 0 { rebuild_content() }   // 立刻显示"正在加载"✓
             // 为你推荐 6 行、最近添加 2 行（数量 = 列数 × 行数，列数随窗口宽变 ✓ 不留半行）
             int cols0 = cardSize.cols()
             threads.start(workers.sections, "热歌", "新歌", cols0 * 6, cols0 * 2, homeCh)
@@ -2333,7 +2336,7 @@ extend pl.Player {
                             //   ① 底栏头像 ② nowSong.cover（数据写回 ⇒ 之后重建页面也拿到真封面）
                             //   ③ 歌词页大圆封面（正在歌词页时**就地** set_image，不重建页面 ✓）
                             nowSong.cover = cpath
-                            if curNav == -6 { lyricBigCover.set_image(cpath) }
+                            if curNav == NavPage.lyrics { lyricBigCover.set_image(cpath) }
                         }
                         // 榜卡片上的大封面：命中就贴（不是当前播放那首也要贴 ✓）
                         for rankCoverSids.len() to rk {
@@ -2425,7 +2428,7 @@ extend pl.Player {
                         lyric.clear()
                     }
                     lyric.reset_idx()
-                    if curNav == -6 { rebuild_content() }
+                    if curNav == NavPage.lyrics { rebuild_content() }
                 }
                 lmsg = lyrCh.try_receive()
             }
@@ -2446,7 +2449,7 @@ extend pl.Player {
                                     else if nowSid != "" then nowSid
                                     else nowSong.path
                         toast("歌词已找到（来源：" + fa[1] + "）")
-                        if curNav == -6 { rebuild_content() }
+                        if curNav == NavPage.lyrics { rebuild_content() }
                     } else {
                         toast("没找到歌词：" + fa[1])
                     }
@@ -2493,7 +2496,7 @@ extend pl.Player {
                         // ★ 2026-10-30：整批结束才弹通知（见 notify_dl_settled ✓）
                         dlDoneSession = dlDoneSession + 1
                         notify_dl_settled()
-                        if curNav == -2 { rebuild_content() }
+                        if curNav == NavPage.downloads { rebuild_content() }
                     } else if kind == "Z" {
                         // worker 已停手（暂停）：已下部分留在 `.part`，下次从那里续传 ✓
                         //   ⚠ 只在状态还是"下载中"时改成暂停：用户可能已经点了"全部开始"，
@@ -2505,7 +2508,7 @@ extend pl.Player {
                         dlCur = -1
                         refresh_dl_btn()
                         save_dl()
-                        if curNav == -2 { rebuild_content() }
+                        if curNav == NavPage.downloads { rebuild_content() }
                     } else if kind == "E" {
                         j.state = dl.JobState.failed
                         j.note = pa[1]
@@ -2517,7 +2520,7 @@ extend pl.Player {
                         //   只在整批结束时汇总，标题会带上"有失败" ✓
                         dlFailSession = dlFailSession + 1
                         notify_dl_settled()
-                        if curNav == -2 { rebuild_content() }
+                        if curNav == NavPage.downloads { rebuild_content() }
                     }
                     SDL3.markFrameRedraw()
                 }
@@ -2557,7 +2560,7 @@ extend pl.Player {
                 dl.Job j = dlJobs[di]
                 j.state = dl.JobState.running                // 下载中（不是排队）
                 j.got = 0
-                if curNav == -2 { rebuild_content() }
+                if curNav == NavPage.downloads { rebuild_content() }
                 // 位标志：1 = 同时存 .lrc，2 = 内嵌封面/歌词，4 = 同时存封面 .jpg（设置里三个开关 ✓）
                 int dlTags = 0
                 if pl.g_dlLyric { dlTags = dlTags | 1 }
@@ -2625,7 +2628,7 @@ extend pl.Player {
         // 发现页「热门歌手」：第一次切到这个 Tab 才去拉**歌手列表**
         //   （放 tick 里而不是 Tab 回调里：回调里 rebuild_content 会把正在切页的
         //     TabControl 销毁，很危险 ✗；这里已经是"页面之外"的一拍，重建最安全 ✓）
-        if curNav == 5 and discTab == 1 and not artistAsked {
+        if curNav == NavTab.discover and discTab == 1 and not artistAsked {
             artistAsked = true
             artistLoading = true
             threads.start(kart.hot, kart.HOT_N, artistCh)
@@ -2634,7 +2637,7 @@ extend pl.Player {
 
         // 发现页「精选」：① 虚拟滚动（只保留可见区附近的卡片）
         //                 ② 滚到接近底部 ⇒ 自动加载下一页（无限滚 ✓）
-        if curNav == 5 and discTab == 0 and plCards.len() > 0 {
+        if curNav == NavTab.discover and discTab == 0 and plCards.len() > 0 {
             float sy = page_disc.scroll_y()
             // 只有在「滚动位置」或「视口布局」真变了时才重排：
             //   视口版本号覆盖"窗口放大/缩小、最大化还原"这类**滚动位置没变但可见行数变了**的
@@ -2697,7 +2700,7 @@ extend pl.Player {
         if coverView.get_w() > 0.0 { coverView.set_spin(if playing then 24.0 else 0.0) }
         // 换歌了且正停在歌词页 ⇒ 重新取歌词（request_lyric 内部按 sid 去重 ✓）
         // 歌词还没加载这一首 ⇒ 补一次（两种 key：普通源 = rid，高音质源 = "ff:" + rid ✓）
-        if curNav == -6 and nowSid != "" and nowSid != lyric.sid and "ff:" + nowSid != lyric.sid {
+        if curNav == NavPage.lyrics and nowSid != "" and nowSid != lyric.sid and "ff:" + nowSid != lyric.sid {
             request_lyric()
         }
     }
@@ -2783,7 +2786,7 @@ extend pl.Player {
         }
 
         // [自测] ARIA_OPEN_PL=<歌单id>：直接打开"在线歌单详情"，验证它没跟广场抢编号
-        //   （2026-11-04 用户实测：发现页点歌单卡片跳到了广场 ✗ ⇒ 两处都用 curNav=6）
+        //   （2026-11-04 用户实测：发现页点歌单卡片跳到了广场 ✗ ⇒ 两处都用 curNav=NavTab.square）
         var plEnv = _env("ARIA_OPEN_PL")
         if plEnv != null and _str(plEnv) != "" {
             open_playlist(_str(plEnv), "自测歌单", "")
@@ -2935,7 +2938,7 @@ extend pl.Player {
             //   数量一会儿 +1 一会儿 -1，看不出是修好了还是没修好 ✗
             if is_liked(ui.like_key(tk)) { toggle_song_like(tk) }
             toggle_song_like(tk)              // 点一下 ♥
-            curNav = 1                        // 切到「我喜欢」
+            curNav = NavTab.liked                        // 切到「我喜欢」
             rebuild_content()
             print("[probe] 已收藏「" + tk.title + "」 ⇒ 我喜欢页应有 " +
                   _str(liked_songs().len()) + " 首；key 集合=" + _str(likedSids.len()))
