@@ -20,21 +20,29 @@ main() {
     string user = "tester_" + _str(_int(times.ms()) % 100000)
     print("base = " + base)
 
+    // ★ 2026-11-11：register / login / reset 统一返回 `Result[AuthOk]`（P2 契约收敛）——
+    //   成功载荷（token / username / uid）在 `.val` 里，不再是平铺在返回值顶层的自造结构。
+    //   判据只有 `.ok`；失败时 `.val` 无意义，不要读。
+
     // ① 注册（重名 / 弱密码 / 缺密保在服务端都有校验，这里只走成功路径）
     //   ★ 2026-11-05 补上密保参数：register 早就改成 5 参，这里一直没跟上（编译不过）
     var r = acc.register(base, user, "secret123", "测试问题", "测试答案")
-    print("① register ok=" + _str(r.ok) + " uid=" + _str(r.uid) + " user=" + r.username + " msg=" + r.msg)
+    print("① register ok=" + _str(r.ok) + " msg=" + r.msg)
+    if not r.ok { _exit(1) }
+    print("           uid=" + _str(r.val.uid) + " user=" + r.val.username)
 
     // ② 登录
     var l = acc.login(base, user, "secret123")
-    print("② login    ok=" + _str(l.ok) + " tokenLen=" + _str(l.token.byte_len()) + " msg=" + l.msg)
+    print("② login    ok=" + _str(l.ok) + " msg=" + l.msg)
+    if not l.ok { _exit(1) }
+    print("           tokenLen=" + _str(l.val.token.byte_len()))
 
     // ③ 落盘 + 读回
-    acc.Account a = acc.to_account(base, l)
+    acc.Account a = acc.to_account(base, l.val)
     print("③ save     =" + _str(acc.save(a)))
     acc.Account a2 = acc.load()
     print("    reload   user=" + a2.username + " uid=" + _str(a2.uid)
-          + " tokenSame=" + _str(a2.token == l.token) + " base=" + a2.base)
+          + " tokenSame=" + _str(a2.token == l.val.token) + " base=" + a2.base)
 
     // ④ 登出（服务端吊销 + 删本地）
     print("④ logout   =" + _str(acc.logout(a2)))
