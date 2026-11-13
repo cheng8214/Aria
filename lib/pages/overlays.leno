@@ -49,7 +49,7 @@ export func make_beat(Array[float] phase): Canvas {
 //   `onPlay(idx)` / `onRemove(idx)` 由调用方注入（闭包只传 int ⇒ 不会捕获队列副本 ✓）
 export func queue_row(Song q, bool cur, int idx, float w,
                       func(int):void onPlay, func(int):void onRemove,
-                      func(Label, Button, Panel):void onTrack): Card {
+                      func(Label, Button, Panel, ImageView):void onTrack): Card {
     Card row = SDL3.createCard({x: 0, y: 0, w: w, h: 50, bare: true, radius: 10,
                                 content_pad: 6, hover_lift: 0.0,
                                 bg_color: (if cur then #E6DCF7FF else TRANS),
@@ -60,10 +60,11 @@ export func queue_row(Song q, bool cur, int idx, float w,
     // 封面 + hover 时盖上的**播放标记**（半透明黑圆 + 白三角）
     //   ⚠ 光用白三角在浅色封面上会消失 ⇒ 垫黑圆（同排行榜卡片那套 ✓）
     AnchorBox cov = SDL3.createAnchorBox({x: 0, y: 0, w: 36, h: 36})
-    cov.add(SDL3.createImageView({w: 36, h: 36, radius: 6,
-                                  image_path: ui.coverPath(q.cover),
-                                  bg_color: #EFE3EDFF, tip: q.title}),
-            {left: 0, top: 0, w: 36, h: 36})
+    // 封面单独留引用：队列里的歌可能还没封面（只有 sid），拉到之后要**就地换图** ✓
+    ImageView covIv = SDL3.createImageView({w: 36, h: 36, radius: 6,
+                                            image_path: ui.coverPath(q.cover),
+                                            bg_color: #EFE3EDFF, tip: q.title})
+    cov.add(covIv, {left: 0, top: 0, w: 36, h: 36})
     // 标记容器用 **Panel**：它自带圆底（省掉一个 Canvas）+ 支持 set_visible
     //   （AnchorBox 没有 set_visible ✗）
     Panel mark = SDL3.createPanel({x: 0, y: 0, w: 22, h: 22,
@@ -98,6 +99,6 @@ export func queue_row(Song q, bool cur, int idx, float w,
 
     row.set_content(inner)
     row.on_click(func() { if onPlay != null { onPlay(idx) } })
-    if onTrack != null { onTrack(durLbl, xBtn, mark) }
+    if onTrack != null { onTrack(durLbl, xBtn, mark, covIv) }
     return row
 }

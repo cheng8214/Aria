@@ -102,8 +102,25 @@ extend pl.Player {
     func queue_clear() {
         queue = []
         qIdx = -1
+        qCoverAsked = []          // 列表清了，封面请求记录也清（下次进队列要重新拉 ✓）
         build_queue_rows()
         SDL3.markFrameRedraw()
+    }
+
+    // ★ 2026-11-13：清空是不可撤销的操作，先让用户确认（用户要求）
+    //   ⚠ msgBox 是**独立对话框窗口** + 回调式：主循环已在跑时它立即返回，
+    //     千万别写成 `if msgBox(...)`（那样恒为假、点确认毫无反应 ✗，sdl_dialog 注释里记过）
+    func confirm_clear_queue() {
+        if queue.len() == 0 {
+            toast("播放列表已经是空的")
+            SDL3.markFrameRedraw()
+            return
+        }
+        int n = queue.len()
+        SDL3.msgBox("清空播放列表",
+                    ["确定清空播放列表的 " + _str(n) + " 首？",
+                     "只清列表：正在播的这首不停，也不会删任何文件"],
+                    "清空", "取消", true, func() { queue_clear() })
     }
 
     // 从播放列表移除第 idx 首（不影响磁盘文件 ✓）
@@ -200,6 +217,8 @@ extend pl.Player {
         qRowX = []
         qRowMark = []
         qRowHot = []
+        qRowCover = []
+        qRowCoverSid = []
         if queue.len() == 0 {
             qList.add(ui.lbl("播放列表是空的 · 点任意歌曲开始", 11.5, pl.C_TXT_DIM, false),
                       {grow: 0, shrink: 0, basis: 34, align: 3})
@@ -217,17 +236,60 @@ extend pl.Player {
             Card row = page_ov.queue_row(queue[i], i == qIdx, qi, 244.0,
                                          func(int k) { play_from_index(k) },
                                          func(int k) { queue_remove(k) },
-                                         func(Label dl, Button xb, Panel mk) {
+                                         func(Label dl, Button xb, Panel mk, ImageView iv) {
                                              // 登记：on_tick 里按 is_hover() 切
                                              //   「时长 ↔ ×」+ 封面上的播放标记 ✓
                                              qRowDur.add(dl)
                                              qRowX.add(xb)
                                              qRowMark.add(mk)
+                                             // 封面也登记：异步拉回来时按 sid 就地换图 ✓
+                                             qRowCover.add(iv)
+                                             qRowCoverSid.add(queue[qi].sid)
                                          })
             qRows.add(row)
             qRowHot.add(false)
             qList.add(row, {grow: 0, shrink: 0, basis: 50, align: 3})
         }
+        // ★ 2026-11-13：队列里的歌常常只有 sid、没有封面路径（榜单/歌单拉回来的数据），
+        //   行上就一直是默认音符图；只有被播过一次的那首才会异步拉到封面 ——
+        //   用户实测："播放那边加载出来了，列表里还没有；点别的歌它又出来了" ✗
+        //   ⇒ 面板一开就把缺的一次性批量拉回来（分 3 片），回信按 sid 就地贴图 ✓
+        Array[string] needCov = []
+        for 0 : queue.len() - 1 to i3 {
+            string sid3 = queue[i3].sid
+            if sid3 == "" { continue }
+            // ⚠ 判"有没有封面"必须看 `cover` 字段本身：
+            //   `ui.coverPath("")` 会落到占位图 music.png（文件存在！）⇒ 用它判会全当"已有" ✗
+            string c3 = queue[i3].cover
+            if c3 != "" and files.exists(ui.coverPath(c3)) { continue }   // 本地/缓存已有 ⇒ 不用拉
+            bool asked = false
+            for qCoverAsked to a3 { if a3 == sid3 { asked = true; break } }
+            if not asked {
+                qCoverAsked.add(sid3)
+                needCov.add(sid3)
+            }
+        }
+        if needCov.len() > 0 {
+            int sh3 = 3
+            if needCov.len() < sh3 { sh3 = needCov.len() }
+            for 0 : sh3 - 1 to s3 {
+                Array[string] part3 = []
+                int j3 = s3
+                while j3 < needCov.len() {
+                    part3.add(needCov[j3])
+                    j3 = j3 + sh3
+                }
+                threads.start(workers.cover_shard, part3, ui.coverCacheDir(), coverCh)
+            }
+        }
+    }
+
+    // 播放列表面板：按 sid 就地换封面（不重建 100 行 ⇒ 不闪、不丢滚动位置 ✓）
+    func sync_queue_covers(string sid, string path) {
+        for 0 : qRowCoverSid.len() - 1 to i {
+            if qRowCoverSid[i] == sid { qRowCover[i].set_image(path) }
+        }
+        SDL3.markFrameRedraw()
     }
 
     func play_song(Song sg) {
@@ -2397,6 +2459,13 @@ extend pl.Player {
                         if touched { sync_card_covers(cid, cpath) }
                         // ★ 广场的热播 / 下载卡也吃这一路回信（它们只按 sid 登记控件 ✓）
                         sync_square_covers(cid, cpath)
+                        // ★ 2026-11-13：播放列表面板同样吃这条回信 —— 写回队列里的 Song
+                        //   （下次重建也是真封面）并就地换行封面，不用重建整张列表 ✓
+                        bool qHit = false
+                        for 0 : queue.len() - 1 to qi4 {
+                            if queue[qi4].sid == cid { queue[qi4].cover = cpath; qHit = true }
+                        }
+                        if qHit { sync_queue_covers(cid, cpath) }
                         if hitCur { SDL3.markFrameRedraw() }
                     }
                 }

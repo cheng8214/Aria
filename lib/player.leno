@@ -644,6 +644,13 @@ export struct Player {
     Array[Button] qRowX = []
     Array[Panel] qRowMark = []        // 封面上的「播放」标记（hover 时显示 ✓）
     Array[bool] qRowHot = []
+    // ★ 2026-11-13：行封面登记 + 已请求过的 sid
+    //   队列里的歌常常只有 sid、没有封面路径（榜单/歌单拉回来的数据）⇒ 行上是默认音符图；
+    //   点它播一次才会异步拉到封面（用户实测："播放那边出来了，列表里还没出来" ✗）
+    //   ⇒ 面板一开就批量补拉，回信按 sid 就地贴图；asked 记着免得切歌重建时重复请求 ✓
+    Array[ImageView] qRowCover = []
+    Array[string] qRowCoverSid = []
+    Array[string] qCoverAsked = []
     bool qOpen = false
     Panel qRoot                // 浮层卡片外壳（Panel 才有 set_visible ✓）
     VBox qPanel                // 浮层里的内容（标题 / 副标题 / 滚动区）

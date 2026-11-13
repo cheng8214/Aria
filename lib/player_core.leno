@@ -188,7 +188,8 @@ extend pl.Player {
                                            w: 26, h: 26, radius: 8,
                                            bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
                                            padding: 0.0, border: false, shadow: false, tip: "清空列表"})
-        qClear.on_click(func() { queue_clear() })
+        // ★ 2026-11-13：清空不可撤销 ⇒ 先弹确认（用户要求；见 confirm_clear_queue）
+        qClear.on_click(func() { confirm_clear_queue() })
         qh.add(qClear, {grow: 0, shrink: 0, basis: 26, align: 1})
         Button qClose = SDL3.createButton({text: "×", font_size: 16, w: 26, h: 26, radius: 8,
                                           bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
