@@ -657,6 +657,9 @@ extend pl.Player {
         //   播完就停（用户实测：发现页歌单点「播放全部」只播第一首 ✗）。
         //   与本地歌单页、分享歌单页统一：**整张表进队列**，从第一首开始 ✓
         c.onPlayAll = func() { if c.songs.len() > 0 { play_from(c.songs, 0) } }
+        // 「全部下载」（2026-11-13）：整单入下载队列。走方法而不是读这里的 c.songs 副本 ——
+        //   页面重建时 c 是当时的快照，方法里读的才是最新 plSongs ✓（与 play_bang_all 同一理由）
+        c.onDownloadAll = func() { download_all_playlist() }
         // 点列表里某一首：也是**整张进队列、从这首开始** ——
         //   点一首就只播一首的话，播完同样停在原地，"下一首"按钮也动不了 ✗
         //   （找下标用 like_key，与全局收藏/高亮的判据一致 ✓）

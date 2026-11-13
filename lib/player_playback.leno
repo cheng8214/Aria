@@ -208,6 +208,27 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
+    // 歌单详情「全部下载」（2026-11-13 用户要求）：整单入下载队列
+    //   与 download_all_bang 同构 —— 歌单接口给的也是**酷我 sid** ⇒ 走 dl.enqueue ✓
+    //   ⚠ 循环读**字段** plSongs（而不是外部闭包捕获的旧数组）：换歌单后点下载不会写成上一张 ✓
+    func download_all_playlist() {
+        if plSongs.len() == 0 {
+            toast(if plSongsLoading then "歌单还在加载…" else "这张歌单还没有歌")
+            SDL3.markFrameRedraw()
+            return
+        }
+        int n = 0
+        string qfmt = if pl.g_preferFmt == "lossless" then "FLAC" else "MP3"
+        for plSongs to sg {
+            if sg.sid != "" {
+                n = n + dl.enqueue(dlJobs, sg.sid, sg.title, sg.artist, qfmt)
+            }
+        }
+        refresh_dl_btn()
+        toast(if n > 0 then "已加入下载队列 " + _str(n) + " 首" else "整张歌单都已经在下载列表里了")
+        SDL3.markFrameRedraw()
+    }
+
     // 回信：首条是 [bid,""]，之后每首一行（与搜索同构 ✓）
     func apply_bang(Array[Array[string]] rows) {
         bangLoading = false

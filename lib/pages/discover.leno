@@ -371,6 +371,9 @@ export struct PlaylistCtx {
     Array[Array[string]] rows = []       // [序号占位, 行控件占位, 专辑, 时长]
     func(Song):void onPlay = null
     func():void onPlayAll = null
+    // ★ 2026-11-13：补「全部下载」—— 排行榜页早就有，这一页只有「播放全部」
+    //   ⇒ 想整单存下来只能一首首点行内 ⬇（用户实测：这里缺按钮 ✗）
+    func():void onDownloadAll = null
     func(Song):bool isLiked = null
     func(Song):void onLike = null
     func(Song, Button):void onTrack = null
@@ -399,6 +402,18 @@ export func build_playlist_page(PlaylistCtx c): VBox {
                                      text_color: #FFFFFFFF, border: false, shadow: false})
     pAll.on_click(func() { if c.onPlayAll != null { c.onPlayAll() } })
     pbtn.add(pAll, {grow: 0, shrink: 0, basis: 100, align: 1})
+    // 「全部下载」：与「播放全部」并排（同尺寸），白底粉字 = 次按钮 ✓
+    //   ★ 2026-11-13 用户要求：「播放全部」这排要有个一次把整单存下来的入口。
+    //   ⚠ 先取到局部再判空：闭包里读 `c.onDownloadAll` 可能拿到副本 ✗（框架老坑）
+    func():void dlAll = c.onDownloadAll
+    if dlAll != null {
+        Button pDl = SDL3.createButton({text: "全部下载", font_size: 12.5, w: 100, h: 32, radius: 16,
+                                        bg_color: #FFFFFFD0, hover_color: #FFFFFFFF,
+                                        border_color: LINE, text_color: ACCENT,
+                                        tip: "把这张歌单的歌全部加入下载队列"})
+        pDl.on_click(func() { dlAll() })
+        pbtn.add(pDl, {grow: 0, shrink: 0, basis: 100, align: 1})
+    }
     pinfo.add(pbtn, {grow: 0, shrink: 0, basis: 34, align: 3})
     ph.add(pinfo, {grow: 1, shrink: 1, align: 1})
     page.add(ph, {grow: 0, shrink: 0, basis: 104, align: 3})
