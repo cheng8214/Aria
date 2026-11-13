@@ -702,8 +702,14 @@ export func share_playlist_sync(acc.Account a, string pid, string name, string d
     }
     var d = acc.share_playlist(a, pid, name, desc, songs, coverB64)
     bool ok = false
-    if d != null { ok = _str(d.get("ok", "0")) == "true" or _str(d.get("ok", "0")) == "1" }
-    ch.send(["plsync", pid, (if ok then "ok" else "fail")])
+    string srvId = ""
+    if d != null {
+        ok = _str(d.get("ok", "0")) == "true" or _str(d.get("ok", "0")) == "1"
+        // ★ 2026-11-13：把**服务端那条的 id** 一并回给 UI —— 重传可能换了封面，
+        //   客户端缓存 `shared_<id>.png` 必须删掉，否则广场里一直是旧封面（用户会以为"封面不一致" ✗）
+        srvId = _str(d.get("id", ""))
+    }
+    ch.send(["plsync", pid, (if ok then "ok" else "fail"), srvId])
 }
 
 // 删自己的评论（工作线程）→ 回 `["cdel", 评论id, "1"/"0"]`

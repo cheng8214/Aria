@@ -1682,6 +1682,16 @@ extend pl.Player {
                             plist.save(ui.cacheRoot(), myLists)
                         }
                     }
+                    // ★ 2026-11-13：重传可能换了封面 ⇒ 客户端缓存的 `shared_<服务端id>.png` 必须删。
+                    //   `playlist_cover_path` 是"文件在就直接用"，不删的话广场里永远是旧封面 ✗
+                    //   （用户报"封面不一致"的一半原因；服务端 id 由工作线程第 4 项带回 ✓）
+                    string srvId = if arr.len() > 3 then _str(arr[3]) else ""
+                    if srvId != "" {
+                        string cvCache = dirs.join(dirs.join(ui.cacheRoot(), "playlist_covers"),
+                                                   "shared_" + srvId + ".png")
+                        if files.exists(cvCache) { files.delete(cvCache) }
+                        acc.clear_cover_cache()
+                    }
                     mark_square_dirty()      // 广场里那张内容变了 ⇒ 下次进去重拉 ✓
                 } else if pres == "unshared" {
                     // 歌单删空了 ⇒ 服务端那条已取消分享：本地标记同步清掉 ✓

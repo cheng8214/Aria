@@ -1275,6 +1275,34 @@ extend pl.Player {
         if hit { SDL3.markFrameRedraw() }
     }
 
+    // 本地 myLists 里还有这张歌单吗（按本地歌单 id 找）
+    func has_local_playlist(string pid): bool {
+        for myLists to p { if p.id == pid { return true } }
+        return false
+    }
+
+    // ★ 2026-11-13：清掉"自己分享过、但本地歌单已经不在了"的孤儿记录
+    //   病根：老版本删歌单时不同步取消分享（2026-11-04 才补上）⇒ 服务端留一条永远删不掉的记录，
+    //   用户视角是"我只有一个歌单，广场里却显示两个"，而且两张的封面还不一样（各条自己的图 ✗）
+    //   做法：从**显示列表**里剔掉（界面立刻少一张）+ 起线程按 pid 取消分享（服务端那条真删）
+    //   前提是服务端 /api/playlists 带回 pid（见 server/api_playlist.leno 的 SharedRow）；
+    //   旧服务端没这个字段 ⇒ pid 为空 ⇒ 整段跳过（不误删别人/没信息的记录 ✓）
+    func prune_orphan_shared() {
+        if sq.shared.len() == 0 { return }
+        string myUid = _str(acc.current().uid)
+        Array[Array[string]] keep = []
+        for sq.shared to row {
+            string rp = if row.len() > 11 then row[11] else ""
+            if row[3] == myUid and rp != "" and not has_local_playlist(rp) {
+                if accCh != null { threads.start(workers.unshare_playlist, acc.current(), rp, accCh) }
+                print("[square] 清理孤儿分享歌单 pid=" + rp + "（本地已无此歌单）")
+                continue
+            }
+            keep.add(row)
+        }
+        sq.shared = keep
+    }
+
     // 广场数据回信处理
     //   ⚠ 单独成函数（不塞在 on_tick 里）：on_tick 已经贴着"单函数寄存器 ≤255"的上限，
     //     再往里加局部变量就会报「寄存器号超出 8 位上限」（实测 ✗）
@@ -1298,7 +1326,10 @@ extend pl.Player {
                     // 第二批：广场里的「歌单广场」（同一次回信里带回来的 ✓）
                     if arrS.len() > 1 {
                         var larr = arrS[1] as Array[Dict]
-                        if larr != null { sq.shared = parse_shared(larr) }
+                        if larr != null {
+                            sq.shared = parse_shared(larr)
+                            prune_orphan_shared()      // 自己那条本地已不存在 ⇒ 剔掉并清理 ✓
+                        }
                     }
                     sq.hotPage = 0                    // 新数据 ⇒ 热播回到第一组
                     square_prefetch()                 // 封面 / 头像丢给工作线程 ✓
@@ -1705,10 +1736,12 @@ extend pl.Player {
         return out
     }
 
-    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid, has_cover, 点赞数]
+    // 分享歌单：[id, 名称, 描述, 作者uid, 昵称, aver, 首数, 点开次数, 封面sid, has_cover, 点赞数, pid]
     //   封面两种来源：① 作者分享时上传的自选封面（has_cover=1，走 /api/playlist/:id/cover）
     //                ② 没传过 ⇒ 用**第一首歌的 sid** 取酷我缓存 ✓
     //   ★ 2026-11-04：末尾加**点赞数**（卡片/详情都要显示 ▶N ♥M，用户要求 ✓）
+    //   ★ 2026-11-13：末尾再加**作者本地歌单 id（pid）** —— 只用来对账"自己这条本地还在不在"
+    //     （见 prune_orphan_shared；服务端没部署新版时这里是空串 ⇒ 逻辑自动跳过 ✓）
     func parse_shared(Array[Dict] arr): Array[Array[string]] {
         Array[Array[string]] out = []
         for arr to one {
@@ -1716,7 +1749,8 @@ extend pl.Player {
                      _str(one.get("uid", "0")), _str(one.get("nickname", "")),
                      _str(one.get("aver", "0")), _str(one.get("count", "0")),
                      _str(one.get("plays", "0")), _str(one.get("cover_sid", "")),
-                     _str(one.get("has_cover", "0")), _str(one.get("likes", "0"))])
+                     _str(one.get("has_cover", "0")), _str(one.get("likes", "0")),
+                     _str(one.get("pid", ""))])
         }
         return out
     }
