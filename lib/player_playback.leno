@@ -175,6 +175,18 @@ extend pl.Player {
         if curNav == NavTab.rank { rebuild_content() } else { SDL3.markFrameRedraw() }
     }
 
+    // 榜单「播放全部」（★ 2026-11-13）：整榜进播放队列，从第一首开始
+    //   ⚠ 不在闭包里直接读 `bangSongs`：load_bang 会给这个字段**重新赋值**，
+    //     闭包捕获到的是旧数组 ⇒ 换榜后点播放全部会播上一张榜 ✗
+    func play_bang_all() {
+        if bangSongs.len() == 0 {
+            toast("榜单还没加载好")
+            SDL3.markFrameRedraw()
+            return
+        }
+        play_from(bangSongs, 0)
+    }
+
     // 榜单「全部下载」（2026-10-30）：整榜入下载队列
     //   为什么不复用 `queue_song`：那是**单首**入口，会重置 urlTarget / ffHighIsPlay（ff 源专用）；
     //   榜单是酷我 id ⇒ 走 `dl.enqueue`，与搜索结果页「下载全部结果」同一套 ✓

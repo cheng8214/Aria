@@ -48,6 +48,7 @@ export struct RankCtx {
     func(Song):void onReveal = null
     func(Button, string):void onTrackCover = null           // 登记封面按钮（异步贴图用）
     func():void onDownloadAll = null                        // 榜单页「全部下载」（2026-10-30 ✓）
+    func():void onPlayAll = null                            // 榜单页「播放全部」（2026-11-13 ✓）
     // 正在播放行的「跳动音柱」+ 判断（Player 注入；Canvas 不能为 null ⇒ 用数组承载 ✓）
     Array[Canvas] beat = []
     func(Song):bool isNow = null
@@ -110,6 +111,17 @@ func detail_page(VBox page, RankCtx c): VBox {
                                     pad_x: 0, pad_y: 0, spacing: 10})
     infoRow.add(ui.lbl("共 " + _str(c.songs.len()) + " 首 · 双击行播放", 11, TXT_DIM, false),
                 {grow: 1, shrink: 1, align: 1})
+    // ★ 2026-11-13：补「播放全部」—— 这一页原来只有「全部下载」，
+    //   整榜 100 首要一首首双击才连得上（用户实测：这里缺播放全部 ✗）。
+    //   与本地歌单页 / 发现页歌单详情同一口径：整榜进播放队列、从第一首开始 ✓
+    func():void plAll = c.onPlayAll
+    if plAll != null {
+        Button pall = SDL3.createButton({text: "播放全部", w: 90, h: 24, radius: 12,
+                                         type: "dark", font_size: 12})
+        pall.set_tip("把整榜歌曲设为播放队列，从第一首开始")
+        pall.on_click(func() { plAll() })
+        infoRow.add(pall, {grow: 0, shrink: 0, basis: 90, align: 1})
+    }
     func():void dlAll = c.onDownloadAll     // 先取到局部：闭包里读 `c.onXxx` 可能拿到副本 ✗
     if dlAll != null {
         Button dall = SDL3.createButton({text: "全部下载", w: 90, h: 24, radius: 12,

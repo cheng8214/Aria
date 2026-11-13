@@ -555,6 +555,9 @@ extend pl.Player {
         c.onTrack = func(Song sg, Button b) { track_row_like(sg, b) }
         c.onReveal = func(Song sg) { queue_song(sg) }      // 行内下载按钮（⬇ = 加入下载队列 ✓）
         c.onDownloadAll = func() { download_all_bang() }  // 榜单页顶部「全部下载」✓
+        // 榜单页顶部「播放全部」（★ 2026-11-13）：走方法而不是直接读 bangSongs，
+        //   免得闭包捕获到 load_bang 重新赋值前的旧数组 ✓
+        c.onPlayAll = func() { play_bang_all() }
         // 封面按钮登记（`apply_bang_cards` 贴图时按 sid 找它们 ✓）
         c.onTrackCover = func(Button b, string sid) {
             rankCovers.add(b)
@@ -650,8 +653,20 @@ extend pl.Player {
         c.loading = plSongsLoading
         c.songs = plSongs
         c.rows = plSongsRows
-        c.onPlay = func(Song sg) { play_song(sg) }
-        c.onPlayAll = func() { if c.songs.len() > 0 { play_song(c.songs[0]) } }
+        // ★ 2026-11-13 修：原来这里是 `play_song(c.songs[0])` ⇒ 队列里只有那一首，
+        //   播完就停（用户实测：发现页歌单点「播放全部」只播第一首 ✗）。
+        //   与本地歌单页、分享歌单页统一：**整张表进队列**，从第一首开始 ✓
+        c.onPlayAll = func() { if c.songs.len() > 0 { play_from(c.songs, 0) } }
+        // 点列表里某一首：也是**整张进队列、从这首开始** ——
+        //   点一首就只播一首的话，播完同样停在原地，"下一首"按钮也动不了 ✗
+        //   （找下标用 like_key，与全局收藏/高亮的判据一致 ✓）
+        c.onPlay = func(Song sg) {
+            int at = -1
+            for 0 : c.songs.len() - 1 to i {
+                if ui.like_key(c.songs[i]) == ui.like_key(sg) { at = i; break }
+            }
+            if at >= 0 { play_from(c.songs, at) } else { play_song(sg) }
+        }
         c.isLiked = func(Song sg): bool { return is_liked(ui.like_key(sg)) }
         c.onLike = func(Song sg) { toggle_song_like(sg) }
         c.onTrack = func(Song sg, Button b) { track_row_like(sg, b) }
