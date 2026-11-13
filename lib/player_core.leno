@@ -147,7 +147,11 @@ extend pl.Player {
             }
         }
 
-        win = SDL3.createWindow({title: "Aria — LenoSDL3", w: pl.WIN_W, h: pl.WIN_H, flags: 0x20})
+        // ★ 2026-11-14：窗口/任务栏图标（`icon` 由 createWindow 转给 SDL_SetWindowIcon ✓）。
+        //   路径必须走 ui.img（dirs.res_dir 绝对路径）：单文件打包后资源解包到缓存目录，
+        //   script_dir() 取不到 ✗ —— 与 images/ 里其它资源同一套约定
+        win = SDL3.createWindow({title: "Aria — LenoSDL3", w: pl.WIN_W, h: pl.WIN_H, flags: 0x20,
+                                 icon: ui.img("app.png")})
         if not win.ok { SDL3.ttfQuit(); return }
         win.setMinSize(980, 660)
 
@@ -164,10 +168,14 @@ extend pl.Player {
         rankBox.on_change(func(int idx) { load_bang(idx) })
 
         // ---- 自绘标题栏（win.add 后系统边框自动去掉 ✓）----
+        // title_icon：标题左侧的应用图标（★ 2026-11-14，与上面窗口图标同一张图）。
+        //   ⚠ 这里是"谁第一个设 title_icon 谁就是主窗口图标"，弹窗标题栏会自动沿用
+        //   （见 sdl_titlebar 的 _appIcon）⇒ 只在这一处设，别在各弹窗里重复设 ✓
         tb = SDL3.createTitleBar({title: "Aria", h: pl.TB_H, font_size: 12,
                                   bg_color: pl.C_SIDE, text_color: pl.C_TXT_DIM,
                                   icon_color: pl.C_TXT_MID, hover_color: pl.C_ACC_SOFT,
-                                  show_separator: false})
+                                  show_separator: false,
+                                  title_icon: ui.img("app.png"), title_icon_size: 16.0})
         win.add(tb)
         tbH = tb.get_h()
         // 关闭前问一句（还有下载没完成时）—— TitleBar 没接 on_close 才自己关，

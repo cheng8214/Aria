@@ -4,3 +4,9 @@
 [pack]
 onefile   = true
 resources = ["images/**"]
+# 应用图标（exe 的 PE 资源，任务栏/资源管理器都看它）
+#   ★ 2026-11-14：用户给了 app 图标 ⇒ 打包时替换掉 VM 的默认图标
+#   ⚠ 只认 .ico：PNG 先用 Leno 自带的转换工具（不装 ImageMagick）
+#       build\leno.exe tools\png_to_ico.leno images\app.png app.ico
+#   ⚠ 放**应用根目录**，别放 images/ 里 —— 否则会被 resources 当资源再嵌一遍 ✗
+icon      = "app.ico"
