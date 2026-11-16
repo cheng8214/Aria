@@ -679,6 +679,15 @@ export func shared_detail_fetch(acc.Account a, string id, Channel ch) {
     ch.send(["detail", d])
 }
 
+// "服务端有、本地没有"的自己的分享歌单 ⇒ 拉详情回本地重建（工作线程）
+//   回 `["adopt", pid, 名称, 描述, Dict|null]`
+//   ★ 2026-11-16：以前这种情况是"直接 unshare 删服务端"（另一台电脑分享的歌单会被本机删掉，
+//     服务端数据永久丢失 ✗）⇒ 改成**把内容同步回本地**：两边都有这张歌单就一致了 ✓
+export func adopt_detail_fetch(acc.Account a, string sid, string pid, string name, string desc, Channel ch) {
+    var d = acc.shared_playlist(a, sid)
+    ch.send(["adopt", pid, name, desc, d])
+}
+
 // 已分享歌单的**重新上传**（工作线程）：本地改了内容 ⇒ 按同一个 pid 覆盖服务端那条
 //   回 `["plsync", pid, "ok" | "skip" | "fail"]`
 //   ★ 先问服务端"这张分过没有"（`/api/playliststats`，一次轻量 GET）——

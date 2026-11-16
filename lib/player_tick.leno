@@ -1343,26 +1343,29 @@ extend pl.Player {
         return false
     }
 
-    // ★ 2026-11-13：清掉"自己分享过、但本地歌单已经不在了"的孤儿记录
-    //   病根：老版本删歌单时不同步取消分享（2026-11-04 才补上）⇒ 服务端留一条永远删不掉的记录，
-    //   用户视角是"我只有一个歌单，广场里却显示两个"，而且两张的封面还不一样（各条自己的图 ✗）
-    //   做法：从**显示列表**里剔掉（界面立刻少一张）+ 起线程按 pid 取消分享（服务端那条真删）
-    //   前提是服务端 /api/playlists 带回 pid（见 server/api_playlist.leno 的 SharedRow）；
-    //   旧服务端没这个字段 ⇒ pid 为空 ⇒ 整段跳过（不误删别人/没信息的记录 ✓）
-    func prune_orphan_shared() {
+    // ★★ 2026-11-16：**服务端有、本机没有**的「自己分享的」歌单 ⇒ 拉回本地重建（同步）
+    //   场景：另一台电脑上分享了歌单，本机登录同一账号，但本地没有这张歌单。
+    //   旧版本（2026-11-13 ~ 11-16）在这里起线程调 unshare，把服务端那条**真删** ——
+    //   判据只有"本机账号 + 服务端带 pid + 本地找不到"，换机器/重装/删过歌单都会命中
+    //   ⇒ 实测后果：服务端 shared_playlists 被清成 0 行（只剩指向已不存在歌单的评论孤儿），
+    //   广场「歌单广场」整块空白且无法恢复 ✗
+    //   现在改成**同步**：拉详情 → 本地按服务端的 pid 重建同名歌单（名称/描述/歌曲全都带回来）✓
+    //   · 本地 id 直接用服务端的 pid ⇒ 两边一致 ⇒ 下次广场数据回来 `has_local_playlist` 就命中，
+    //     不会反复同步（幂等 ✓）
+    //   · 详情 404（作者已取消分享/删除）⇒ 只打日志，不建本地、也**不碰服务端** ✓
+    //   · 真正的取消分享仍只有明确入口：删本地歌单 → `delete_playlist` → `unshare_playlist` ✓
+    func adopt_orphan_shared() {
         if sq.shared.len() == 0 { return }
         string myUid = _str(acc.current().uid)
-        Array[Array[string]] keep = []
         for sq.shared to row {
             string rp = if row.len() > 11 then row[11] else ""
-            if row[3] == myUid and rp != "" and not has_local_playlist(rp) {
-                if accCh != null { threads.start(workers.unshare_playlist, acc.current(), rp, accCh) }
-                print("[square] 清理孤儿分享歌单 pid=" + rp + "（本地已无此歌单）")
-                continue
-            }
-            keep.add(row)
+            if row[3] != myUid or rp == "" { continue }
+            if has_local_playlist(rp) { continue }
+            if sq.adoptBusy.has(rp) { continue }        // 已经在拉了 ⇒ 别重复起线程 ✓
+            sq.adoptBusy.set(rp, true)
+            threads.start(workers.adopt_detail_fetch, acc.current(), row[0], rp, row[1], row[2], sq.listCh)
+            print("[square] 本地缺这张分享歌单 ⇒ 从服务端拉回：pid=" + rp + "「" + row[1] + "」")
         }
-        sq.shared = keep
     }
 
     // 广场数据回信处理
@@ -1390,7 +1393,7 @@ extend pl.Player {
                         var larr = arrS[1] as Array[Dict]
                         if larr != null {
                             sq.shared = parse_shared(larr)
-                            prune_orphan_shared()      // 自己那条本地已不存在 ⇒ 剔掉并清理 ✓
+                            adopt_orphan_shared()      // 自己那条本地没有 ⇒ 从服务端拉回重建 ✓
                         }
                     }
                     sq.hotPage = 0                    // 新数据 ⇒ 热播回到第一组
@@ -1629,7 +1632,7 @@ extend pl.Player {
         HBox recentHead = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 26,
                                            pad_x: 0, pad_y: 0, spacing: 8})
         recentHead.add(ui.lbl("最近在听", 13, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 72, align: 1})
-        recentHead.add(ui.lbl("单击任意一行播放", 10, pl.C_TXT_DIM, false),
+        recentHead.add(ui.lbl("双击任意一行播放", 10, pl.C_TXT_DIM, false),
                        {grow: 1, shrink: 1, align: 1})
         root.add(recentHead, {grow: 0, shrink: 0, basis: 26, align: 3})
 
@@ -1737,8 +1740,9 @@ extend pl.Player {
             trs.add([_str(i + 1), rows[i][0], rows[i][1], rows[i][2]])
         }
         bt.set_rows(trs)
-        // 单击任意单元格 = 播这一首（sid 由服务端 recent 一起给出 ⇒ 不用再搜 ✓）
-        bt.on_cell(func(int row, int col) {
+        // ★ 2026-11-16 用户要求：**双击**单元格才播（原来是单击 ⇒ 想拖选/看行时容易误播 ✗）
+        //   sid 由服务端 recent 一起给出 ⇒ 不用再搜 ✓
+        bt.on_dbl_click(func(int row, int col) {
             if row < 0 or row >= lim { return }
             if rows[row].len() < 5 or rows[row][4] == "" {
                 toast("这首歌没有音源 id（服务端是旧版？）")

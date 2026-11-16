@@ -261,6 +261,10 @@ export struct SquareState {
     int myLikes = 0
     bool myShared = false
     string statsPid = ""                 // 已经查过的本地歌单 id（防止每帧重发请求 ✗）
+    // ★ 2026-11-16：正在"从服务端拉回本地"的分享歌单（pid → true）——
+    //   它是"另一台电脑分享了、本机没有"的自我修复：拉详情 → 本地重建一张同名歌单 ✓
+    //   这是**异步**的（详情要走网络），不记在案的话每次收到广场数据都会重复起线程 ✗
+    Dict adoptBusy = {}
 }
 
 export struct Player {

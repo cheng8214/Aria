@@ -3,7 +3,10 @@
 // 文件：<缓存根>/playlists.json
 //   {"version":1,
 //    "lists":[{"id":"1720000000123","name":"深夜循环","updated":1720000000,
-//              "songs":[["sid","歌名","歌手","时长","封面","tag"], …]}]}
+//              "songs":[["sid","歌名","歌手","时长","封面","tag","专辑","ext","src"], …]}]}
+//   ★ 2026-11-16：末尾补 `ext`（flac/mp3，行内「无损」标）与 `src`（"ff" = 小易源）
+//     —— 不在话在本地歌单里存过这两列 ⇒ 重启后从**分享歌单同步进来**的歌丢了音源，
+//     小易的歌会拿酷我 id 去请求并回"该资源无法播放"（实测 ✗）。老文件没这两列 ⇒ 空，无害 ✓
 //
 // 为什么条目要存**快照**（歌名/歌手/封面一起存）而不是只存 sid：
 //   ① 断网/酷我接口抽风时，歌单还能正常显示（只有 sid 就只剩一串数字 ✗）
@@ -64,6 +67,8 @@ export func load(string root): Array[Playlist] {
                     if row.len() > 4 { sg.cover = _str(row[4]) }
                     if row.len() > 5 { sg.tag = _str(row[5]) }
                     if row.len() > 6 { sg.album = _str(row[6]) }     // 老数据没有这列 ⇒ 空，无害 ✓
+                    if row.len() > 7 { sg.ext = _str(row[7]) }       // 音质档（flac/mp3）
+                    if row.len() > 8 { sg.src = _str(row[8]) }       // 音源（"ff" = 小易）
                     p.songs.add(sg)
                 }
             }
@@ -86,7 +91,8 @@ export func save(string root, Array[Playlist] lists): bool {
             for 0 : p.songs.len() - 1 to j {
                 Song sg = p.songs[j]
                 // 第 7 项 = 专辑（从歌单里播放后进「继续收听」，卡片副标题要显示「歌手 · 专辑」✓）
-                ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag, sg.album])
+                // 第 8/9 项 = ext / src（见文件头：分享歌单同步进来的歌要靠它们才对得上音源 ✓）
+                ss.add([sg.sid, sg.title, sg.artist, sg.dur, sg.cover, sg.tag, sg.album, sg.ext, sg.src])
             }
             rows.add({id: p.id, name: p.name, desc: p.desc, cover: p.cover,
                        updated: p.updated, shared: (if p.shared then 1 else 0), songs: ss})

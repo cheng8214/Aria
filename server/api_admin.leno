@@ -103,9 +103,14 @@ export func api_admin_user_delete(Dict req): Dict {
     db.run("DELETE FROM events WHERE uid = ?", [uid])
     db.run("DELETE FROM playlist_likes WHERE uid = ?", [uid])
     db.run("DELETE FROM playlist_comments WHERE uid = ?", [uid])
+    // ★ 2026-11-16：把"连带删掉几张分享歌单"记进日志 —— 原来只记 by/target/uid，
+    //   事后看到"广场空了"根本判断不出是不是删用户带走的 ✓
+    var pc = db.first("SELECT COUNT(*) AS n FROM shared_playlists WHERE uid = ?", [uid])
+    string sharedN = _str(pc.get("n", "0"))
     db.run("DELETE FROM shared_playlists WHERE uid = ?", [uid])
     db.run("DELETE FROM users WHERE id = ?", [uid])
-    util.sec_log("ADMIN_DELETE_USER", "by=" + meName + " target=" + uname + " uid=" + _str(uid))
+    util.sec_log("ADMIN_DELETE_USER", "by=" + meName + " target=" + uname + " uid=" + _str(uid) +
+                 " sharedPlaylists=" + sharedN + " ip=" + util.req_ip(req))
     return http.json({ok: true})
 }
 
@@ -179,7 +184,8 @@ export func api_admin_playlist_delete(Dict req): Dict {
     db.run("DELETE FROM playlist_likes WHERE sid = ?", [sid])
     db.run("DELETE FROM shared_playlists WHERE id = ?", [sid])
     util.sec_log("ADMIN_DELETE_PLAYLIST", "by=" + _str(req.get("user", "")) +
-            " id=" + _str(sid) + " name=" + _str(t.get("name", "")))
+            " id=" + _str(sid) + " name=" + _str(t.get("name", "")) +
+            " ip=" + util.req_ip(req))
     return http.json({ok: true})
 }
 

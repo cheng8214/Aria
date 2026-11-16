@@ -161,10 +161,17 @@ export func api_playlist_unshare(Dict req): Dict {
             return http.status(404, "not yours or not found")
         }
         db.run("DELETE FROM shared_playlists WHERE id = ? AND uid = ?", [sid, uid])
+        // ★ 2026-11-16：取消分享要留痕 —— 之前这里静默删，出现"广场里的歌单凭空消失"时
+        //   完全无法回溯（实测 2026-11-16 服务端被清成 0 行，日志里只有分享记录、没有删除记录 ✗）
+        util.sec_log("UNSHARE", "by=" + name + " uid=" + _str(uid) + " id=" + _str(sid) +
+                     " ip=" + util.req_ip(req))
     } else if lpid != "" {
         var own2 = db.first("SELECT id FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
         if own2.len() == 0 { return http.status(404, "not shared") }
         db.run("DELETE FROM shared_playlists WHERE uid = ? AND pid = ?", [uid, lpid])
+        util.sec_log("UNSHARE", "by=" + name + " uid=" + _str(uid) +
+                     " id=" + _str(own2.get("id", "0")) + " pid=" + lpid +
+                     " ip=" + util.req_ip(req))
     } else {
         return util.err400("缺 id 或 pid")
     }

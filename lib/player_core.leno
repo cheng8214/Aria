@@ -1763,8 +1763,59 @@ extend pl.Player {
                     }
                 }
                 if curNav == NavPage.sharedPlaylist { rebuild_content() }
+            } else if kind == "adopt" {
+                // 把"服务端有、本地没有"的**自己的**分享歌单拉回本地重建（★ 2026-11-16）
+                //   消息：["adopt", pid, 名称, 描述, 详情Dict|null]
+                //   pid 已在 adopt_orphan_shared() 里登记 ⇒ 这里不重置，同一个 pid 只请求一次 ✓
+                var ad = arr[4] as Dict
+                if ad == null {
+                    print("[square] 拉回分享歌单失败（服务端已删？）pid=" + _str(arr[1]))
+                } else {
+                    adopt_into_local(_str(arr[1]), _str(arr[2]), _str(arr[3]), ad)
+                }
             }
         }
+    }
+
+    // 把服务端那张分享歌单落到本地（★ 2026-11-16，"另一台电脑分享了、本机没有"的自我修复）
+    //   · 本地 id 直接沿用服务端的 pid ⇒ 两边一致 ⇒ 下次广场数据回来 `has_local_playlist` 命中，
+    //     不会反复重建（幂等 ✓）
+    //   · shared = true：它本来就是分享过的，本地改完还要继续同步回服务端 ✓
+    //   · 只用服务端带回的字段（名称/描述/歌曲快照），不依赖本机是否有那个歌单的痕迹 ✓
+    func adopt_into_local(string pid, string nm, string ds, Dict d) {
+        if pid == "" { return }
+        if has_local_playlist(pid) { return }
+        var meta = d.get("playlist") as Dict
+        string name = nm
+        string desc = ds
+        if meta != null {
+            if _str(meta.get("name", "")) != "" { name = _str(meta.get("name", "")) }
+            desc = _str(meta.get("desc", desc))
+        }
+        plist.Playlist np = new plist.Playlist()
+        np.id = pid
+        np.name = name
+        np.desc = desc
+        np.shared = true
+        np.updated = _int(times.now())
+        Array[Array[string]] rows = parse_shared_songs(d.get("songs"))
+        for rows to one {
+            if one.len() < 2 or one[0] == "" { continue }   // 没 sid 的行跳过（本地文件歌别人播不了）
+            Song sg = new Song()
+            sg.sid = one[0]
+            sg.title = one[1]
+            if one.len() > 2 { sg.artist = one[2] }
+            if one.len() > 3 and one[3] == "ff" { sg.src = "ff" }
+            if one.len() > 4 { sg.dur = one[4] }
+            if one.len() > 5 { sg.ext = one[5] }
+            np.songs.add(sg)
+        }
+        myLists.add(np)
+        plist.save(ui.cacheRoot(), myLists)
+        rebuild_side()
+        if curNav == NavTab.square or curNav == NavPage.myPlaylists { rebuild_content() }
+        print("[square] 已把分享歌单同步到本地：「" + name + "」" + _str(np.songs.len()) + " 首 pid=" + pid)
+        toast("已同步歌单「" + name + "」")
     }
 
     // 把 sid 数组拼成 "␟a␟b␟" 便于 contains 查重（Leno 没有 Set，这点数据量够用 ✓）
