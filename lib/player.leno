@@ -541,6 +541,13 @@ export struct Player {
     Button lyrFindBtn
     Channel lyrFindCh              // 它跑在后台线程（要联网搜），回信走这里
     bool lyrFinding = false
+    // ★ 2026-11-16：自动取歌词"空了"之后的**自动兜底**状态
+    //   现场：从广场点实时热播（sid=442087398「茶花开了」）→ 歌词页空白，手动点「搜索歌词」才有词。
+    //   根因：自动那条只用 sid 问接口，一次取不到就把 `lyric.sid` 标成"已取过"、之后再也不试 ✗
+    //   ⇒ 现在空回信时自动按"歌名 + 歌手"再搜一次（小酷 → 网易云，与按钮同一条路），
+    //     每首歌只兜一次（lyrFallbackSid 去重），且**静默**不弹 toast ✓
+    string lyrFallbackSid = ""
+    bool lyrFindSilent = false
     bool durKnown = false          // 时长只取一次
     int shownSec = -1              // 只在秒数变化时重绘
     bool seekSyncing = false       // 程序化刷新进度条时不许回灌 on_seek

@@ -227,8 +227,10 @@ extend pl.Player {
     // 手动找歌词：后台线程按"歌名 + 歌手"再搜一次（小酷 → 网易云），结果在 on_tick 里收 ✓
     //   为什么不让 request_lyric 自己重试：那条路只会拿**当前 sid** 再问一次酷我，
     //   本地文件（没 sid）或那首歌酷我确实没有时永远救不回来 ✗
-    func find_lyric() {
+    //   `silent`：自动兜底（sid 取不到歌词时由回信处理发起）传 true ⇒ 不弹 toast ✓
+    func find_lyric(bool silent = false) {
         if lyrFinding or lyrFindCh == null { return }
+        lyrFindSilent = silent
         string t = if nowSong.title != "" then nowSong.title else nowTitle.get_text()
         string a = if nowSong.artist != "" then nowSong.artist else nowArtist.get_text()
         if t == "" or t == "未在播放" { return }

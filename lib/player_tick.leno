@@ -2536,6 +2536,15 @@ extend pl.Player {
                         correct_title_from_lyric(ltxt)
                     } else {
                         lyric.clear()
+                        // ★ 2026-11-16 自动兜底：sid 取不到歌词 ⇒ 按"歌名 + 歌手"再搜一次
+                        //   （与「搜索歌词」钮同一个 worker：小酷 → 网易云）
+                        //   实测：`茶花开了`(442087398) 逐字接口返回空、标准 LRC 有词，而自动那条
+                        //   一次取不到就把 `lyric.sid` 标成"已取过"、之后再也不试 ⇒ 只能手动搜 ✗
+                        //   每首只兜一次（lyrFallbackSid 去重），且静默不弹 toast ✓
+                        if lyrFallbackSid != rawLines[0] {
+                            lyrFallbackSid = rawLines[0]
+                            find_lyric(true)
+                        }
                     }
                     lyric.reset_idx()
                     if curNav == NavPage.lyrics { rebuild_content() }
@@ -2558,10 +2567,14 @@ extend pl.Player {
                         lyric.sid = if nowSong.url != "" then "ff:" + nowSid
                                     else if nowSid != "" then nowSid
                                     else nowSong.path
-                        toast("歌词已找到（来源：" + fa[1] + "）")
+                        if not lyrFindSilent { toast("歌词已找到（来源：" + fa[1] + "）") }
                         if curNav == NavPage.lyrics { rebuild_content() }
                     } else {
-                        toast("没找到歌词：" + fa[1])
+                        if lyrFindSilent {
+                            print("[lyric] 自动兜底也没找到：" + fa[1])
+                        } else {
+                            toast("没找到歌词：" + fa[1])
+                        }
                     }
                     SDL3.markFrameRedraw()
                 }
