@@ -25,23 +25,39 @@ import "./player.leno" as pl
 import "./page_lyric.leno" as plyr      // 借 request_lyric（同一 struct 的扩展方法，要 import 才可见 ✓）
 import strings
 import "./ui_kit.leno" as ui            // ui.ico()：锁图标的绝对路径（单文件打包后 res_dir ✓）
-use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode)
+import "./settings.leno" as cfgset      // 读「启动就显示桌面歌词」开关（设置 → 常规 ✓）
+use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode,
+          Button, Label, VBox, HBox, TitleBar)
+use cfgset.Settings            // 歌词配色存在 Settings 里（dl_c_sung / dl_c_dim ✓）
 use core.SDL_Rect                       // 逐字扫光的裁剪矩形（setClipRect 收 Ptr[u8]）
 
 // ==================== 单例状态 ====================
 //   桌面歌词全局只有一个：窗口/字体/拖动状态都放模块级（只在主线程碰 ✓）
 const int DL_W = 920
 const int DL_H = 96
-const float DL_F1 = 30.0          // 当前句字号
-const float DL_F2 = 17.0          // 下一句字号
-// ★ 2026-11-16：锁按钮（左上角）—— 源图 48×48（images/icons/unlock.png）画成 24
-//   · 只在**鼠标移进窗口**时显形（平时是纯歌词，不多占一块地方 ✓）
-//   · 点它 = 上锁 ⇒ 整窗鼠标穿透（记住位置、不被误拖误点）
-const float DL_LOCK_X = 6.0
-const float DL_LOCK_Y = 6.0
-const float DL_LOCK_SZ = 24.0
-// 命中区比图标大一圈（24 的图在 96 高的条上太小，容易点不中 ✓）
-const float DL_LOCK_PAD = 5.0
+// ★ 2026-11-16（用户要求）：**上下两行、字号一样大**，两行都有逐字扫光，一行唱完自动换新的一行
+//   （原来是"当前句 30 + 下一句 17"两档字号；现在统一用 30，靠颜色区分唱没唱到 ✓）
+const float DL_F1 = 30.0
+// 两行之间的间距：96 高的条里放两行 30 号字（行高约 41px）⇒ 41*2 + 4 = 86，居中后上下各留 5px ✓
+const float DL_ROW_GAP = 4.0
+// 左右错落排版（上排靠左 / 下排靠右）时距边缘的内边距
+const float DL_SIDE_PAD = 26.0
+// 对齐方式（两行错落用：上=左、下=右）
+const int DL_ALIGN_LEFT = 0
+const int DL_ALIGN_RIGHT = 1
+// ★ 2026-11-16（用户要求）：窗口里两颗小按钮 —— **齿轮（配色设置）** 与 **锁**，都挪到**右侧**，
+//   图标从 24 缩到 18（更不碍眼；左上角那片留白还给歌词本身 ✓）
+//   · 只在**鼠标移进窗口**时显形（平时是纯歌词，不多占地方 ✓）
+//   · 齿轮 ⇒ 打开「歌词配色」菜单（框架**没有**颜色对话框 ⇒ 用自绘 PopMenu，跨平台 ✓）
+//   · 锁   ⇒ 上锁，整窗鼠标穿透（拖不动、点不到）
+const int DL_BTN_SZ = 18
+const int DL_BTN_R_PAD = 10             // 距窗口右边缘
+// 两颗按钮之间的**图标间距**：白底垫片每边还要外扩 4px ⇒ 实际视觉间隔 = GAP + 8
+//   （实测 6 太小：两块垫片只差 2px，看着粘在一起 ✗ ⇒ 放到 14，视觉间隔约 22px ✓）
+const int DL_BTN_GAP = 14
+const float DL_BTN_Y = 6.0
+// 命中区比图标大一圈（18 的图在 96 高的条上仍然容易点不中 ✓）
+const float DL_BTN_PAD = 4.0
 // 首次摆位时离**可用区底边**（= 任务栏上沿）留几像素：完全贴着看着压住了，留一点呼吸 ✓
 const int DL_GAP = 8
 
@@ -53,8 +69,8 @@ bool dlOn = false
 //   「字段访问需要结构体对象 ⇒ 不是 struct 实例（可能是 null）」并把主循环打断 ✗
 //   ⇒ 状态与句柄分开记：dlOpen 是唯一权威，dlWin 只在实际用窗时读 ✓
 bool dlOpen = false
+// 两行**同一个字体对象**（用户要求上下两行字号一样 ✓）
 Font dlF1 = null
-Font dlF2 = null
 // 拖动（窗口位置自己维护：框架没封装 getPosition）
 //   ★★ 2026-11-16 修「拖拽感很强」：**必须用屏幕全局坐标**。
 //     原来用 `ev.mousePos()`（相对窗口）+ 每次移动窗口后再拿相对坐标算增量 ⇒
@@ -86,17 +102,62 @@ bool dlLocked = false
 //   ⚠ 不要自己 destroyTexture：纹理由**创建它的 renderer** 拥有，窗口一销毁 renderer
 //     会连带释放 ⇒ 这里只把指针置 null（置 null 的时机 = 建窗 / 关窗，两处都在下面 ✓）
 Ptr[u8] dlLockTex = null
+// 齿轮图标纹理（images/icons/setting.png，同样画成 18）
+Ptr[u8] dlGearTex = null
+bool dlGearHot = false
+// ★ 2026-11-16：**歌词配色**（已唱 / 未唱）—— 存 settings.json，运行时可改（点齿轮 ✓）
+//   值就是打包色 0xAARRGGBB（`Color` 是 int 的别名，见 sdl_theme.leno）
+Color dlSung = #FFFFFFFF
+Color dlDim = #A8A8A8FF
+
 // 鼠标这一帧是不是停在锁图标上（画高亮用；判定在 dl_paint 里做，事件那边单独算 ✓）
 bool dlLockHot = false
 // 底栏那颗按钮当前画的是哪一态（0 = 关 / 1 = 开 / 2 = 锁）—— 只在变化时改，别每拍 set_image
 //   （set_image 会重建纹理，每 200ms 一次是白烧 ✓）
 int dlUiState = -1
+// 空闲降频计数：暂停/没在播时每 2 拍（50ms×2 = 100ms）才请求一帧（见 dl_open 的定时器 ✓）
+int dlIdleSkip = 0
 
 // 自测用：穿透位**真的**落到窗口上了吗（反查 Win32 样式位，不是信我们自己的 bool ✓）
 export func click_through_now(): bool {
     if not dlOpen { return false }
     return dlWin.isClickThrough()
 }
+
+// ==================== 配色的**唯一实现**（模块级：对话框与自测探针都走它 ✓）====================
+// 从配置读回颜色（打开小窗时调一次）—— 模块级：扩展方法（dl_open）与下面这些都用得上 ✓
+export func dl_load_colors() {
+    Settings s = cfgset.load()
+    dlSung = s.dl_c_sung
+    dlDim = s.dl_c_dim
+}
+
+// 写回配置（读-改-写：别把别的字段抹成默认 ✗）
+export func dl_save_colors() {
+    Settings s = cfgset.load()
+    s.dl_c_sung = dlSung
+    s.dl_c_dim = dlDim
+    if not cfgset.save(s) { SDL3.toast("配色保存失败（配置目录不可写？）") }
+}
+
+export func color_apply_sung(Color c) {
+    dlSung = c
+    dl_save_colors()
+    SDL3.markFrameRedraw()
+}
+export func color_apply_dim(Color c) {
+    dlDim = c
+    dl_save_colors()
+    SDL3.markFrameRedraw()
+}
+export func color_reset() {
+    dlSung = #FFFFFFFF
+    dlDim = #A8A8A8FF
+    dl_save_colors()
+    SDL3.markFrameRedraw()
+}
+export func color_get_sung(): int { return dlSung }
+export func color_get_dim(): int  { return dlDim }
 
 // 自测用：在歌词窗**正中间**注入一次右键（验"右键不再关窗"这条，2026-11-16 ✓）
 export func probe_right_click(): bool {
@@ -123,6 +184,11 @@ Array[string] dlChars = []
 Array[float] dlCx = []
 Array[float] dlCw = []
 float dlLineW = 0.0
+// 第二行（下一句）只需要**整行宽度**（居中用）：同样换句才量一次 ✓
+string dlNextText = ""
+float dlNextW = 0.0
+// 一行的高度（建字体时量一次）：两行布局靠它算 y
+float dlRowH = 30.0
 // [自测] ARIA_DL_SHOT=<png>：歌词窗**自己**存一张图（主窗口的 ARIA_SHOT 只截主窗口，
 //        看不到这个独立小窗）—— 无头验证排版/逐字效果就靠它 ✓
 string dlShotPath = ""
@@ -159,6 +225,33 @@ extend pl.Player {
         SDL3.toast("桌面歌词已关闭")
     }
 
+    // 把播放位置对齐到**真实音频位置**（miniaudio 的 getPosition 是 O(1)，一帧一次不心疼 ✓）
+    //   为什么要有它：主窗口那条 `pos` 只有在"每拍 on_tick（200ms）"或"正停在歌词页"时才更新，
+    //   桌面歌词单独开着时就是 200ms 的台阶 ⇒ 逐字扫光一顿一顿（见 dl_open 里定时器的注释 ✓）
+    //   ⚠ 只写 `pos`（全局唯一的那份），主窗口的进度条/歌词页也跟着受益 ✓
+    func dl_sync_pos() {
+        if not sndOk { return }                 // 没有音频对象（探针/演示数据）⇒ 交给 on_tick 的假进度
+        float p2 = snd.getPosition()
+        if p2 >= 0.0 { pos = p2 }
+    }
+
+    // ★ 2026-11-16（用户要求）：**启动就显示桌面歌词**（设置里可关，默认开）
+    //   为什么要等一会儿才调：`dl_open` 里有 `isRunLoopActive()` 守卫 —— 主循环没跑时建窗
+    //   会让**那个窗**抢到循环（主窗口界面冻住 ✗，见 dl_open 的注释）⇒ 由 run() 用
+    //   `addTimerOnce(900, ...)` 在主循环起来之后调它 ✓
+    //   ⚠ 900ms 而不是 0ms：主窗口先出来、登录窗（未登录时）先弹，歌词窗别抢在最前面 ✓
+    func dl_auto_open() {
+        if dl_is_on() { return }
+        if not cfgset.load().lyric_on_start { return }
+        dlOn = true
+        dl_open()
+        if dl_is_on() {
+            print("[dl] 启动：已按设置显示桌面歌词（设置 → 常规 里可关）")
+        } else {
+            dlOn = false          // 建窗失败 ⇒ 别把状态留在"开"（否则按钮图标会骗人 ✗）
+        }
+    }
+
     // 上锁：整窗鼠标穿透（`Window.setClickThrough` → WS_EX_TRANSPARENT）
     //   ⇒ 之后这个窗口**收不到任何鼠标事件**：拖不动、窗口里任何东西都点不到（含锁图标）
     //   ⚠ 拿不到原生句柄的平台（非 Windows / dummy 视频驱动）会返回 false ⇒ **如实提示**，不假装成功 ✓
@@ -179,13 +272,133 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
-    // 鼠标是否停在锁图标上（窗口坐标 = 屏幕坐标 − 自己记的窗口位置 ✓）
-    func dl_hit_lock(): bool {
+    // ==================== 窗口内两颗小按钮（齿轮 / 锁，都在右侧）====================
+    // which：0 = 齿轮（配色），1 = 锁（锁在最外侧 ⇒ 两个都靠右也不会挡到歌词）
+    func dl_btn_x(int which): float {
+        float lockX = _float(DL_W - DL_BTN_R_PAD - DL_BTN_SZ)
+        if which == 1 { return lockX }
+        return lockX - _float(DL_BTN_SZ + DL_BTN_GAP)
+    }
+
+    // 鼠标是否停在某个按钮上（窗口坐标 = 屏幕坐标 − 自己记的窗口位置 ✓）
+    func dl_hit_btn(int which): bool {
         var[int, int](gx, gy) = core.getGlobalMouse()
+        float bx = dl_btn_x(which)
         float lx = _float(gx - dlPosX)
         float ly = _float(gy - dlPosY)
-        return lx >= DL_LOCK_X - DL_LOCK_PAD and lx <= DL_LOCK_X + DL_LOCK_SZ + DL_LOCK_PAD and
-               ly >= DL_LOCK_Y - DL_LOCK_PAD and ly <= DL_LOCK_Y + DL_LOCK_SZ + DL_LOCK_PAD
+        return lx >= bx - DL_BTN_PAD and lx <= bx + _float(DL_BTN_SZ) + DL_BTN_PAD and
+               ly >= DL_BTN_Y - DL_BTN_PAD and ly <= DL_BTN_Y + _float(DL_BTN_SZ) + DL_BTN_PAD
+    }
+
+    func dl_hit_lock(): bool { return dl_hit_btn(1) }
+    func dl_hit_gear(): bool { return dl_hit_btn(0) }
+
+    // ==================== 歌词配色（★ 2026-11-16 用户要求）====================
+    // 框架**没有颜色对话框**（查过 LenoSDL3：既没有 color picker 控件，也没有系统色板封装；
+    //   而 Windows 的 ChooseColor / Linux 的 GTK 色板都不跨平台 ✗）⇒ **自己画一个**：
+    //   普通对话框窗口 + 两排色块按钮（全用框架控件 ⇒ 跨平台、样式与应用一致 ✓）
+    //   ⚠ 为什么不用 PopMenu 菜单：实测它 `show()` 之后**一失焦就自己 hide()**
+    //     （见 sdl_popmenu 的 process：`isWindowFocusLost ⇒ hide`）⇒ 从歌词窗弹出的菜单
+    //     还没画出来就没了（日志 open=true，屏幕空白 ✗）⇒ 改成正经对话框，可靠得多 ✓
+    // 色板：8 个常用色（压在深浅壁纸上的歌词都读得清）；加色只改这两行 ✓
+    func dlPalName(): Array[string] {
+        return ["白", "灰", "粉", "黄", "青", "绿", "紫", "橙"]
+    }
+    func dlPalCol(): Array[Color] {
+        return [#FFFFFFFF, #A8A8A8FF, #FF9EC4FF, #FFD84AFF,
+                #6FE3FFFF, #7CE38BFF, #C79BFFFF, #FFA65CFF]
+    }
+
+    func dl_color_name(Color c): string {
+        Array[Color] pc = dlPalCol()
+        Array[string] pn = dlPalName()
+        for 0 : pc.len() - 1 to i {
+            if pc[i] == c { return pn[i] }
+        }
+        return "自定义"
+    }
+
+    // 调色板里的一颗色块按钮：点一下就**立即生效 + 落盘**（不设"确定"多一步 ✓）
+    //   slot：1 = 已唱色 / 2 = 未唱色；curL 是两行"当前颜色"标签（单元素数组 ⇒ 闭包能改到 ✓）
+    func dl_make_swatch(Color c, int slot, Array[Label] curL): Button {
+        Button b = SDL3.createButton({w: 34, h: 34, radius: 8, padding: 0.0, shadow: false,
+                                     bg_color: c, hover_color: SDL3.brighten(c, 26),
+                                     border: true, border_color: #00000044})
+        string nm = dl_color_name(c)
+        b.set_tip("用「" + nm + "」")
+        b.on_click(func() {
+            if slot == 1 {
+                color_apply_sung(c)
+                if curL.len() >= 1 { curL[0].set_text("已唱：" + nm) }
+            } else {
+                color_apply_dim(c)
+                if curL.len() >= 2 { curL[1].set_text("未唱：" + nm) }
+            }
+            SDL3.markFrameRedraw()
+        })
+        return b
+    }
+
+    // 配色对话框（模态）：两排色块 + 当前颜色 + 恢复默认 / 关闭
+    func dl_cfg_show() {
+        if not SDL3.isRunLoopActive() {
+            SDL3.toast("配色面板打不开（主循环还没起来）")
+            return
+        }
+        int dw = 396
+        int dh = 286
+        var dlg = SDL3.createDialogWindow({title: "桌面歌词 · 配色", w: dw, h: SDL3.DIALOG_TB_H + dh})
+        TitleBar tb = SDL3.dialogTitleBar(dlg, "桌面歌词 · 配色")
+        var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 12, spacing: 6})
+        dlg.setRootAt(root, 0, tb.get_h())
+
+        // 两行"当前颜色"标签先建好（色块回调要改它们 ⇒ 用数组按引用捕获 ✓）
+        Array[Label] curL = []
+        Label curA = SDL3.dialogLabel("已唱：" + dl_color_name(dlSung), 12)
+        Label curB = SDL3.dialogLabel("未唱：" + dl_color_name(dlDim), 12)
+        curL.add(curA)
+        curL.add(curB)
+
+        Array[Color] pc = dlPalCol()
+        root.add(SDL3.createLabel({text: "已唱颜色（逐字扫过的部分）", font_size: 13}), {grow: 0, shrink: 0, align: 0})
+        HBox rowA = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 38, pad_x: 0, pad_y: 2, spacing: 8})
+        for 0 : pc.len() - 1 to i {
+            rowA.add(dl_make_swatch(pc[i], 1, curL), {grow: 0, shrink: 0, basis: 34})
+        }
+        root.add(rowA, {grow: 0, shrink: 0})
+        root.add(curA, {grow: 0, shrink: 0, align: 0})
+
+        root.add(SDL3.createLabel({text: "未唱颜色（还没唱到的部分）", font_size: 13}), {grow: 0, shrink: 0, align: 0})
+        HBox rowB = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 38, pad_x: 0, pad_y: 2, spacing: 8})
+        for 0 : pc.len() - 1 to i {
+            rowB.add(dl_make_swatch(pc[i], 2, curL), {grow: 0, shrink: 0, basis: 34})
+        }
+        root.add(rowB, {grow: 0, shrink: 0})
+        root.add(curB, {grow: 0, shrink: 0, align: 0})
+
+        root.add(SDL3.dialogLabel("点色块立即生效并写进配置（启动时自动套用）", 11), {grow: 0, shrink: 0, align: 0})
+        root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+        Button rst = SDL3.createButton({w: 96, h: 30, text: "恢复默认", type: "dark", font_size: 13})
+        Button cls = SDL3.createButton({w: 90, h: 30, text: "关闭", type: "primary", font_size: 13})
+        rst.on_click(func() {
+            color_reset()
+            curA.set_text("已唱：" + dl_color_name(dlSung))
+            curB.set_text("未唱：" + dl_color_name(dlDim))
+            SDL3.markFrameRedraw()
+        })
+        cls.on_click(func() { dlg.requestClose() })
+        root.add(SDL3.dialogButtonRow([rst, cls], 10), {grow: 0, shrink: 0, align: 3})
+        tb.on_close(func() { dlg.requestClose() })
+
+        SDL3.runModal(dlg,
+            func(Event ev): bool {
+                if ev.isQuit() { return false }
+                if ev.isWindowClose() { return false }
+                if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { return false }
+                return true
+            },
+            func(Renderer r) { })
     }
 
     // 每拍对一次账：小窗可能被它**自己**关掉（ESC），主界面必须跟上 ✓
@@ -265,7 +478,10 @@ extend pl.Player {
         //   · 锁图纹理是**旧 renderer** 的 ⇒ 只置 null（旧 renderer 已随旧窗口销毁 ⇒ 纹理由它释放 ✓）
         dlLocked = false
         dlLockHot = false
+        dlGearHot = false
         dlLockTex = null
+        dlGearTex = null
+        dl_load_colors()                           // 配色从配置来（用户可在齿轮菜单里改 ✓）
         w.setClickThrough(false)
         w.setAlwaysOnTop(true)                     // flags 里已带，双保险（有的 WM 只认运行时调用）
         var sp = _env("ARIA_DL_SHOT")
@@ -282,10 +498,25 @@ extend pl.Player {
             dl_clamp_on_screen()
         }
         w.setPosition(dlPosX, dlPosY)
-        // 50ms 一拍：播放位置是主线程在推进的，这里只要**请求重绘**（渲染回调里读最新值 ✓）
-        // ★ 拖动期间**不主动请求重绘**：框架一帧要渲所有窗口（主窗口那页很重），
-        //   拖拽时白白全量重绘会把跟手度拖垮 ⇒ 位置交给 setPosition，松手再补一帧 ✓
-        w.addTimer(50, func() { if not dlDrag { SDL3.markFrameRedraw() } })
+        // ★★ 2026-11-16（用户实测"有些歌平顺、有些不平顺"）：**播放位置必须在这一层按帧自己采样**。
+        //   原因（挖出来的真因）：`pos` 原来只由主窗口 `on_tick`（**200ms 一拍**）推进 ——
+        //   33ms 那路 `lyr_ui_tick` 只在**歌词页**跑（`curNav == lyrics` 才执行）。
+        //   于是"桌面歌词开着、主界面停在首页/搜索页"时，逐字进度是 **200ms 一跳**的台阶：
+        //     · 咬字密/字多的歌 ⇒ 一眼看出"一格一格"（用户说的不平顺 ✗）
+        //     · 慢歌、字少的歌 ⇒ 台阶不明显，看着还行（"有些歌平顺"就是它 ✓）
+        //   ⇒ 现在每帧（50ms）从 `snd.getPosition()` 采一次真位置，分辨率从 200ms → 50ms（4×）✓
+        //   ⚠ 拖动期间不刷（跟手度优先）；**暂停/没在播时降到 ~10fps**：框架一帧要渲**所有**窗口，
+        //     主窗口那页很重，空闲时还 20fps 空转是白烧 CPU（之前 33ms 心跳把 CPU 从 3% 顶到 10% ✗）
+        w.addTimer(50, func() {
+            if dlDrag { return }
+            if playing {
+                dl_sync_pos()
+                SDL3.markFrameRedraw()
+                return
+            }
+            dlIdleSkip = dlIdleSkip + 1
+            if dlIdleSkip >= 2 { dlIdleSkip = 0; SDL3.markFrameRedraw() }   // 悬停淡入也够用 ✓
+        })
         w.run(func(Event ev): bool { return dl_event(ev) },
               func(Renderer r) { dl_paint(r) })
         dlOpen = true                               // ★ 只有到这里窗口才真的可用了（回调已注册）
@@ -302,6 +533,7 @@ extend pl.Player {
         // 关窗前先把锁定态清掉（主界面按钮要立刻回到"关"；穿透位随窗口销毁一起没了 ✓）
         dlLocked = false
         dlLockHot = false
+        dlGearHot = false
         if dlOpen {
             dlWin.requestClose()
         }
@@ -314,11 +546,23 @@ extend pl.Player {
             dlOn = false
             dlLocked = false
             dlLockHot = false
-            dlLockTex = null            // 纹理随 renderer 一起没了 ⇒ 只断引用，别 destroy ✓
+            dlGearHot = false
+            // 纹理随 renderer 一起没了 ⇒ 只断引用，别 destroy ✓
+            dlLockTex = null
+            dlGearTex = null
             return false
         }
         if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
             dl_request_close()
+            return true
+        }
+        // ★★ 2026-11-16（用户实测"锁了还能拖"）：锁定后**鼠标事件一律不理** —— 双保险
+        //   穿透真正生效时这些事件本来就收不到（框架那边还补了 WS_EX_LAYERED，见 sdl_clickthrough）；
+        //   但"样式刚设还没落地 / 鼠标正被捕获 / 某平台不认"这些窗口期仍可能漏进来
+        //   ⇒ 漏进来也绝不能让窗口跟着动 —— 那正是用户看到的症状 ✗
+        if dlLocked and (ev.isMouseButtonDown() or ev.isMouseButtonUp() or ev.isMouseMotion()) {
+            dlDrag = false
+            dlMoved = false
             return true
         }
         if ev.isMouseButtonDown() {
@@ -329,8 +573,15 @@ extend pl.Player {
                 return true
             }
             if ev.mouseButton() == 1 {
-                // ★ 锁图标优先：命中就**上锁**，不进入拖动
-                //   （不先判的话，点锁图标的这一下会同时把 dlDrag 打开 ⇒ 窗口跟着光标走 ✗）
+                // ★ 两颗小按钮优先：命中就**不进拖动**
+                //   （不先判的话，点按钮的这一下会同时把 dlDrag 打开 ⇒ 窗口跟着光标走 ✗）
+                if not dlLocked and dl_hit_gear() {
+                    // 对话框是**模态**的：进来就把拖动位清掉，免得退出对话框后窗口跟着光标跑 ✓
+                    dlDrag = false
+                    dlMoved = false
+                    dl_cfg_show()
+                    return true
+                }
                 if not dlLocked and dl_hit_lock() {
                     dl_lock()
                     return true
@@ -369,8 +620,13 @@ extend pl.Player {
 
     func dl_ensure_fonts(): bool {
         if dlF1 == null or not dlF1.ok { dlF1 = SDL3.acquireFontAuto(DL_F1) }
-        if dlF2 == null or not dlF2.ok { dlF2 = SDL3.acquireFontAuto(DL_F2) }
-        return dlF1 != null and dlF1.ok
+        bool ok = dlF1 != null and dlF1.ok
+        // 行高量一次：两行布局要用它算 y（"Ag" 有升部+降部，比单个汉字更接近真实行高 ✓）
+        if ok and dlRowH <= 30.0 {
+            var[float, float](_w, h) = dlF1.measureString("Ag")
+            if h > 0.0 { dlRowH = h }
+        }
+        return ok
     }
 
     // 重建逐字缓存：每字量一次宽（换句才跑 ⇒ 不心疼）
@@ -391,6 +647,16 @@ extend pl.Player {
             x = x + cw
         }
         dlLineW = x
+    }
+
+    // 第二行（下一句）的整行宽度：换句才算一次（居中用 ✓）
+    func dl_next_width(string text): float {
+        if text == dlNextText { return dlNextW }
+        var[float, float](w, h) = dlF1.measureString(text)
+        dlNextText = text
+        dlNextW = w
+        if h > dlRowH { dlRowH = h }
+        return w
     }
 
     func dl_paint(Renderer r) {
@@ -424,63 +690,80 @@ extend pl.Player {
             r.fillRoundedRect(2.0, 2.0, _float(DL_W) - 4.0, _float(DL_H) - 4.0, 20.0)
         }
 
-        // ②b 锁按钮（images/icons/unlock.png）：**未锁定 + 鼠标在窗内**才出现 ——
-        //   平时是纯歌词（不多一块方皮），鼠标一进来就见到"可以上锁" ✓
+        // ②b 右侧两颗小按钮（齿轮 = 歌词配色 / 锁 = 上锁穿透）：
+        //   **未锁定 + 鼠标在窗内**才出现 —— 平时是纯歌词（不多一块方皮）✓
         //   ⚠ 悬停判定用**全局鼠标**自己算（窗口拿不到 hover 事件也照样准 ✓）
         dlLockHot = false
+        dlGearHot = false
         if not dlLocked and dlBgA > 0.05 {
-            float lx = _float(gx - dlPosX)
-            float ly = _float(gy - dlPosY)
-            dlLockHot = lx >= DL_LOCK_X - DL_LOCK_PAD and lx <= DL_LOCK_X + DL_LOCK_SZ + DL_LOCK_PAD and
-                        ly >= DL_LOCK_Y - DL_LOCK_PAD and ly <= DL_LOCK_Y + DL_LOCK_SZ + DL_LOCK_PAD
+            dlGearHot = dl_hit_gear()
+            dlLockHot = dl_hit_lock()
             // 懒加载：纹理绑在**本窗 renderer** 上 ⇒ 窗口重建后由 dl_open 置 null 重新加载 ✓
-            if dlLockTex == null {
-                dlLockTex = SDL3.loadImageTexture(r.handle, ui.ico("unlock.png"))
-            }
-            if dlLockTex != null {
-                var[float, float](tw2, th2) = r.getTextureSize(dlLockTex)
-                if tw2 > 0.0 and th2 > 0.0 {
-                    // 白底垫片：透明窗压在深/浅桌面上都要看得清（悬停时更亮 ⇒ 有"可点"反馈 ✓）
-                    r.setColorFloat(1.0, 1.0, 1.0, if dlLockHot then 0.62 else 0.34)
-                    r.fillRoundedRect(DL_LOCK_X - 4.0, DL_LOCK_Y - 4.0,
-                                      DL_LOCK_SZ + 8.0, DL_LOCK_SZ + 8.0, 8.0)
-                    r.drawTextureFromTo(dlLockTex, 0.0, 0.0, tw2, th2,
-                                        DL_LOCK_X, DL_LOCK_Y, DL_LOCK_SZ, DL_LOCK_SZ)
-                }
-            }
+            if dlGearTex == null { dlGearTex = SDL3.loadImageTexture(r.handle, ui.ico("setting.png")) }
+            if dlLockTex == null { dlLockTex = SDL3.loadImageTexture(r.handle, ui.ico("unlock.png")) }
+            float fsz = _float(DL_BTN_SZ)
+            dl_draw_btn(r, dlGearTex, dl_btn_x(0), dlGearHot, fsz)
+            dl_draw_btn(r, dlLockTex, dl_btn_x(1), dlLockHot, fsz)
         }
 
         if not dl_ensure_fonts() { return }
 
-        // ③ 当前句 / 下一句（直接读主窗口的解析结果 ⇒ 与歌词页永远一致 ✓）
-        string cur = ""
-        string nxt = ""
+        // ③ 两排各显示哪一句（直接读主窗口的解析结果 ⇒ 与歌词页永远一致 ✓）
         int li = -1
-        if lyric.has_lines() {
-            li = lyric.index_at(pos)
-            if li >= 0 and li < lyric.data.texts.len() { cur = lyric.data.texts[li] }
-            if li >= 0 and li + 1 < lyric.data.texts.len() { nxt = lyric.data.texts[li + 1] }
+        if lyric.has_lines() { li = lyric.index_at(pos) }
+        // ★★ 2026-11-16（用户三轮实测反馈，最终定案 —— 前两版各只对一半）：
+        //   ① "第一行唱完了，怎么还是第一行在逐字"（扫光永远在上排 ✗）
+        //   ② "逐字在第二行时，第一行还显示老歌词，要等第二行唱完才更新"（另一排显示旧句 ✗）
+        //   ③ "现在全是第二行逐字，第一行没逐字"（扫光永远在下排 ✗）
+        //   ⇒ 唯一同时满足三条的排法：**两排轮流当"正在唱"那一排**，而**另一排永远显示下一句**：
+        //       li 偶数 ⇒ 上排 = 当前句（扫光）、下排 = 下一句
+        //       li 奇数 ⇒ 下排 = 当前句（扫光）、上排 = 下一句
+        //   于是每次换句：正在唱的那句**原地**从暗变亮开始扫（不搬家 ✓），
+        //   另一排**同时**从"刚唱完的旧句"换成"新的下一句"（不会留老歌词 ✓），
+        //   而且扫光在两排之间**交替**，不会一直卡在同一排 ✓
+        bool curTop = li >= 0 and li % 2 == 0
+        int liTop = -1
+        int liBot = -1
+        if li >= 0 {
+            if curTop {
+                liTop = li                                   // 上排 = 当前句（扫）
+                if li + 1 < lyric.data.texts.len() { liBot = li + 1 }
+            } else {
+                liBot = li                                   // 下排 = 当前句（扫）
+                if li + 1 < lyric.data.texts.len() { liTop = li + 1 }
+            }
         }
-        if cur == "" {
+        string topTxt = ""
+        string botTxt = ""
+        if liTop >= 0 { topTxt = lyric.data.texts[liTop] }
+        if liBot >= 0 and liBot < lyric.data.texts.len() { botTxt = lyric.data.texts[liBot] }
+        if topTxt == "" and botTxt == "" {
             // 没歌词 / 还没到第一句 ⇒ 退化成"歌名 - 歌手"（别显示一个空框）
             if nowSong.title != "" {
-                cur = nowSong.title
-                if nowSong.artist != "" { cur = cur + " - " + nowSong.artist }
+                topTxt = nowSong.title
+                if nowSong.artist != "" { topTxt = topTxt + " - " + nowSong.artist }
             } else {
-                cur = "还没有在播的歌"
+                topTxt = "还没有在播的歌"
             }
         }
         float sung = if li >= 0 then lyric.sung_of(li, pos) else 0.0
         // 背景淡出后是纯透明 ⇒ 文字要靠**阴影像素**在任何桌面上都读得清（不然白字压白底看不见 ✗）
         bool shadow = dlBgA < 0.6
-        dl_draw_now(r, cur, sung, shadow)
-        if nxt != "" {
-            // 下一句：暗一档、不逐字
-            var[float, float](nw, _nh) = dlF2.measureString(nxt)
-            float nx = (_float(DL_W) - nw) / 2.0
-            if nx < 8.0 { nx = 8.0 }
-            if shadow { r.drawText(dlF2, nxt, nx + 1.0, 62.0, #000000B0) }
-            r.drawText(dlF2, nxt, nx, 60.0, #B4B4B4FF)
+        // ★ 2026-11-16（用户要求）：**经典错落排版** —— 上排靠左、下排靠右。
+        //   为什么不都居中：两行同字号、同在中间时，看上去就是**一整块文字**，
+        //   眼睛分不清"哪行在唱"（扫光那条才亮）；左右错开一眼就分出上下两行 ✓
+        float rowH = if dlRowH > 0.0 then dlRowH else _float(DL_F1)
+        float total = rowH * 2.0 + DL_ROW_GAP
+        float yTop = (_float(DL_H) - total) / 2.0
+        if yTop < 2.0 { yTop = 2.0 }
+        // 谁在唱谁扫光（`liTop/liBot` 已经按"当前句落在哪一排"算好）✓
+        if topTxt != "" {
+            dl_draw_line(r, topTxt, if liTop == li then sung else 0.0, yTop,
+                         shadow, liTop == li, DL_ALIGN_LEFT)
+        }
+        if botTxt != "" {
+            dl_draw_line(r, botTxt, if liBot == li then sung else 0.0, yTop + rowH + DL_ROW_GAP,
+                         shadow, liBot == li, DL_ALIGN_RIGHT)
         }
         // [自测] 本窗自截图（只存一次）
         if dlShotPath != "" and not dlShotDone and dlOpen and lyric.index_at(pos) >= 0 {
@@ -499,33 +782,40 @@ extend pl.Player {
         }
     }
 
-    // 当前句：**逐字扫光**（像素级，与窗口内歌词同一观感 ✓）
-    //   做法就是"画两遍 + 裁一刀"：
+    // 画**一行**（两行布局共用）：sweep=true ⇒ 逐字扫光；false ⇒ 只画暗色（还没唱到的那行 ✓）
+    //   扫光做法照旧"画两遍 + 裁一刀"：
     //     ① 整行先画暗色
     //     ② 按"已唱宽度"设裁剪矩形，再整行画亮色 ⇒ 分界线可以停在**半个字**中间，
     //        而不是"这个字亮了/没亮"跳着走（用户反馈：逐字是真的，但不如窗口内平滑 ✗）
     //   `sung` 是浮点字数（见 LyricView.sung_of：有逐字时间按字走、没有就按句内时间线性）
-    func dl_draw_now(Renderer r, string text, float sung, bool shadow) {
-        if text != dlCacheText { dl_build_cache(text) }
-        int n = dlChars.len()
-        if n == 0 { return }
-        float x0 = (_float(DL_W) - dlLineW) / 2.0
-        if x0 < 10.0 { x0 = 10.0 }
+    //   ⚠ 整行一次 drawText（不再逐字画）：两行都要画，逐字 ×2 行是没必要的开销；
+    //     裁剪是像素级的，所以"半个字"的效果完全保留 ✓
+    func dl_draw_line(Renderer r, string text, float sung, float y, bool shadow, bool sweep, int align) {
+        if text == "" { return }
+        float w = 0.0
+        if sweep {
+            if text != dlCacheText { dl_build_cache(text) }
+            if dlCw.len() == 0 { return }
+            w = dlLineW
+        } else {
+            w = dl_next_width(text)
+        }
+        // 水平位置：上排贴左、下排贴右（经典错落）；超宽就退回贴左，右边被窗裁掉 ✓
+        float x0 = DL_SIDE_PAD
+        if align == DL_ALIGN_RIGHT {
+            x0 = _float(DL_W) - DL_SIDE_PAD - w
+            if x0 < DL_SIDE_PAD { x0 = DL_SIDE_PAD }
+        }
         // ⚠ 超宽（长句）：从左 10px 起画，右边被窗口裁掉 —— 比"缩字号重排"简单，
         //   桌面歌词本来就该是一句话，超长句极少（真遇到再考虑滚动）
-        float y0 = 12.0
         // ⓪ 阴影（无背景时才画）：整行深色偏移 1.5/2 px，保证白字压在浅色桌面上也清楚 ✓
-        if shadow {
-            for 0 : n - 1 to i {
-                r.drawText(dlF1, dlChars[i], x0 + dlCx[i] + 1.5, y0 + 2.0, #000000B0)
-            }
-        }
-        // ① 未唱：整行暗色
-        for 0 : n - 1 to i {
-            r.drawText(dlF1, dlChars[i], x0 + dlCx[i], y0, #A8A8A8FF)
-        }
+        if shadow { r.drawText(dlF1, text, x0 + 1.5, y + 2.0, #000000B0) }
+        // ① 未唱：整行暗色（颜色可配，见齿轮菜单 ✓）
+        r.drawText(dlF1, text, x0, y, dlDim)
+        if not sweep or sung <= 0.0 { return }
         // ② 已唱宽度：整字累加，正在唱的那个字按比例（这就是"平滑"的来源）
         float acc = 0.0
+        int n = dlCw.len()
         for 0 : n - 1 to i {
             float ci = _float(i)
             if ci + 1.0 <= sung {
@@ -542,10 +832,19 @@ extend pl.Player {
         rc.w = _int(x0 + acc)
         rc.h = DL_H
         r.setClipRect(rc.to_ptr())
-        for 0 : n - 1 to i {
-            r.drawText(dlF1, dlChars[i], x0 + dlCx[i], y0, #FFFFFFFF)
-        }
+        r.drawText(dlF1, text, x0, y, dlSung)      // 已唱色（可配 ✓）
         r.clearClip()
         rc.free()
+    }
+
+    // 画一颗右侧小按钮（齿轮 / 锁）：白底垫片（透明窗压在深浅壁纸上都看得清）+ 图标
+    //   hot = 鼠标停在上面 ⇒ 垫片更亮（"可点"反馈 ✓）
+    func dl_draw_btn(Renderer r, Ptr[u8] tex, float x, bool hot, float sz) {
+        if tex == null { return }
+        var[float, float](tw, th) = r.getTextureSize(tex)
+        if tw <= 0.0 or th <= 0.0 { return }
+        r.setColorFloat(1.0, 1.0, 1.0, if hot then 0.62 else 0.34)
+        r.fillRoundedRect(x - 4.0, DL_BTN_Y - 4.0, sz + 8.0, sz + 8.0, 8.0)
+        r.drawTextureFromTo(tex, 0.0, 0.0, tw, th, x, DL_BTN_Y, sz, sz)
     }
 }

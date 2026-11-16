@@ -83,6 +83,15 @@ export struct Settings {
     //   ⚠ 托盘不可用（非 Windows 拦截失败 / 创建失败）时**必须退回真退出** ——
     //     否则窗口藏了、托盘又点不出来，只能去任务管理器杀进程 ✗（判定见 tray_close_to_tray）
     bool close_to_tray = true
+    // ★ 2026-11-16：启动就**显示桌面歌词**（默认开 —— 用户要求"歌词默认显示"，并且可关）
+    //   为什么要设置项：桌面歌词是"浮在所有窗口之上"的小窗，不是每个人都想一开机就有
+    //   （多屏/录屏/专注场景会碍事）⇒ 给开关，默认开（用户原话：歌词默认显示 ✓）
+    bool lyric_on_start = true
+    // ★ 2026-11-16：桌面歌词配色（打包色 0xAARRGGBB；源码里用 `#RRGGBBAA` 字面量写更直观）
+    //   已唱 = 逐字扫过的部分（默认白） / 未唱 = 还没唱到的部分（默认灰）
+    //   改这些的地方：桌面歌词窗里那颗**齿轮**按钮（框架没有颜色对话框 ⇒ 自绘配色菜单 ✓）
+    int dl_c_sung = #FFFFFFFF
+    int dl_c_dim  = #A8A8A8FF
 }
 
 // 配置目录（平台判断只此一处）
@@ -172,6 +181,9 @@ export func load(): Settings {
         if m.has("muted") { s.muted = jsons.get_bool(m, "muted", s.muted) }
         // 老配置文件没有这个键 ⇒ 用结构默认（true = 收进托盘）✓
         if m.has("close_to_tray") { s.close_to_tray = jsons.get_bool(m, "close_to_tray", s.close_to_tray) }
+        if m.has("lyric_on_start") { s.lyric_on_start = jsons.get_bool(m, "lyric_on_start", s.lyric_on_start) }
+        if m.has("dl_c_sung") { s.dl_c_sung = jsons.get_int(m, "dl_c_sung", s.dl_c_sung) }
+        if m.has("dl_c_dim") { s.dl_c_dim = jsons.get_int(m, "dl_c_dim", s.dl_c_dim) }
     }
     return s
 }
@@ -204,7 +216,10 @@ export func save(Settings s): bool {
              embed_tag: s.embed_tag,
              vol: clamp_vol(s.vol),
              muted: s.muted,
-             close_to_tray: s.close_to_tray})
+             close_to_tray: s.close_to_tray,
+             lyric_on_start: s.lyric_on_start,
+             dl_c_sung: s.dl_c_sung,
+             dl_c_dim: s.dl_c_dim})
         return true
     } catch e {
         print("[settings] 写入失败：" + _str(e))

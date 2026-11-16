@@ -2007,6 +2007,28 @@ extend pl.Player {
         if steps == 20 and _env("ARIA_DL_RCLICK") != null {
             print("[dl] 探针：右键之后 on=" + _str(dl_is_on()) + "（应为 true = 窗口还开着）")
         }
+        // ⓪f-6 配色探针（ARIA_DL_CFG=1）：验"改色 → 真的改了 + 落盘 + 恢复默认"
+        //   （配色面板是**模态**对话框，无头没法点它 ⇒ 直接走它内部同一条函数 ✓）
+        if steps == 12 and _env("ARIA_DL_CFG") != null and dl_is_on() {
+            print("[dl] 探针：配色初值 sung=" + _str(dlyr.color_get_sung()) +
+                  " dim=" + _str(dlyr.color_get_dim()))
+            dlyr.color_apply_sung(#FF9EC4FF)          // 已唱 = 粉
+            dlyr.color_apply_dim(#6FE3FFFF)           // 未唱 = 青
+            print("[dl] 探针：改为 粉/青 后 sung=" + _str(dlyr.color_get_sung()) +
+                  " dim=" + _str(dlyr.color_get_dim()) +
+                  "（期望 " + _str(#FF9EC4FF) + " / " + _str(#6FE3FFFF) + "）")
+        }
+        if steps == 16 and _env("ARIA_DL_CFG") != null {
+            var sv = cfgset.load()          // 落盘核对：读回来必须也是改过的颜色
+            print("[dl] 探针：配置里 sung=" + _str(sv.dl_c_sung) + " dim=" + _str(sv.dl_c_dim) +
+                  " 落盘正确=" + _str(sv.dl_c_sung == #FF9EC4FF and sv.dl_c_dim == #6FE3FFFF))
+        }
+        if steps == 20 and _env("ARIA_DL_CFG") != null {
+            dlyr.color_reset()
+            var sv2 = cfgset.load()
+            print("[dl] 探针：恢复默认后 sung=" + _str(dlyr.color_get_sung()) +
+                  " 配置=" + _str(sv2.dl_c_sung) + "（期望白 " + _str(#FFFFFFFF) + "）")
+        }
         // ⓪d 歌词页探针（ARIA_LYRIC=N）：第 N 拍进歌词页（只切页，不碰播放 ✓）
         if lyricAt > 0 and steps == lyricAt {
             lyricAt = 0
@@ -2020,12 +2042,17 @@ extend pl.Player {
             //   ⇒ 不依赖网络也能验"居中 / 当前行放大 / 逐字扫光 / 缓动滚动" ✓
             //   ⚠ 必须放在 open_lyrics 之后：进页面会 request_lyric()，它会把 lrcData 清空 ✗
             var lf = _env("ARIA_LYFAKE")
-            if lf != null and _int(_str(lf)) > 0 {
+            // ⚠ 用 `_float` 解析，别用 `_int`：这个值现在可以带小数（= 假进度秒数）✓
+            float lfPos = if lf != null then _float(_str(lf)) else 0.0
+            if lf != null and lfPos > 0.0 {
                 // 40 行 × 5 秒、每字 0.4 秒：形状与酷我 lrcx 一致（生成函数在 lib/probes.leno ✓）
                 lyric.set_text(probe.fake_lyric(40, 5, 400))
                 lyric.sid = nowSid
                 lyric.fakeOn = true               // 忽略后台回信，别把假歌词覆盖掉 ✓
-                pos = 102.2                       // 落在第 6 个字的中间 ⇒ 能看到"字内渐变" ✓
+                // ★ 2026-11-16：ARIA_LYFAKE 的**数值**就当假进度（秒）用（>1 才生效）——
+                //   验"两排里哪一排在扫光"时要能指定落在第几句：
+                //     102.2 ⇒ 第 20 句（偶数 ⇒ 上排扫）、107.2 ⇒ 第 21 句（奇数 ⇒ 下排扫）✓
+                pos = if lfPos > 1.0 then lfPos else 102.2
                 rebuild_content()
                 print("[lyric] 已造假歌词（40 行 / 逐字）pos=" + _str(pos))
             }

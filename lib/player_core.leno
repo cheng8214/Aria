@@ -340,6 +340,10 @@ extend pl.Player {
     //      不能放在 win.run 之前直接调 —— 模态窗要求主循环已在跑，否则会立刻返回。
     acc.verify_remote()
     win.addTimerOnce(300, func() { enforce_login() })
+    // ★ 2026-11-16（用户要求）：默认就显示桌面歌词（设置 → 常规 里可关，默认开）
+    //   必须**等主循环起来**：`dl_open` 有 `isRunLoopActive()` 守卫，过早调用只是静默失败 ✗
+    //   900ms = 主窗口 + 登录窗（未登录时）先出现，歌词窗别抢在最前面 ✓
+    win.addTimerOnce(900, func() { dl_auto_open() })
 
     win.run(func(Event ev): bool { return on_event(ev) },
                 func(Renderer r) { paint_bg(r) })

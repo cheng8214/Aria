@@ -250,16 +250,21 @@ extend pl.Player {
             sf_ck(trayMenu.isOpen(), "菜单可弹出")
             return
         }
-        // 第 6 拍：点「桌面歌词」⇒ 桌面歌词窗开；第 8 拍再点 ⇒ 关（走的是真实 toggle 路径 ✓）
+        // 第 6/8 拍：点「桌面歌词」⇒ **开关翻转**（走真实 toggle 路径 ✓）
+        //   ⚠ 断言只能写"翻转"，不能写死"变成开 / 变成关"：启动时桌面歌词可能
+        //     已经按设置（lyric_on_start，默认开）自动打开了 ⇒ 写死就会误报 FAIL ✗
+        //     （2026-11-16 实测踩到：加了"启动即显示"之后这两条断言全红 ✓）
         if sfStep == 6 {
+            bool before = dl_is_on()
             trayMenu.clickItem(MI_LYRIC)
-            sf_ck(dl_is_on(), "菜单「桌面歌词」⇒ 小窗打开")
+            sf_ck(dl_is_on() != before, "菜单「桌面歌词」⇒ 开关翻转（前=" + _str(before) + "）")
             return
         }
         if sfStep == 8 {
-            tray_sync_menu()                       // 勾选态应已变成 true（跟着真实状态走 ✓）
+            bool before2 = dl_is_on()
+            tray_sync_menu()                       // 勾选态应已跟着真实状态走 ✓
             trayMenu.clickItem(MI_LYRIC)
-            sf_ck(not dl_is_on(), "再点「桌面歌词」⇒ 小窗关闭")
+            sf_ck(dl_is_on() != before2, "再点「桌面歌词」⇒ 又翻回来（前=" + _str(before2) + "）")
             return
         }
         // 第 10/12 拍：隐藏 → 显示（窗口真的藏了也不会退出进程 ⇒ 托盘还在跑 ✓）
