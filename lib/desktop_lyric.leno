@@ -27,7 +27,7 @@ import strings
 import "./ui_kit.leno" as ui            // ui.ico()：锁图标的绝对路径（单文件打包后 res_dir ✓）
 import "./settings.leno" as cfgset      // 读「启动就显示桌面歌词」开关（设置 → 常规 ✓）
 use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode,
-          Button, Label, VBox, HBox, TitleBar)
+          Button, Label, VBox, HBox, TitleBar, Panel)
 use cfgset.Settings            // 歌词配色存在 Settings 里（dl_c_sung / dl_c_dim ✓）
 use core.SDL_Rect                       // 逐字扫光的裁剪矩形（setClipRect 收 Ptr[u8]）
 
@@ -294,97 +294,71 @@ extend pl.Player {
     func dl_hit_gear(): bool { return dl_hit_btn(0) }
 
     // ==================== 歌词配色（★ 2026-11-16 用户要求）====================
-    // 框架**没有颜色对话框**（查过 LenoSDL3：既没有 color picker 控件，也没有系统色板封装；
-    //   而 Windows 的 ChooseColor / Linux 的 GTK 色板都不跨平台 ✗）⇒ **自己画一个**：
-    //   普通对话框窗口 + 两排色块按钮（全用框架控件 ⇒ 跨平台、样式与应用一致 ✓）
-    //   ⚠ 为什么不用 PopMenu 菜单：实测它 `show()` 之后**一失焦就自己 hide()**
-    //     （见 sdl_popmenu 的 process：`isWindowFocusLost ⇒ hide`）⇒ 从歌词窗弹出的菜单
-    //     还没画出来就没了（日志 open=true，屏幕空白 ✗）⇒ 改成正经对话框，可靠得多 ✓
-    // 色板：8 个常用色（压在深浅壁纸上的歌词都读得清）；加色只改这两行 ✓
-    func dlPalName(): Array[string] {
-        return ["白", "灰", "粉", "黄", "青", "绿", "紫", "橙"]
-    }
-    func dlPalCol(): Array[Color] {
-        return [#FFFFFFFF, #A8A8A8FF, #FF9EC4FF, #FFD84AFF,
-                #6FE3FFFF, #7CE38BFF, #C79BFFFF, #FFA65CFF]
-    }
-
-    func dl_color_name(Color c): string {
-        Array[Color] pc = dlPalCol()
-        Array[string] pn = dlPalName()
-        for 0 : pc.len() - 1 to i {
-            if pc[i] == c { return pn[i] }
-        }
-        return "自定义"
-    }
-
-    // 调色板里的一颗色块按钮：点一下就**立即生效 + 落盘**（不设"确定"多一步 ✓）
-    //   slot：1 = 已唱色 / 2 = 未唱色；curL 是两行"当前颜色"标签（单元素数组 ⇒ 闭包能改到 ✓）
-    func dl_make_swatch(Color c, int slot, Array[Label] curL): Button {
-        Button b = SDL3.createButton({w: 34, h: 34, radius: 8, padding: 0.0, shadow: false,
-                                     bg_color: c, hover_color: SDL3.brighten(c, 26),
-                                     border: true, border_color: #00000044})
-        string nm = dl_color_name(c)
-        b.set_tip("用「" + nm + "」")
-        b.on_click(func() {
-            if slot == 1 {
-                color_apply_sung(c)
-                if curL.len() >= 1 { curL[0].set_text("已唱：" + nm) }
-            } else {
-                color_apply_dim(c)
-                if curL.len() >= 2 { curL[1].set_text("未唱：" + nm) }
-            }
-            SDL3.markFrameRedraw()
-        })
-        return b
-    }
-
-    // 配色对话框（模态）：两排色块 + 当前颜色 + 恢复默认 / 关闭
+    // 面板本身只管"两行预览 + 两个选择按钮"，**选色用框架的 SDL3.pickColor**
+    //   （当初就是因为这里没现成控件才现画的；现在反哺进 LenoSDL3 了，应用层不再自己画色板 ✓）
+    // ⚠ 为什么不用 PopMenu 菜单：实测它 `show()` 之后**一失焦就自己 hide()**
+    //   （见 sdl_popmenu 的 process：`isWindowFocusLost ⇒ hide`）⇒ 从歌词窗弹出的菜单还没画出来就没了 ✗
     func dl_cfg_show() {
         if not SDL3.isRunLoopActive() {
             SDL3.toast("配色面板打不开（主循环还没起来）")
             return
         }
-        int dw = 396
-        int dh = 286
+        int dw = 420
+        int dh = 232
         var dlg = SDL3.createDialogWindow({title: "桌面歌词 · 配色", w: dw, h: SDL3.DIALOG_TB_H + dh})
         TitleBar tb = SDL3.dialogTitleBar(dlg, "桌面歌词 · 配色")
-        var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 12, spacing: 6})
+        var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 12, spacing: 8})
         dlg.setRootAt(root, 0, tb.get_h())
 
-        // 两行"当前颜色"标签先建好（色块回调要改它们 ⇒ 用数组按引用捕获 ✓）
-        Array[Label] curL = []
-        Label curA = SDL3.dialogLabel("已唱：" + dl_color_name(dlSung), 12)
-        Label curB = SDL3.dialogLabel("未唱：" + dl_color_name(dlDim), 12)
-        curL.add(curA)
-        curL.add(curB)
+        // 两个色块预览（点按钮选完色后要就地变 ⇒ 用变量持有 Panel ✓）
+        Panel pvA = SDL3.createPanel({x: 0, y: 0, w: 130, h: 44, radius: 10,
+                                      bg_color: dlSung, border: true, border_color: pl.C_LINE})
+        Panel pvB = SDL3.createPanel({x: 0, y: 0, w: 130, h: 44, radius: 10,
+                                      bg_color: dlDim, border: true, border_color: pl.C_LINE})
 
-        Array[Color] pc = dlPalCol()
-        root.add(SDL3.createLabel({text: "已唱颜色（逐字扫过的部分）", font_size: 13}), {grow: 0, shrink: 0, align: 0})
-        HBox rowA = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 38, pad_x: 0, pad_y: 2, spacing: 8})
-        for 0 : pc.len() - 1 to i {
-            rowA.add(dl_make_swatch(pc[i], 1, curL), {grow: 0, shrink: 0, basis: 34})
-        }
-        root.add(rowA, {grow: 0, shrink: 0})
-        root.add(curA, {grow: 0, shrink: 0, align: 0})
+        Button bA = SDL3.createButton({w: 96, h: 30, text: "选择…", type: "dark", font_size: 13})
+        Button bB = SDL3.createButton({w: 96, h: 30, text: "选择…", type: "dark", font_size: 13})
+        bA.set_tip("打开系统无关的自绘调色盘（色板 + RGBA 滑杆）")
+        bB.set_tip("打开系统无关的自绘调色盘（色板 + RGBA 滑杆）")
 
-        root.add(SDL3.createLabel({text: "未唱颜色（还没唱到的部分）", font_size: 13}), {grow: 0, shrink: 0, align: 0})
-        HBox rowB = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 38, pad_x: 0, pad_y: 2, spacing: 8})
-        for 0 : pc.len() - 1 to i {
-            rowB.add(dl_make_swatch(pc[i], 2, curL), {grow: 0, shrink: 0, basis: 34})
-        }
-        root.add(rowB, {grow: 0, shrink: 0})
-        root.add(curB, {grow: 0, shrink: 0, align: 0})
+        HBox rowA = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 46, pad_x: 0, pad_y: 0, spacing: 10})
+        rowA.add(SDL3.createLabel({text: "已唱（逐字扫过）", font_size: 13}), {grow: 0, shrink: 0, basis: 132, align: 1})
+        rowA.add(pvA, {grow: 0, shrink: 0, basis: 130, align: 1})
+        rowA.add(bA, {grow: 0, shrink: 0, basis: 96, align: 1})
+        root.add(rowA, {grow: 0, shrink: 0, align: 0})
 
-        root.add(SDL3.dialogLabel("点色块立即生效并写进配置（启动时自动套用）", 11), {grow: 0, shrink: 0, align: 0})
+        HBox rowB = SDL3.createHBox({x: 0, y: 0, w: dw - 36, h: 46, pad_x: 0, pad_y: 0, spacing: 10})
+        rowB.add(SDL3.createLabel({text: "未唱（还没唱到）", font_size: 13}), {grow: 0, shrink: 0, basis: 132, align: 1})
+        rowB.add(pvB, {grow: 0, shrink: 0, basis: 130, align: 1})
+        rowB.add(bB, {grow: 0, shrink: 0, basis: 96, align: 1})
+        root.add(rowB, {grow: 0, shrink: 0, align: 0})
+
+        root.add(SDL3.dialogLabel("改完立即生效并写进配置（启动时自动套用）", 11), {grow: 0, shrink: 0, align: 0})
         root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
 
         Button rst = SDL3.createButton({w: 96, h: 30, text: "恢复默认", type: "dark", font_size: 13})
         Button cls = SDL3.createButton({w: 90, h: 30, text: "关闭", type: "primary", font_size: 13})
+
+        // ⚠ 回调是**第二个形参**（不是塞进 Dict）：`opts.get(...) as func(Color):void` 恒为 null
+        //   ⇒ 那样点确定毫无反应（"选择了没用"，2026-11-16 实测 ✓）
+        bA.on_click(func() {
+            SDL3.pickColor({color: dlSung, title: "已唱颜色"}, func(Color c) {
+                color_apply_sung(c)
+                pvA.set_bg_color(c)
+                SDL3.markFrameRedraw()
+            })
+        })
+        bB.on_click(func() {
+            SDL3.pickColor({color: dlDim, title: "未唱颜色"}, func(Color c) {
+                color_apply_dim(c)
+                pvB.set_bg_color(c)
+                SDL3.markFrameRedraw()
+            })
+        })
         rst.on_click(func() {
             color_reset()
-            curA.set_text("已唱：" + dl_color_name(dlSung))
-            curB.set_text("未唱：" + dl_color_name(dlDim))
+            pvA.set_bg_color(dlSung)
+            pvB.set_bg_color(dlDim)
             SDL3.markFrameRedraw()
         })
         cls.on_click(func() { dlg.requestClose() })
