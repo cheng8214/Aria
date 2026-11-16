@@ -54,6 +54,8 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     Array[bool] dlLyric = [cur.dl_lyric]
     Array[bool] dlCover = [cur.dl_cover]
     Array[bool] embTag = [cur.embed_tag]
+    // ★ 2026-11-16：点 ✕ 是"收进托盘"还是"退出"（默认收进托盘 —— 不然托盘没意义 ✓）
+    Array[bool] closeTray = [cur.close_to_tray]
 
     // ==================== Tab 容器 ====================
     // Tab 的 `bg_color` 默认取 `theme.bg`（纯白），
@@ -194,6 +196,14 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
 
     tabs.addToPage(0, SDL3.dialogLabel("默认缓存目录：" + defaultCache, 11), 0, 208)
     tabs.addToPage(0, SDL3.dialogLabel("配置文件：" + cfg.store_path(), 11), 0, 230)
+
+    // ---- 关闭按钮行为（★ 2026-11-16 用户要求：默认**收进托盘**）----
+    CheckBox ckCloseTray = SDL3.createCheckBox({text: "点窗口关闭按钮时收进托盘（不退出程序）",
+                                               checked: cur.close_to_tray, box: 16, gap: 8, font_size: 12.5})
+    ckCloseTray.set_tip("勾着：✕ 只是隐藏窗口，程序在托盘里继续放歌；"
+                        + "取消勾选：✕ 直接退出。要退出也可以右键托盘图标 →「退出」")
+    tabs.addToPage(0, ckCloseTray, 0, 258)
+    tabs.addToPage(0, SDL3.dialogLabel("托盘不可用时（非 Windows 拦不到托盘点击）这里即使勾着也会直接退出 —— 不会把窗口藏起来让你找不到 ✓", 11), 0, 284)
 
     // ==================== 页 1：下载 ====================
     tabs.addToPage(1, SDL3.createLabel({text: "下载优先格式（对新加入的下载任务生效）", font_size: 13}), 0, 20)
@@ -382,6 +392,12 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
                                else "不再附带封面图（点「保存」才生效）")
         SDL3.markFrameRedraw()
     })
+    ckCloseTray.on_change(func(bool on) {
+        closeTray[0] = on
+        note.set_text(if on then "点 ✕ 收进托盘（点「保存」才生效）"
+                               else "点 ✕ 直接退出程序（点「保存」才生效）")
+        SDL3.markFrameRedraw()
+    })
     ckEmbed.on_change(func(bool on) {
         embTag[0] = on
         note.set_text(if on then "下载后会改写音频文件写入封面/歌词（点「保存」才生效）"
@@ -419,6 +435,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
         s.dl_lyric = dlLyric[0]
         s.dl_cover = dlCover[0]
         s.embed_tag = embTag[0]
+        s.close_to_tray = closeTray[0]
         // ★ 账号页的服务端地址也一起落盘：它不属于 Settings，只改 account.json 的 base
         //   （token / 用户名不动 ⇒ 换地址后不会把登录态弄丢 ✓）
         acc.Account aStore = acc.load()

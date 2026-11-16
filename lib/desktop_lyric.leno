@@ -17,12 +17,14 @@
 //     不用 core.getGlobalMouse（那要 import 包内模块，而且它的多返回值在符号表里是 Dict，
 //     `var[int,int](x,y)` 解构会报"要求 Array 实际 Dict"）。SDL 在按下时会自动 capture，
 //     鼠标移出窗口仍会持续发 motion（坐标可为负/超出），所以拖出边界也没问题 ✓
-//   · 关窗：右键 / ESC；主窗口退出时必须一起关，否则主循环要等所有窗口关完才返回 ✗
+//   · 关窗：ESC / 主界面那颗「歌词」按钮（★ 2026-11-16 用户要求：**右键不再关窗**，见 dl_event）；
+//     主窗口退出时必须一起关，否则主循环要等所有窗口关完才返回 ✗
 import "SDL3" as SDL3
 import "sdl_core" as core               // 只要一个 getGlobalMouse（拖动必须用**屏幕**坐标 ✓）
 import "./player.leno" as pl
 import "./page_lyric.leno" as plyr      // 借 request_lyric（同一 struct 的扩展方法，要 import 才可见 ✓）
 import strings
+import "./ui_kit.leno" as ui            // ui.ico()：锁图标的绝对路径（单文件打包后 res_dir ✓）
 use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode)
 use core.SDL_Rect                       // 逐字扫光的裁剪矩形（setClipRect 收 Ptr[u8]）
 
@@ -32,6 +34,16 @@ const int DL_W = 920
 const int DL_H = 96
 const float DL_F1 = 30.0          // 当前句字号
 const float DL_F2 = 17.0          // 下一句字号
+// ★ 2026-11-16：锁按钮（左上角）—— 源图 48×48（images/icons/unlock.png）画成 24
+//   · 只在**鼠标移进窗口**时显形（平时是纯歌词，不多占一块地方 ✓）
+//   · 点它 = 上锁 ⇒ 整窗鼠标穿透（记住位置、不被误拖误点）
+const float DL_LOCK_X = 6.0
+const float DL_LOCK_Y = 6.0
+const float DL_LOCK_SZ = 24.0
+// 命中区比图标大一圈（24 的图在 96 高的条上太小，容易点不中 ✓）
+const float DL_LOCK_PAD = 5.0
+// 首次摆位时离**可用区底边**（= 任务栏上沿）留几像素：完全贴着看着压住了，留一点呼吸 ✓
+const int DL_GAP = 8
 
 Window dlWin = null
 bool dlOn = false
@@ -55,10 +67,56 @@ int dlGx0 = 0                     // 按下时的**屏幕**鼠标坐标
 int dlGy0 = 0
 int dlPosX0 = 0                   // 按下时的窗口位置
 int dlPosY0 = 0
+// 窗口位置（虚拟桌面坐标）。初值只是**兜底**：首次打开会按"主窗口所在那块屏"的可用区
+// 重新算（居中 + 贴任务栏上方，见 dl_place_default）；之后用户拖过就用拖的位置 ✓
 int dlPosX = 240
 int dlPosY = 520
+bool dlPlaced = false            // 是否已按屏幕算过默认位置（算过之后不再自动挪 ✓）
 // 背景不透明度（0 = 纯透明只剩歌词 / 1 = 完整半透明底）—— 鼠标移入淡入、移出淡出 ✓
 float dlBgA = 0.0
+// ★ 2026-11-16（用户要求）：**锁定** —— 上锁后整窗鼠标穿透（`Window.setClickThrough`，
+//   走 Win32 的 WS_EX_TRANSPARENT，见 LenoSDL3 的 sdl_clickthrough.leno）。
+//   ⚠ 穿透 = 这个窗口**收不到任何鼠标事件**（连悬停都没有）⇒ 锁上以后
+//     拖不动、窗口里任何东西（含锁图标）都点不到 ⇒ **唯一能解开的是主界面那颗「歌词」按钮**
+//     （底栏 / 歌词页的「词」按钮都走 toggle_desktop_lyric ✓）。
+//   ⚠ 所以绝不能在锁定状态下让 toggle 直接"关窗"：那样用户再打开又是一个可拖的窗口，
+//     但状态是乱的（穿透位没清）⇒ 现在先解锁、再关 ✓
+bool dlLocked = false
+// 锁图标纹理（48×48 源图画成 24）
+//   ⚠ 不要自己 destroyTexture：纹理由**创建它的 renderer** 拥有，窗口一销毁 renderer
+//     会连带释放 ⇒ 这里只把指针置 null（置 null 的时机 = 建窗 / 关窗，两处都在下面 ✓）
+Ptr[u8] dlLockTex = null
+// 鼠标这一帧是不是停在锁图标上（画高亮用；判定在 dl_paint 里做，事件那边单独算 ✓）
+bool dlLockHot = false
+// 底栏那颗按钮当前画的是哪一态（0 = 关 / 1 = 开 / 2 = 锁）—— 只在变化时改，别每拍 set_image
+//   （set_image 会重建纹理，每 200ms 一次是白烧 ✓）
+int dlUiState = -1
+
+// 自测用：穿透位**真的**落到窗口上了吗（反查 Win32 样式位，不是信我们自己的 bool ✓）
+export func click_through_now(): bool {
+    if not dlOpen { return false }
+    return dlWin.isClickThrough()
+}
+
+// 自测用：在歌词窗**正中间**注入一次右键（验"右键不再关窗"这条，2026-11-16 ✓）
+export func probe_right_click(): bool {
+    if not dlOpen { return false }
+    return SDL3.testRightClickAt(dlWin.getID(), _float(DL_W) / 2.0, _float(DL_H) / 2.0)
+}
+// 上锁的**唯一实现**（模块级：Player 方法和自测探针都走它 ⇒ 验的就是线上那条路 ✓）
+//   返回：0 = 已上锁 / 1 = 本平台不支持（拿不到 HWND，或非 Windows）/ 2 = 窗没开、无需锁
+export func lock_now(): int {
+    if not dlOpen { return 2 }
+    if dlLocked { return 0 }
+    if not dlWin.setClickThrough(true) { return 1 }
+    dlLocked = true
+    // 拖动状态必须一起清：穿透前若正按着鼠标，`dlDrag` 会一直是 true ⇒
+    // 解锁后第一次移动鼠标就把窗口"粘"到光标上（按下时的基准坐标早过期了 ✗）
+    dlDrag = false
+    dlMoved = false
+    dlLockHot = false
+    return 0
+}
 // 当前句的逐字排版缓存（换句才重建：每字量一次宽）
 string dlCacheText = ""
 Array[string] dlChars = []
@@ -71,18 +129,121 @@ string dlShotPath = ""
 bool dlShotDone = false
 
 extend pl.Player {
-    // 歌词页那颗「词」按钮用：当前是不是开着
+    // 桌面歌词：开着吗 / 锁着吗（主界面按钮、探针都读这两个 ✓）
     func dl_is_on(): bool { return dlOn and dlOpen }
+    func dl_is_locked(): bool { return dlLocked and dlOpen }
 
-    // 开/关
+    // 开 / 关 / 解锁 —— **三态**（底栏那颗「歌词」和歌词页的「词」共用这一个入口）
+    //   ① 没开 ⇒ 打开（默认可拖动；关窗 = ESC 或再点一次这颗按钮）
+    //   ② 已开且已锁 ⇒ **先解锁**：锁上后小窗整窗鼠标穿透，它自己收不到任何事件，
+    //      这里就是唯一的解锁入口（直接关掉再开也行，但会闪一下、还得多点一次 ⇒ 解锁更顺手 ✓）
+    //   ③ 已开未锁 ⇒ 关闭
     func toggle_desktop_lyric() {
-        if dlOn or dlOpen {
-            dl_request_close()
+        if not dl_is_on() {
+            dlOn = true
+            dl_open()
+            if not dl_is_on() {
+                dlOn = false
+                SDL3.toast("桌面歌词打不开（当前环境不支持多窗口）")
+                return
+            }
+            SDL3.toast("桌面歌词已打开 · 可拖动；左上角锁图标可上锁")
             return
         }
-        dlOn = true
-        dl_open()
-        if not dl_is_on() { dlOn = false }
+        if dl_is_locked() {
+            dl_unlock()
+            SDL3.toast("桌面歌词已解锁 · 又能拖动了")
+            return
+        }
+        dl_request_close()
+        SDL3.toast("桌面歌词已关闭")
+    }
+
+    // 上锁：整窗鼠标穿透（`Window.setClickThrough` → WS_EX_TRANSPARENT）
+    //   ⇒ 之后这个窗口**收不到任何鼠标事件**：拖不动、窗口里任何东西都点不到（含锁图标）
+    //   ⚠ 拿不到原生句柄的平台（非 Windows / dummy 视频驱动）会返回 false ⇒ **如实提示**，不假装成功 ✓
+    func dl_lock() {
+        int rc = lock_now()
+        if rc == 1 { SDL3.toast("这个平台不支持锁定桌面歌词（穿透目前只有 Windows）"); return }
+        if rc != 0 { return }
+        SDL3.toast("桌面歌词已锁定 · 鼠标已穿透；点底栏「歌词」按钮解锁")
+        SDL3.markFrameRedraw()
+    }
+
+    func dl_unlock() {
+        if not dlLocked { return }
+        if dlOpen { dlWin.setClickThrough(false) }
+        dlLocked = false
+        dlDrag = false
+        dlMoved = false
+        SDL3.markFrameRedraw()
+    }
+
+    // 鼠标是否停在锁图标上（窗口坐标 = 屏幕坐标 − 自己记的窗口位置 ✓）
+    func dl_hit_lock(): bool {
+        var[int, int](gx, gy) = core.getGlobalMouse()
+        float lx = _float(gx - dlPosX)
+        float ly = _float(gy - dlPosY)
+        return lx >= DL_LOCK_X - DL_LOCK_PAD and lx <= DL_LOCK_X + DL_LOCK_SZ + DL_LOCK_PAD and
+               ly >= DL_LOCK_Y - DL_LOCK_PAD and ly <= DL_LOCK_Y + DL_LOCK_SZ + DL_LOCK_PAD
+    }
+
+    // 每拍对一次账：小窗可能被它**自己**关掉（ESC），主界面必须跟上 ✓
+    //   ⚠ 只在状态**变了**才动图标 —— set_image 会重建纹理，200ms 一次是白烧 ✓
+    func sync_dl_bar_state() {
+        if barLyBtn.get_w() <= 0.0 { return }
+        int st = if not dl_is_on() then 0 else if dl_is_locked() then 2 else 1
+        if st != dlUiState { sync_dl_bar_btn() }
+    }
+
+    // 底栏那颗按钮的图标 / 提示语跟着三态走（`barLyBtn` 还没建时 get_w() = 0 ⇒ 直接跳过 ✓）
+    func sync_dl_bar_btn() {
+        if barLyBtn.get_w() <= 0.0 { return }
+        int st = if not dl_is_on() then 0 else if dl_is_locked() then 2 else 1
+        dlUiState = st
+        barLyBtn.set_image(ui.ico(if st == 2 then "lock.png" else "lyrics.png"))
+        barLyBtn.set_tip(if st == 0 then "显示桌面歌词"
+                         else if st == 1 then "关闭桌面歌词"
+                         else "桌面歌词已锁定 · 点一下解锁（鼠标已穿透）")
+        // 开着就染主题粉（关掉还原透明）—— 一眼看出"它现在是开的" ✓
+        barLyBtn.set_bg_color(if st == 0 then pl.C_TRANS else pl.C_ACC_SOFT)
+        SDL3.markFrameRedraw()
+    }
+
+    // ==================== 摆位（★ 2026-11-16 用户要求：默认居中、贴任务栏上方）====================
+    // 为什么要"反查显示器"：多屏时虚拟桌面是拼起来的，副屏在主屏左边/上边就是**负坐标**，
+    //   写死 (240,520) 在副屏布局下可能正好落在两屏之间的缝里、或者干脆跑到屏幕外 ✗
+    //   做法：拿**主窗口中心**去问"这个点属于哪块屏"，再取那块屏的**可用区**（已扣任务栏）
+    //   ⇒ 主窗在副屏，歌词就落副屏；任务栏在上/下/左/右都不会被压住 ✓
+    // ⚠ 取不到可用区（dummy 视频驱动 / 显示器刚拔掉）⇒ **什么都不动**，用旧坐标兜底（别算出屏幕外 ✗）
+    func dl_place_default() {
+        var sz = win.getSize()
+        var[int, int](wx, wy) = win.getPosition()
+        int cx = wx + _int(_float(sz.w) / 2.0)
+        int cy = wy + _int(_float(sz.h) / 2.0)
+        var[int, int, int, int](ux, uy, uw, uh) = SDL3.getDisplayUsableAt(cx, cy)
+        if uw <= 0 or uh <= 0 { return }
+        int x = ux + (uw - DL_W) / 2                     // 水平居中
+        if x < ux { x = ux }
+        if x + DL_W > ux + uw { x = ux + uw - DL_W }     // 屏比窗还窄 ⇒ 贴着左/右边（别溢出）
+        int y = uy + uh - DL_H - DL_GAP                  // 底边 = 可用区底边 − 一点呼吸
+        if y < uy { y = uy }
+        dlPosX = x
+        dlPosY = y
+        print("[dl] 摆位：主窗中心(" + _str(cx) + "," + _str(cy) + ") 所在屏可用区 " +
+              _str(ux) + "," + _str(uy) + " " + _str(uw) + "x" + _str(uh) +
+              " ⇒ @ (" + _str(dlPosX) + "," + _str(dlPosY) + ")")
+    }
+
+    // 已经摆过（拖过 / 上次开过）⇒ 只在**跑到屏幕外**时拉回来
+    //   （改分辨率、拔掉副屏之后，原来的坐标可能已经没有屏幕了 ✓）
+    func dl_clamp_on_screen() {
+        var[int, int, int, int](ux, uy, uw, uh) = SDL3.getDisplayUsableAt(dlPosX + DL_W / 2, dlPosY + DL_H / 2)
+        if uw <= 0 or uh <= 0 { return }
+        if dlPosX < ux { dlPosX = ux }
+        if dlPosX + DL_W > ux + uw { dlPosX = ux + uw - DL_W }
+        if dlPosY < uy { dlPosY = uy }
+        if dlPosY + DL_H > uy + uh { dlPosY = uy + uh - DL_H }
     }
 
     func dl_open() {
@@ -99,13 +260,28 @@ extend pl.Player {
             return
         }
         dlWin = w
+        // 新窗口一律从"未锁定"开始：
+        //   · 穿透位显式清一遍（窗口是新的，但状态变量可能是上一轮留下的）
+        //   · 锁图纹理是**旧 renderer** 的 ⇒ 只置 null（旧 renderer 已随旧窗口销毁 ⇒ 纹理由它释放 ✓）
+        dlLocked = false
+        dlLockHot = false
+        dlLockTex = null
+        w.setClickThrough(false)
         w.setAlwaysOnTop(true)                     // flags 里已带，双保险（有的 WM 只认运行时调用）
         var sp = _env("ARIA_DL_SHOT")
         if sp != null and _str(sp) != "" {
             dlShotPath = _str(sp)
             dlShotDone = false
         }
-        w.setPosition(dlPosX, dlPosY)              // 记住上次位置（首次是默认值，用户拖一次就好）
+        // 摆位：**首次**按"主窗口所在那块屏"居中贴任务栏（见 dl_place_default ✓）；
+        //   之后用记住的位置（用户拖过就以拖的为准），只在跑到屏幕外时拉回来
+        if not dlPlaced {
+            dl_place_default()
+            dlPlaced = true
+        } else {
+            dl_clamp_on_screen()
+        }
+        w.setPosition(dlPosX, dlPosY)
         // 50ms 一拍：播放位置是主线程在推进的，这里只要**请求重绘**（渲染回调里读最新值 ✓）
         // ★ 拖动期间**不主动请求重绘**：框架一帧要渲所有窗口（主窗口那页很重），
         //   拖拽时白白全量重绘会把跟手度拖垮 ⇒ 位置交给 setPosition，松手再补一帧 ✓
@@ -123,6 +299,9 @@ extend pl.Player {
     // 请求关闭：走 requestClose ⇒ dl_event 收到 window-close 后返回 false，框架负责销毁 ✓
     func dl_request_close() {
         dlOn = false
+        // 关窗前先把锁定态清掉（主界面按钮要立刻回到"关"；穿透位随窗口销毁一起没了 ✓）
+        dlLocked = false
+        dlLockHot = false
         if dlOpen {
             dlWin.requestClose()
         }
@@ -133,6 +312,9 @@ extend pl.Player {
             dlOpen = false
             dlWin = null
             dlOn = false
+            dlLocked = false
+            dlLockHot = false
+            dlLockTex = null            // 纹理随 renderer 一起没了 ⇒ 只断引用，别 destroy ✓
             return false
         }
         if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
@@ -140,11 +322,19 @@ extend pl.Player {
             return true
         }
         if ev.isMouseButtonDown() {
-            if ev.mouseButton() == 3 {                 // 右键 ⇒ 关（小窗没必要弹菜单）
-                dl_request_close()
+            // ★ 2026-11-16（用户要求）：**右键不再关窗** —— 拖动/调位置时经常顺手按右键，
+            //   一下就把它关了，太容易误触。现在右键什么都不做（事件吞掉，别传下去）。
+            //   关窗只剩两条路：ESC / 主界面那颗「歌词」按钮（和锁定时的解锁入口同一颗 ✓）
+            if ev.mouseButton() == 3 {
                 return true
             }
             if ev.mouseButton() == 1 {
+                // ★ 锁图标优先：命中就**上锁**，不进入拖动
+                //   （不先判的话，点锁图标的这一下会同时把 dlDrag 打开 ⇒ 窗口跟着光标走 ✗）
+                if not dlLocked and dl_hit_lock() {
+                    dl_lock()
+                    return true
+                }
                 dlDrag = true
                 dlMoved = false
                 // ★ 用**屏幕**坐标打基准（相对窗口坐标会随窗口移动抵消 ⇒ 追不上光标 ✗）
@@ -225,12 +415,39 @@ extend pl.Player {
         var[int, int](gx, gy) = core.getGlobalMouse()
         bool hover = dlDrag or (gx >= dlPosX and gx < dlPosX + DL_W and
                                 gy >= dlPosY and gy < dlPosY + DL_H)
-        float tgt = if hover then 1.0 else 0.0
+        // 锁定后**不再显背景**：此时鼠标穿透，任何"悬停效果"都只是噪音（纯歌词最干净 ✓）
+        float tgt = if dlLocked then 0.0 else if hover then 1.0 else 0.0
         dlBgA = dlBgA + (tgt - dlBgA) * 0.35          // 指数逼近 ⇒ 淡入淡出约 4~6 帧（50ms/帧）
         if dlBgA < 0.02 { dlBgA = tgt }               // 收敛到端点，免得一直"差一点"
         if dlBgA > 0.02 {
             r.setColorFloat(0.05, 0.05, 0.07, 0.72 * dlBgA)
             r.fillRoundedRect(2.0, 2.0, _float(DL_W) - 4.0, _float(DL_H) - 4.0, 20.0)
+        }
+
+        // ②b 锁按钮（images/icons/unlock.png）：**未锁定 + 鼠标在窗内**才出现 ——
+        //   平时是纯歌词（不多一块方皮），鼠标一进来就见到"可以上锁" ✓
+        //   ⚠ 悬停判定用**全局鼠标**自己算（窗口拿不到 hover 事件也照样准 ✓）
+        dlLockHot = false
+        if not dlLocked and dlBgA > 0.05 {
+            float lx = _float(gx - dlPosX)
+            float ly = _float(gy - dlPosY)
+            dlLockHot = lx >= DL_LOCK_X - DL_LOCK_PAD and lx <= DL_LOCK_X + DL_LOCK_SZ + DL_LOCK_PAD and
+                        ly >= DL_LOCK_Y - DL_LOCK_PAD and ly <= DL_LOCK_Y + DL_LOCK_SZ + DL_LOCK_PAD
+            // 懒加载：纹理绑在**本窗 renderer** 上 ⇒ 窗口重建后由 dl_open 置 null 重新加载 ✓
+            if dlLockTex == null {
+                dlLockTex = SDL3.loadImageTexture(r.handle, ui.ico("unlock.png"))
+            }
+            if dlLockTex != null {
+                var[float, float](tw2, th2) = r.getTextureSize(dlLockTex)
+                if tw2 > 0.0 and th2 > 0.0 {
+                    // 白底垫片：透明窗压在深/浅桌面上都要看得清（悬停时更亮 ⇒ 有"可点"反馈 ✓）
+                    r.setColorFloat(1.0, 1.0, 1.0, if dlLockHot then 0.62 else 0.34)
+                    r.fillRoundedRect(DL_LOCK_X - 4.0, DL_LOCK_Y - 4.0,
+                                      DL_LOCK_SZ + 8.0, DL_LOCK_SZ + 8.0, 8.0)
+                    r.drawTextureFromTo(dlLockTex, 0.0, 0.0, tw2, th2,
+                                        DL_LOCK_X, DL_LOCK_Y, DL_LOCK_SZ, DL_LOCK_SZ)
+                }
+            }
         }
 
         if not dl_ensure_fonts() { return }

@@ -14,6 +14,7 @@ import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
 import "./player_playback.leno" as pplay
 import "./player_tick.leno" as ptick
+import "./tray.leno" as tray             // on_close_app 里的"✕ = 收进托盘"要走同一个实现 ✓
 // ⚠ 不要 import 自己（原来这里有一行 `import "./page_download.leno" as pdl`，纯噪音）
 use pl.LibraryData
 import "SDL3" as SDL3
@@ -83,6 +84,9 @@ extend pl.Player {
         int n = dl.pending(dlJobs)
         if n <= 0 {
             save_dl()
+            // ★ 2026-11-16：设置里「点 ✕ 收进托盘」（默认开）⇒ 只隐藏，不退出
+            //   （托盘不可用时它内部返回 false ⇒ 照旧真退出 ✓）
+            if close_to_tray_hide() { return }
             win.requestClose()
             return
         }

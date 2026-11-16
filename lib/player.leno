@@ -558,6 +558,9 @@ export struct Player {
     Label nowArtist
     Button playBtn
     Button likeBtn
+    // ★ 2026-11-16：底栏那颗「歌词」按钮 —— 现在管的是**桌面歌词**（开 / 关 / 锁定三态），
+    //   要留句柄才能"就地"换图标（lyrics.png ↔ lock.png）；进歌词页的入口只剩左侧头像 ✓
+    Button barLyBtn
     bool liked = false
     // 卡片尺寸（窗口宽度一变换就重算）+ 卡片回调（lib/cards.leno 不认识 Player，全由这里注入 ✓）
     CardSize cardSize

@@ -83,6 +83,8 @@ import "./ffapi_core.leno" as ffpg
 // ★ 2026-11-10（§2.2）：页面标识用枚举，不再写裸数字（见 lib/nav.leno）
 import "./nav.leno" as nav
 use nav.(NavPage, NavTab)
+// ★ 2026-11-16：系统托盘（图标 + 自绘菜单）—— run() 里建、下面 tick 里轮询、退出时收
+import "./tray.leno" as tray
 
 extend pl.Player {
     func run() {
@@ -321,6 +323,10 @@ extend pl.Player {
         nav_update_btns()
 
         start_timer()
+        // ★ 2026-11-16：系统托盘（图标 + 自绘非模态菜单，见 lib/tray.leno ✓）
+        //   放在 `win.run` **之前**：PopMenu 用的是 `registerOnly`（只登记窗口、不抢主循环 ✓），
+        //   而托盘点击拦截要 Main 循环跑起来之后才有意义 ⇒ 这里建、每拍 poll ✓
+        tray_init()
         self_test()
         // 调试开关：ARIA_TOAST=任意值 ⇒ 启动即弹一条轻提示（验证样式/位置用 ✓）
         var tv = _env("ARIA_TOAST")
@@ -340,6 +346,7 @@ extend pl.Player {
         save_user_state()         // ★ 退出前落盘：音量 / 队列 / 当前曲目 / 进度
                                   //   （放在这里 = 所有退出路径都会走到 ✓：✕ 按钮 / SDL_QUIT / requestExit）
         shutdown_audio()          // 兜底（requestExit / SDL_QUIT 路径；重复调用无害 ✓）
+        tray_shutdown()           // 托盘：先恢复原 WndProc 再销毁托盘，最后才释放图标 surface ✓
         if bgTex != null { SDL3.destroyTexture(bgTex); bgTex = null }   // 背景纹理自己收 ✓
         SDL3.ttfQuit()
     }
@@ -1928,7 +1935,15 @@ extend pl.Player {
             netIds = []
             netMsg = ""
             lastKw = ""
-            nowSid = ""
+            // ⚠⚠ `nowSid` **绝对不能在这里清**（2026-11-16 修；原来这行是 `nowSid = ""` ✗）：
+            //   它是「**当前在播**的歌的标识」（见 player.leno 字段注释），不是"搜索结果选中项"。
+            //   清掉的后果（用户实测）：播着歌进歌词页有词 → 点大封面退出歌词页（走 nav_back →
+            //   nav_apply → 本函数）→ 再点头像进来时 `request_lyric()` 三条分支全不匹配
+            //   （`nowSong.url` 空 / `nowSid` 空 / `nowSong.path` 空）⇒ 落到最后的"没在播"分支
+            //   `lyric.clear()` ⇒ 歌词页显示「这首歌没有歌词，或还没加载」，而歌明明还在放 ✗
+            //   连带坏掉的还有：`is_now_playing()` 恒 false（列表里"正在播"标记消失）、
+            //   封面回信的 `hitCur` 恒 false、歌词回信 `rawLines[0] != nowSid` 把迟到回信全丢掉 ✓
+            //   ⇒ 退出搜索态只清"搜索相关的四个数组 + 关键词"，播放态一个字都不动 ✓
             hasTable = false
             // ★ 2026-11-01：切页时**必须**清掉"搜索中"标记。
             //   `on_kuwo_search` 开头是 `if searching { return }` ⇒ 一旦哪次请求的回信没被处理
@@ -2574,17 +2589,16 @@ extend pl.Player {
         Button qOp = lyr_op_btn("list.png", "播放列表", 36)
         qOp.on_click(func() { toggle_queue() })
         ops.add(qOp, {grow: 0, shrink: 0, basis: 36, align: 1})
-        // ★ 2026-11-16：桌面歌词开关（独立小窗浮在桌面上，跟着唱；可拖动、右键关闭 ✓）
+        // ★ 2026-11-16：桌面歌词开关（独立小窗浮在桌面上，跟着唱；可拖动，关窗用 ESC / 这颗按钮 ✓）
         //   用文字「词」而不是图标：图库里没有合适的"词"图标，文字一眼就能认 ✓
+        //   ★ 2026-11-16 晚：三态（开 / 关 / 解锁）—— 提示语统一由 toggle_desktop_lyric() 弹，
+        //     这里再弹一次会把它的提示盖掉（两个 toast 挤在同一位置 ✗）
         Button dlBtn = SDL3.createButton({text: "词", w: 36, h: 36, radius: 18, font_size: 12.5,
                                           bg_color: #FFFFFFA6, hover_color: #FFFFFFFF,
                                           text_color: pl.C_TXT, border_color: pl.C_LINE,
                                           padding: 0.0,
-                                          tip: "桌面歌词：开 / 关（小窗可拖动，右键关闭）"})
-        dlBtn.on_click(func() {
-            toggle_desktop_lyric()
-            toast(if dl_is_on() then "桌面歌词已打开 · 可拖动，右键关闭" else "桌面歌词已关闭")
-        })
+                                          tip: "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）"})
+        dlBtn.on_click(func() { toggle_desktop_lyric() })
         ops.add(dlBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
         left.add(ops, {grow: 0, shrink: 0, basis: 36, align: 3})
         row.add(left, {grow: 0, shrink: 0, basis: _float(cs), align: 0})

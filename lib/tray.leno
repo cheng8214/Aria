@@ -1,0 +1,299 @@
+// lib/tray.leno — 系统托盘：图标 + **自绘菜单**（★ 2026-11-16，照 LenoTrae 那套跑通的做法 ✓）
+// ----------------------------------------------------------------------------
+// 为什么不用 SDL 的**原生托盘菜单**（`tray.getMenu()`）：
+//   SDL 的 Windows 后端在托盘窗口的 WndProc 里直接 `TrackPopupMenu`，而它是**模态**消息循环
+//   ⇒ 菜单开着期间主循环被按住、整个界面冻结 ✗（LenoSDL3 的 sdl_tray.leno 头注释记着这条）。
+//   所以这里：`createTray(...)` **只做图标 + 悬停提示**（不建 SDL 菜单），再用
+//   `interceptTrayClick()` 子类化 SDL 的托盘窗口拿到"图标被点了" ⇒ 用 **PopMenu**（非模态、
+//   框架自绘）弹菜单 ⇒ 菜单开着时播放、动画都照常 ✓
+//
+// 交互约定（与 LenoTrae / leno_gui 模拟时钟一致，用户不必记两套 ✓）：
+//   · **左键**点托盘图标 = 显示 / 隐藏主窗口（最常用的动作，一下就到 ✓）
+//   · **右键**点 = 弹菜单（显示/隐藏 · 播放暂停 · 上一首 · 下一首 · 桌面歌词 · 设置 · 关于 · 退出）
+//
+// 平台差异（**如实降级，不假装成功** ✓）：
+//   拦截是 **Windows 专属**（子类化 SDL_TRAY 窗口）⇒ Linux/macOS 上它返回 false，
+//   托盘只剩图标 + 悬停提示，鼠标点它**毫无反应**（左键恢复窗口、右键菜单都依赖拦截）。
+//   ★★ 由此推出一条**安全红线**：这些平台上"点 ✕ 收进托盘"必须自动退回**真退出** ——
+//      否则窗口一藏、托盘又点不开 ⇒ 用户只能去任务管理器杀进程 ✗✗
+//      判据统一是 `tray_can_restore()`（= 图标建出来了 **且** 点得到），见 close_to_tray_hide ✓
+//   验证办法：Windows 上加 `ARIA_TRAY_NO_HOOK=1` 可**模拟**"没有拦截"的 Linux 行为（自检用它 ✓）
+//
+// 两个必须遵守的细节（都是 LenoTrae 踩过、写进它注释的）：
+//   ① 图标 surface **留到退出再释放**：SDL 是否复制 surface 没有明确保证，
+//      若没复制，建完托盘立刻 destroySurface 就是野指针（Explorer 重启/睡眠唤醒时会崩 ✓）
+//   ② `Tray.destroy()` 内部**先恢复原 WndProc 再销毁托盘**（顺序不能反 ✓）—— 直接调它即可
+//
+// 用法（接线点在 player_core.run / player_tick.on_tick）：
+//   tray_init()      // 建托盘 + 菜单（失败 ⇒ 静默退化为"没有托盘"，不影响其它功能 ✓）
+//   tray_tick()      // 每拍：取"图标被点" / 菜单收起 / 悬停提示跟随当前歌
+//   tray_shutdown()  // 主循环结束后收尾
+import "SDL3" as SDL3
+import "./player.leno" as pl
+use pl.Player
+import "./ui_kit.leno" as ui
+import "./player_playback.leno" as pplay      // 播放/暂停、上/下一首（extend 方法要 import 才可见 ✓）
+import "./desktop_lyric.leno" as dlyr         // 「桌面歌词」勾选项 + 开关（状态只有一份 ✓）
+import "./page_rank.leno" as prank            // 「设置…」= open_settings()（不做第二份 ✓）
+import "./settings.leno" as cfgset            // 读 close_to_tray（"✕ = 收进托盘"的开关 ✓）
+use SDL3.(Tray, PopMenu)
+
+// ==================== 状态（全局只有一个托盘 ⇒ 模块级 ✓）====================
+//   开没开一律看 `trayOn` 这个 bool，**不拿 trayObj 判空**：
+//   struct 值类型默认"已分配"，`trayObj != null` 在没建过时也可能是 true（Leno 的老坑 ✓）
+Tray trayObj = null
+PopMenu trayMenu = null
+bool trayOn = false            // 托盘**真的**建起来了（False ⇒ 调用方什么都不用做 ✓）
+bool trayMenuOk = false
+Ptr[u8] trayIconSurf = null    // 见文件头 ①：退出前不碰它
+bool trayInited = false
+bool trayVisible = true        // 主窗口当前是否显示（菜单文字与左键都按它切 ✓）
+string trayTip = ""            // 已写入的悬停提示（变了才 setTooltip，别每拍都打 SDL ✓）
+// ★★ 2026-11-16（平台性）：**图标出来了 ≠ 点得到**
+//   `createTray` 在 Linux/macOS 上也可能成功（SDL 会把图标塞进系统的通知区/菜单栏），
+//   但"图标被点击"这条事件只有 Windows 能拿到（子类化 SDL_TRAY 窗口）⇒ 其它平台
+//   图标点了**毫无反应**（左键恢复窗口、右键弹菜单都失效）。
+//   ⚠ 所以"能不能收进托盘"的判据必须是 **trayClickable**（拦截成功没），不能只看 trayOn ✓
+//   否则 Linux 上点个 ✕：窗口藏了、托盘又点不出来 ⇒ 只能去任务管理器杀进程 ✗✗
+bool trayClickable = false
+
+// 菜单条目下标 —— **与 tray_init 里的 add 顺序严格对应**（中间的分隔线也占一格 ✓）
+const string TRAY_TIP_BASE = "Aria · 音乐库"
+const int MI_TOGGLE   = 0
+const int MI_PLAY     = 1
+const int MI_PREV     = 2
+const int MI_NEXT     = 3
+//                                        4 = 分隔线
+const int MI_LYRIC    = 5
+//                                        6 = 分隔线
+const int MI_SETTINGS = 7
+const int MI_ABOUT    = 8
+const int MI_QUIT     = 9
+
+// 无头自检（ARIA_TRAY=1）：每拍推进一格，逐项点菜单并断言状态真变 ✓
+int sfStep = 0
+int sfFail = 0
+
+extend pl.Player {
+    // ==================== 建 / 收 ====================
+    func tray_init(): bool {
+        if trayInited { return trayOn }
+        trayInited = true
+        // 图标：与窗口/任务栏同一张 images/app.png ⇒ 托盘里一眼认得出是 Aria ✓
+        trayIconSurf = SDL3.loadImage(ui.img("app.png"))
+        if trayIconSurf == null {
+            // 图标加载失败也必须说出来：`createTray(null)` 照样"成功"（SDL 不校验 icon）
+            //   ⇒ 不然只表现为"托盘里没图标"，查不到原因 ✗
+            print("[tray] 图标加载失败：" + ui.img("app.png") + "（打包态应指向 res_dir 解包目录 ✓）")
+        }
+        // ⚠ 判"建成功没"要看 **rawPtr()**，不能写 `t == null`：
+        //   Tray 是 struct 值类型 ⇒ "默认已分配" ⇒ 拿它和 null 比会得到恒 false 的怪结果
+        //   （框架对这类写法专门有条警告）✓
+        Tray t = SDL3.createTray({icon: trayIconSurf, tooltip: TRAY_TIP_BASE})
+        if t.rawPtr() == null {
+            print("[tray] 托盘创建失败 ⇒ 无托盘模式（其它功能不受影响 ✓）")
+            trayOn = false
+            return false
+        }
+        trayObj = t
+        trayOn = true
+        // ARIA_TRAY_NO_HOOK=1 ⇒ 自检用：**假装**拦截不可用（在 Windows 上验"非 Windows 行为" ✓）
+        //   为什么需要它：Linux 分支的真实效果（不能藏窗、不能点菜单）在本机没法跑，
+        //   而这条正是"藏了窗口找不回来"的风险点 ⇒ 必须能验 ✓
+        trayClickable = if _env("ARIA_TRAY_NO_HOOK") != null then false else SDL3.interceptTrayClick()
+        if not trayClickable {
+            // 非 Windows ⇒ 只剩图标+提示；诚实打印，不假装可用 ✓
+            print("[tray] 托盘点击拦截不可用（仅 Windows）⇒ 图标点了没反应、菜单不可达；"
+                  + "点 ✕ 会**直接退出**（不会把窗口藏起来让你找不到 ✓）")
+        }
+
+        trayMenu = SDL3.createPopMenu({font_size: 13.5})
+        trayMenuOk = trayMenu.ok()
+        if not trayMenuOk {
+            print("[tray] 自绘菜单创建失败 ⇒ 只剩图标（点击无效）")
+            return trayOn
+        }
+        // 菜单：文字/勾选态在**弹出前**同步（见 tray_sync_menu）⇒ 这里只放初始文案 ✓
+        // ⚠ 动作必须是"**取反**"，不能写死 false：菜单项文字会在「隐藏窗口 / 显示窗口」之间切，
+        //   写死就变成"点两次都只是隐藏"（自检第 12 拍的 FAIL 抓到的就是这个 ✗）
+        trayMenu.addItem("隐藏窗口", "", func() { tray_set_visible(not trayVisible) })   // MI_TOGGLE
+        trayMenu.addItem("播放 / 暂停", ui.ico("play.png"), func() { toggle_play() }) // MI_PLAY
+        trayMenu.addItem("上一首", ui.ico("prev.png"), func() { play_prev() })        // MI_PREV
+        trayMenu.addItem("下一首", ui.ico("next.png"), func() { play_next() })        // MI_NEXT
+        trayMenu.addSeparator()                                                       // 4
+        // 桌面歌词：勾选态 = 小窗现在开着没（点了就开/关，与底栏那颗按钮同一条逻辑 ✓）
+        trayMenu.addCheck("桌面歌词", ui.ico("lyrics.png"), false, func() { toggle_desktop_lyric() })  // MI_LYRIC
+        trayMenu.addSeparator()                                                       // 6
+        trayMenu.addItem("设置…", ui.ico("setting.png"), func() { open_settings() })   // MI_SETTINGS
+        trayMenu.addItem("关于", "", func() { tray_about() })                          // MI_ABOUT
+        trayMenu.addItem("退出", "", func() { SDL3.requestExit() })                    // MI_QUIT
+        print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单")
+        return trayOn
+    }
+
+    func tray_shutdown() {
+        // 顺序：先恢复原 WndProc 再销毁托盘（`Tray.destroy()` 内部已按这个顺序做 ✓）
+        if trayOn { trayObj.destroy() }
+        if trayMenuOk { trayMenu.destroy() }
+        if trayIconSurf != null { SDL3.destroySurface(trayIconSurf); trayIconSurf = null }
+        trayOn = false
+        trayClickable = false
+        trayMenuOk = false
+        trayInited = false
+        trayTip = ""
+    }
+
+    // ==================== 窗口显隐 ====================
+    // 菜单「显示/隐藏窗口」、左键点图标、以及以后的"关闭收进托盘"都走这一条 ✓
+    func tray_set_visible(bool v) {
+        trayVisible = v
+        if v {
+            win.show()
+            win.raise()
+        } else {
+            if trayMenuOk { trayMenu.hide() }   // 藏窗口时菜单不能留在桌面上 ✓
+            win.hide()
+        }
+        SDL3.markFrameRedraw()
+    }
+
+    func tray_is_visible(): bool { return trayVisible }
+
+    // 托盘**真的能用**吗（能收进托盘的前提：图标点得到 ⇒ 用户还能把窗口叫回来 ✓）
+    //   跨平台判据就这一条，别在别处各写一份（写散了就会出现"某处只看 trayOn"的漏洞 ✗）
+    func tray_can_restore(): bool { return trayOn and trayClickable }
+
+    // 「点 ✕ = 收进托盘」的**唯一实现**（标题栏 ✕ / Alt+F4 / 任务栏关闭 三处共用 ✓）
+    //   true  = 已收进托盘，**别退出**；false = 该真退出（设置里关掉了 / 托盘用不了）
+    //   ⚠ 判据是 `tray_can_restore()`，**不是** trayOn：Linux/macOS 上图标可能建得出来，
+    //     但点不到（拦截只有 Windows 有）⇒ 藏了窗口就再也叫不回来 ✗✗
+    func close_to_tray_hide(): bool {
+        if not cfgset.load().close_to_tray { return false }
+        if not tray_can_restore() { return false }
+        tray_set_visible(false)
+        // 用 print 而不是 toast：主窗口已经藏了，toast 画在里面**看不见** ✓
+        print("[tray] 已收进托盘（左键托盘图标恢复窗口，右键菜单里有「退出」）")
+        return true
+    }
+
+    // ==================== 菜单状态同步 ====================
+    // 为什么每次弹出前同步一遍：菜单**不反查**应用状态（框架约定），
+    //   而"播放/暂停"的文字、"桌面歌词"的勾选、窗口显隐都随时在变 ⇒ 弹之前对一次账 ✓
+    func tray_sync_menu() {
+        if not trayMenuOk { return }
+        trayMenu.setText(MI_TOGGLE, if trayVisible then "隐藏窗口" else "显示窗口")
+        trayMenu.setText(MI_PLAY, if playing then "暂停" else "播放")
+        trayMenu.setIcon(MI_PLAY, ui.ico(if playing then "pause.png" else "play.png"))
+        trayMenu.setChecked(MI_LYRIC, dl_is_on())
+    }
+
+    // ==================== 每拍（200ms）====================
+    func tray_tick() {
+        if not trayOn { return }
+        // ① 图标被点：右键 ⇒ 弹菜单；左键 ⇒ 直接切显隐 ✓
+        var tp = SDL3.pollTrayClick()
+        if tp.len() >= 3 {
+            if _int(tp[2]) == 2 {
+                tray_sync_menu()
+                if trayMenuOk { trayMenu.showAt(_int(tp[0]), _int(tp[1])) }
+            } else {
+                tray_set_visible(not trayVisible)
+            }
+        }
+        // ② 点菜单外面 ⇒ 自动收起（非模态菜单要每拍问一次 ✓）
+        if trayMenuOk { trayMenu.poll() }
+        // ③ 悬停提示跟随当前歌（**变了才写**：每拍 setTooltip 是白烧 ✓）
+        string want = TRAY_TIP_BASE
+        if nowSong.title != "" {
+            want = "Aria · " + nowSong.title
+            if nowSong.artist != "" { want = want + " - " + nowSong.artist }
+        }
+        if want != trayTip {
+            trayTip = want
+            trayObj.setTooltip(want)
+        }
+        if _env("ARIA_TRAY") != null { tray_selftest() }
+    }
+
+    func tray_about() {
+        SDL3.showMessageBox("关于 · Aria",
+            "Aria — 音乐库（LenoSDL3）\n\n"
+            + "托盘：左键 = 显示/隐藏窗口，右键 = 菜单\n"
+            + "菜单：显示/隐藏 · 播放暂停 · 上一首 · 下一首 · 桌面歌词 · 设置 · 关于 · 退出\n"
+            + "平台：" + _os() + "（托盘点击拦截：" + (if _os() == "windows" then "可用" else "本平台未实现，界面入口照旧") + "）", 0)
+    }
+
+    // ==================== 无头自检（ARIA_TRAY=1）====================
+    // 目的：把"菜单点下去之后**状态真的变了**"变成可断言的输出 ——
+    //   托盘菜单平时只能人手点，回归时没法验（LenoTrae 的 traeTraySelftest 同款思路 ✓）
+    func sf_ck(bool ok, string what) {
+        if ok { print("[tray 自检] OK   " + what) }
+        else { sfFail = sfFail + 1; print("[tray 自检] FAIL " + what) }
+    }
+
+    func tray_selftest() {
+        sfStep = sfStep + 1
+        // 第 2 拍：建起来了吗（拦截按平台分流判 ✓）
+        if sfStep == 2 {
+            sf_ck(trayOn, "托盘创建成功（trayOn=true）")
+            sf_ck(trayMenuOk, "自绘菜单已建")
+            sf_ck(trayClickable == (_os() == "windows" and _env("ARIA_TRAY_NO_HOOK") == null),
+                  "拦截状态符合平台（Windows 且没开 NO_HOOK ⇒ 可用；其它 ⇒ 如实不可用 ✓）")
+            sf_ck(not trayMenu.isOpen(), "菜单初始是收起的")
+            sf_ck(trayVisible, "主窗口默认可见")
+            return
+        }
+        // 第 4 拍：菜单能弹出（PopMenu 非模态 ⇒ 弹出不影响主循环 ✓）
+        if sfStep == 4 {
+            tray_sync_menu()
+            trayMenu.showAt(320, 360)
+            sf_ck(trayMenu.isOpen(), "菜单可弹出")
+            return
+        }
+        // 第 6 拍：点「桌面歌词」⇒ 桌面歌词窗开；第 8 拍再点 ⇒ 关（走的是真实 toggle 路径 ✓）
+        if sfStep == 6 {
+            trayMenu.clickItem(MI_LYRIC)
+            sf_ck(dl_is_on(), "菜单「桌面歌词」⇒ 小窗打开")
+            return
+        }
+        if sfStep == 8 {
+            tray_sync_menu()                       // 勾选态应已变成 true（跟着真实状态走 ✓）
+            trayMenu.clickItem(MI_LYRIC)
+            sf_ck(not dl_is_on(), "再点「桌面歌词」⇒ 小窗关闭")
+            return
+        }
+        // 第 10/12 拍：隐藏 → 显示（窗口真的藏了也不会退出进程 ⇒ 托盘还在跑 ✓）
+        if sfStep == 10 {
+            trayMenu.clickItem(MI_TOGGLE)
+            sf_ck(not trayVisible, "菜单「隐藏窗口」⇒ trayVisible=false")
+            return
+        }
+        if sfStep == 12 {
+            tray_sync_menu()
+            trayMenu.clickItem(MI_TOGGLE)
+            sf_ck(trayVisible, "再点（此时文字应是「显示窗口」）⇒ 窗口回来")
+            return
+        }
+        // 第 14 拍：「✕ = 收进托盘」—— 按**真实配置**分流断言（不写死；两种取值都要能验 ✓）
+        if sfStep == 14 {
+            //   ★ 平台性：能不能收进托盘 = 设置开着 **且** 托盘真能操作（tray_can_restore）
+            //     托盘用不了（Linux/macOS：图标点了没反应）⇒ 必须**直接退出**，不能藏窗 ✓
+            if cfgset.load().close_to_tray and tray_can_restore() {
+                bool hid = close_to_tray_hide()
+                sf_ck(hid and not trayVisible, "设置开 + 托盘可用 ⇒ 收进托盘、不退出")
+                tray_set_visible(true)          // 恢复现场（后面照常收尾 ✓）
+            } else {
+                sf_ck(not close_to_tray_hide(),
+                      "不会收进托盘 ⇒ 走真退出（设置开=" + _str(cfgset.load().close_to_tray)
+                      + "，托盘点得到=" + _str(trayClickable) + "）")
+                sf_ck(trayVisible, "此时窗口不该被藏起来（藏了就再也叫不回来 ✗）")
+            }
+            return
+        }
+        if sfStep == 16 {
+            print("[tray 自检] 结果：" + (if sfFail > 0 then ("失败 " + _str(sfFail) + " 项") else "全部通过"))
+            tray_shutdown()
+            _exit(if sfFail > 0 then 1 else 0)
+        }
+    }
+}

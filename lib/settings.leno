@@ -77,6 +77,12 @@ export struct Settings {
     // ★ 2026-10-29 持久化：音量 / 静音（原来每次启动都回到 68，滑了半天白调 ✗）
     int vol = 68             // 音量 0..100
     bool muted = false       // 是否静音（记住"静音"这个状态，但**不记住**静音前的音量）
+    // ★ 2026-11-16：点窗口关闭按钮 = **收进托盘**（默认开）
+    //   为什么要这个开关：托盘图标做出来之后，✕ 仍然直接退出的话托盘形同虚设
+    //   （用户原话："这样托盘才有用"）⇒ 默认改成"收进托盘"，要真退出去托盘菜单点「退出」✓
+    //   ⚠ 托盘不可用（非 Windows 拦截失败 / 创建失败）时**必须退回真退出** ——
+    //     否则窗口藏了、托盘又点不出来，只能去任务管理器杀进程 ✗（判定见 tray_close_to_tray）
+    bool close_to_tray = true
 }
 
 // 配置目录（平台判断只此一处）
@@ -164,6 +170,8 @@ export func load(): Settings {
         if m.has("embed_tag") { s.embed_tag = jsons.get_bool(m, "embed_tag", s.embed_tag) }
         if m.has("vol") { s.vol = clamp_vol(jsons.get_int(m, "vol", s.vol)) }
         if m.has("muted") { s.muted = jsons.get_bool(m, "muted", s.muted) }
+        // 老配置文件没有这个键 ⇒ 用结构默认（true = 收进托盘）✓
+        if m.has("close_to_tray") { s.close_to_tray = jsons.get_bool(m, "close_to_tray", s.close_to_tray) }
     }
     return s
 }
@@ -195,7 +203,8 @@ export func save(Settings s): bool {
              dl_cover: s.dl_cover,
              embed_tag: s.embed_tag,
              vol: clamp_vol(s.vol),
-             muted: s.muted})
+             muted: s.muted,
+             close_to_tray: s.close_to_tray})
         return true
     } catch e {
         print("[settings] 写入失败：" + _str(e))

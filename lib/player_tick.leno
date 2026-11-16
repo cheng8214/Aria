@@ -28,6 +28,7 @@ use rv.RowHooks
 import "./page_widgets.leno" as pw
 import "./page_lyric.leno" as plyr
 import "./desktop_lyric.leno" as dlyr    // 桌面歌词（同一 struct 的扩展方法要 import 到才可见 ✓）
+import "./tray.leno" as tray             // 系统托盘（tray_tick 每拍轮询 ✓）
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
 import "./player_playback.leno" as pplay
@@ -1985,6 +1986,27 @@ extend pl.Player {
             toggle_desktop_lyric()
             print("[dl] 探针：已请求关闭桌面歌词 on=" + _str(dl_is_on()))
         }
+        // ⓪f-3 上锁探针（ARIA_DL_LOCK=1）：第 12 拍把桌面歌词锁上 —— 验的不是"我们的 bool"，
+        //   而是**反查窗口的 WS_EX_TRANSPARENT 位**（click_through_now ⇒ Win32 真样式 ✓）
+        if steps == 12 and _env("ARIA_DL_LOCK") != null and dl_is_on() and not dl_is_locked() {
+            int lrc = dlyr.lock_now()
+            print("[dl] 探针：上锁 rc=" + _str(lrc) + " locked=" + _str(dl_is_locked()) +
+                  " clickThrough=" + _str(dlyr.click_through_now()))
+        }
+        // ⓪f-4 解锁探针（ARIA_DL_LOCK=2）：第 16 拍走**主界面按钮那条路**（toggle_desktop_lyric）
+        //   ⇒ 锁定态下点按钮必须"只解锁、不关窗"（否则用户每次都得重开一次 ✗）
+        if steps == 16 and _str(_env("ARIA_DL_LOCK")) == "2" and dl_is_locked() {
+            toggle_desktop_lyric()
+            print("[dl] 探针：解锁后 on=" + _str(dl_is_on()) + " locked=" + _str(dl_is_locked()) +
+                  " clickThrough=" + _str(dlyr.click_through_now()))
+        }
+        // ⓪f-5 右键探针（ARIA_DL_RCLICK=1）：第 14 拍在歌词窗正中右键 —— 2026-11-16 起**不该关窗**
+        if steps == 14 and _env("ARIA_DL_RCLICK") != null and dl_is_on() {
+            print("[dl] 探针：已注入右键 ok=" + _str(dlyr.probe_right_click()))
+        }
+        if steps == 20 and _env("ARIA_DL_RCLICK") != null {
+            print("[dl] 探针：右键之后 on=" + _str(dl_is_on()) + "（应为 true = 窗口还开着）")
+        }
         // ⓪d 歌词页探针（ARIA_LYRIC=N）：第 N 拍进歌词页（只切页，不碰播放 ✓）
         if lyricAt > 0 and steps == lyricAt {
             lyricAt = 0
@@ -2704,6 +2726,14 @@ extend pl.Player {
                 SDL3.markFrameRedraw()
             }
         }
+        // ★ 2026-11-16：这两件事必须**每拍无条件做** —— 别塞进 sync_play_ui ✗
+        //   （那里只有 `playing` 分支才走到 ⇒ 暂停/没在播时：底栏「歌词」按钮的图标停在三态旧值、
+        //     托盘图标点了没反应、菜单也不会收起 ✓ 实测踩过）
+        //   · 底栏「歌词」按钮 = 桌面歌词三态（关 / 开 / 锁定）⇒ 每拍对一次账 ✓
+        //   · 托盘：图标被点 / 菜单收起 / 悬停提示跟随当前歌（见 lib/tray.leno ✓）
+        sync_dl_bar_state()
+        tray_tick()
+
         // ② 推进播放进度
         if playing {
             if sndOk {
@@ -2837,6 +2867,8 @@ extend pl.Player {
         if curNav == NavPage.lyrics and nowSid != "" and nowSid != lyric.sid and "ff:" + nowSid != lyric.sid {
             request_lyric()
         }
+        // ⚠ 底栏「歌词」按钮三态 / 托盘轮询**不在这里**：这里是"播放中每拍刷界面"，
+        //   暂停或没在播时根本走不到 ⇒ 它们放在 on_tick 开头无条件执行（见那里的注释 ✓）
     }
 
     // ==================== 退出收尾 ====================
@@ -2890,17 +2922,24 @@ extend pl.Player {
             close_overlays()
         }
         if ev.isQuit() or ev.isWindowClose() {
+            // ★ 2026-11-16：Alt+F4 / 任务栏「关闭」也要遵循设置里的「✕ = 收进托盘」（默认开）
+            //   顺序很重要：先问"要不要收进托盘"，再看是不是真退 ✓
+            //   `cancelClose()` 拦下"销毁窗口" ⇒ 主循环继续跑、托盘图标还在、歌也不断 ✓
+            if not ev.isQuit() and close_to_tray_hide() {
+                win.cancelClose()
+                return true
+            }
             // ★ 桌面歌词窗要一起关：主循环**等所有窗口关完**才返回 ⇒ 留着它进程退不掉 ✗
             dl_request_close()
             shutdown_audio()
             return false
         }
-        // 自绘标题栏的 ✕ 必须自己接（TitleBar 只置标志位 ✓）
+        // 自绘标题栏的 ✕ 不用在这里判：`tb.on_close(...)` 已接到 on_close_app（见 run() 里）
+        //   这里只是**兜底**（万一哪次没接上 on_close）—— 走同一条"可能只是收进托盘"的路 ✓
         if tb._loaded and tb.is_close_requested() {
             tb.clear_close_request()
-            dl_request_close()
-            shutdown_audio()
-            return false
+            on_close_app()
+            return true
         }
         return true
     }

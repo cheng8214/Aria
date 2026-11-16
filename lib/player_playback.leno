@@ -11,6 +11,7 @@ import "./player.leno" as pl
 use pl.Player
 import "./player_core.leno" as pcore
 import "./page_lyric.leno" as plyr
+import "./desktop_lyric.leno" as dlyr    // 底栏那颗「歌词」按钮要调 toggle_desktop_lyric（extend 方法要 import 才可见 ✓）
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
 import "./player_tick.leno" as ptick
@@ -462,10 +463,14 @@ extend pl.Player {
         // 歌词/歌曲页按钮：原来是用文字 "≡" 画出来的，现在换成图标 lyrics.png
         //   ⚠ 这张源图只有 16×16，画到 26 会发虚；要更锐利就换一张 48×48 的
         //     （同目录的 music.png 是 48px 音符，视觉上最接近，但换了图标长相会变 ⇒ 先不动）
-        Button lyBtn = img_btn("lyrics.png", "歌曲页（歌词 / 相关）", 30, 26.0)
-        // 歌词按钮 = 进歌词页（跟点头像同一个入口 ✓）
-        lyBtn.on_click(func() { open_lyrics(true) })
-        left.add(lyBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
+        // ★ 2026-11-16（用户要求）：这颗按钮**不再**切到歌词页，改成**桌面歌词**开关 ——
+        //   进歌词页的入口只留左侧头像（点头像跳歌词页，保持不变 ✓）。
+        //   三态：关 → 开小窗；开着 → 关掉；**已锁 → 先解锁**（锁定后小窗整窗鼠标穿透，
+        //   收不到任何鼠标事件 ⇒ 唯一能解开它的就是这颗按钮，所以不能直接关掉了事 ✓）
+        //   图标 / 提示语跟着状态走：见 desktop_lyric 的 sync_dl_bar_btn()
+        barLyBtn = img_btn("lyrics.png", "显示桌面歌词", 30, 26.0)
+        barLyBtn.on_click(func() { toggle_desktop_lyric() })
+        left.add(barLyBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
         // ★ 2026-11-04：播放条也加「添加到歌单」（用户要求）
         //   ⚠ 源图同样只有 16×16，放大后略糊（同上，换 48px 源图即可 ✓）
         Button plBtn = img_btn("add_playlist.png", "添加到歌单", 30, 26.0)
