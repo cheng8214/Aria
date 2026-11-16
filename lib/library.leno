@@ -65,8 +65,9 @@ func song_from_dict(any raw): Song {
     var d = raw as Dict[string, any]
     if d == null { return sg }
     sg.sid = gs(d, "sid")
-    sg.title = gs(d, "title")
-    sg.artist = gs(d, "artist")
+    // ★ 2026-11-16：读回时清一遍"渲染不出来的字符"（老数据里可能存着 U+FFFD ⇒ 界面豆腐块）
+    sg.title = data.clean_text(gs(d, "title"))
+    sg.artist = data.clean_text(gs(d, "artist"))
     sg.dur = gs(d, "dur")
     sg.cover = gs(d, "cover")
     sg.tag = gs(d, "tag")
@@ -163,8 +164,8 @@ export func load(string cacheRoot): LibraryData {
             if row == null or row.len() < 5 { continue }
             Song sg = new Song()
             sg.sid = _str(row[0])
-            sg.title = _str(row[1])
-            sg.artist = _str(row[2])
+            sg.title = data.clean_text(_str(row[1]))
+            sg.artist = data.clean_text(_str(row[2]))
             sg.dur = _str(row[3])
             sg.cover = _str(row[4])
             // 老格式没有第 6 项 ⇒ 保持空（当酷我歌 ✓）；

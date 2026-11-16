@@ -13,6 +13,7 @@ import files
 import dirs
 import "WebNet" as net
 import "kuwo_des.leno" as kuwo_des
+import "../music_data.leno" as data       // 只借 clean_text（纯函数，不带界面依赖 ✓）
 
 use net.(Response, HttpClient)
 
@@ -226,10 +227,12 @@ func parsesong(Dict[string, any] d): SongInfo {
     // 只用 MINFO：N_MINFO 里混着 mflac/mgg/zp/mp4 这些**我们下载不了的档**，
     // 按体积比大小会把它们选成"最高档"，反而让列表显示与实际下载不符 ✗
     string minfo = jsons.get_str(d, "MINFO", "")
+    // ★ 2026-11-16：歌名/歌手过一遍 clean_text —— 酷我有些条目会夹 emoji/特殊符号，
+    //   转 UTF-8 时变成 U+FFFD ⇒ 界面上一颗豆腐块（实测 "� 赵本山" ✓）
     return new SongInfo(
         id = jsons.get_str(d, "MUSICRID", "").replace("MUSIC_", ""),
-        name = jsons.get_str(d, "SONGNAME", ""),
-        artist = jsons.get_str(d, "ARTIST", ""),
+        name = data.clean_text(jsons.get_str(d, "SONGNAME", "")),
+        artist = data.clean_text(jsons.get_str(d, "ARTIST", "")),
         album = jsons.get_str(d, "ALBUM", ""),
         duration = jsons.get_int(d, "DURATION", 0),
         ext = bestfield(minfo, "format").to_lower(),

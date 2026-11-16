@@ -6,6 +6,35 @@
 // ⚠ 封面只存**文件名**（如 "cover05.png"），真实路径由界面用 dirs 拼 ——
 //   这样打包（resource.toml 把 images/** 解包到 res_dir）后依然找得到 ✓
 
+import strings
+
+// ==================== 文本清洗 ====================
+// 去掉**字体渲染不出来**的字符（显示层规范化，纯函数 ✓）
+//   现场（2026-11-16，用户截图）：歌词页歌手显示「□ 赵本山」——本地 `library.json` 里存的
+//   artist 是 `"\uFFFD 赵本山"`（U+FFFD 替换符 + 空格）。U+FFFD 是**上游解码失败**留下的痕迹
+//   （酷我某些字段夹着 emoji / 特殊符号，按 GBK 转 UTF-8 时吃不下 ⇒ 1 个替换符）✓
+//   这类字符留着只会显示豆腐块，所以在**写入/读回数据时**就剔掉：
+//     U+FFFD / 控制字符 / 零宽字符 / 变体选择符 / emoji 与杂项符号区（中文字体没有这些字形）
+//   ⚠ 只碰"确定渲染不出来"的码点，汉字/生僻字（CJK 扩展区 U+20000+）原样保留 ✓
+//   ⚠ 没有脏字符时**原样返回**（不做 trim）—— 这个函数在每条记录上都会跑，别白花一次分配 ✓
+export func clean_text(string s): string {
+    if s == null or s == "" { return "" }
+    Array[int] cps = strings.to_codepoints(s)
+    string out = ""
+    bool dropped = false
+    for cps to cp {
+        if cp == 65533 or cp == 0 or (cp < 32 and cp != 9) { dropped = true; continue }
+        if cp >= 127 and cp <= 159 { dropped = true; continue }        // C1 控制符
+        if cp >= 8203 and cp <= 8207 { dropped = true; continue }      // 零宽 / 方向标记
+        if cp >= 65024 and cp <= 65039 { dropped = true; continue }    // 变体选择符（VS1-16）
+        if cp >= 9728 and cp <= 10175 { dropped = true; continue }     // ☀-➿ 杂项符号/装饰
+        if cp >= 126976 and cp <= 129791 { dropped = true; continue }  // emoji 区（U+1F000-1FAFF）
+        out = out + strings.from_codepoint(cp)
+    }
+    if not dropped { return s }
+    return out.trim()
+}
+
 // ==================== 结构 ====================
 export struct Song {
     string title = ""

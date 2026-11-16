@@ -61,8 +61,9 @@ export func load(string root): Array[Playlist] {
                     if row == null or row.len() < 3 { continue }
                     Song sg = new Song()
                     sg.sid = _str(row[0])
-                    sg.title = _str(row[1])
-                    sg.artist = _str(row[2])
+                    // ★ 2026-11-16：读回时清掉"渲染不出来"的字符（老数据可能存着 U+FFFD）
+                    sg.title = data.clean_text(_str(row[1]))
+                    sg.artist = data.clean_text(_str(row[2]))
                     if row.len() > 3 { sg.dur = _str(row[3]) }
                     if row.len() > 4 { sg.cover = _str(row[4]) }
                     if row.len() > 5 { sg.tag = _str(row[5]) }
