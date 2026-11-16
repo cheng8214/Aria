@@ -11,7 +11,7 @@
 import "../lib/lyric_parsing.leno" as parsing
 import "Result" as res
 use res.Result
-use parsing.WordSpan
+use parsing.(WordSpan, WordScale)
 
 func fail(string msg) {
     print("[FAIL] " + msg + "\n")
@@ -66,22 +66,36 @@ main() {
     eqInt(_int(m1.val * 100.0), 150, "③ 1500ms ⇒ 1.5s")
     if not parsing.parse_millis("15.0").isErr() { fail("③ 小数毫秒应失败") }
 
-    // ==================== ④ parse_word_span：Result[WordSpan] ====================
-    Result[WordSpan] w1 = parsing.parse_word_span("1000,500")
+    // ==================== ④ parse_word_span：酷我编码值 + [kuwo:N] 标度 ====================
+    //   ★ 2026-11-16 口径变更：`<x,y>` 不是毫秒，而是按 `[kuwo:N]`（八进制）定标度的编码值
+    //     起点 = |x+y| / (a*2) ms、时长 = |x-y| / (b*2) ms；无 [kuwo:N] ⇒ a=b=1
+    WordScale sc1 = new WordScale()
+    Result[WordSpan] w1 = parsing.parse_word_span("1000,500", sc1)
     if w1.isErr() { fail("④ 逐字标签应成功：" + w1.errText()) }
-    eqInt(_int(w1.val.start * 1000.0), 1000, "④ 起点 1000ms")
-    eqInt(_int(w1.val.dur * 1000.0), 500, "④ 时长 500ms")
+    eqInt(_int(w1.val.start * 1000.0), 750, "④ 默认标度：起点 |1000+500|/2 = 750ms")
+    eqInt(_int(w1.val.dur * 1000.0), 250, "④ 默认标度：时长 |1000-500|/2 = 250ms")
 
-    Result[WordSpan] w2 = parsing.parse_word_span("00:10.00,500")
+    Result[WordSpan] w2 = parsing.parse_word_span("00:10.00,500", sc1)
     if w2.isErr() { fail("④ mm:ss 起点应成功") }
     eqInt(_int(w2.val.start * 100.0), 1000, "④ 起点 10.00s")
 
-    if not parsing.parse_word_span("abc,500").isErr() { fail("④ 起点认不出应失败") }
-    if not parsing.parse_word_span("").isErr() { fail("④ 空串应失败") }
+    if not parsing.parse_word_span("abc,500", sc1).isErr() { fail("④ 起点认不出应失败") }
+    if not parsing.parse_word_span("", sc1).isErr() { fail("④ 空串应失败") }
 
-    Result[WordSpan] w3 = parsing.parse_word_span("1000,0.5")
-    if w3.isErr() { fail("④ 时长带小数仍应成功（只是时长记 0）") }
-    eqInt(_int(w3.val.dur * 1000.0), 0, "④ 时长带小数 ⇒ 记 0（既有口径，金标钉住）")
+    // ★ 真实数据（夜曲 sid=118980）：`[kuwo:110]` 按八进制 = 72 ⇒ a=7 b=2
+    WordScale sc2 = parsing.parse_kuwo_scale("[kuwo:110]\n[00:04.990]<1996,-1996>词")
+    eqInt(sc2.a, 7, "④ [kuwo:110] 八进制 72 ⇒ a=7")
+    eqInt(sc2.b, 2, "④ [kuwo:110] 八进制 72 ⇒ b=2")
+    Result[WordSpan] k1 = parsing.parse_word_span("1996,-1996", sc2)
+    if k1.isErr() { fail("④ 夜曲首字应成功") }
+    eqInt(_int(k1.val.start * 1000.0), 0, "④ 夜曲首字起点 0ms")
+    eqInt(_int(k1.val.dur * 1000.0), 998, "④ 夜曲首字时长 998ms")
+    Result[WordSpan] k2 = parsing.parse_word_span("8982,4990", sc2)
+    eqInt(_int(k2.val.start * 1000.0), 998, "④ 第 2 字起点 998ms（每字一格 ✓）")
+    // 畸形 `[kuwo:0]` ⇒ 回退 1/1（不能拿 0 当除数）
+    WordScale sc3 = parsing.parse_kuwo_scale("[kuwo:0]")
+    eqInt(sc3.a, 1, "④ [kuwo:0] ⇒ 回退 a=1")
+    eqInt(sc3.b, 1, "④ [kuwo:0] ⇒ 回退 b=1")
 
     // ==================== ⑤ 越界安全取值：绝不抛 ====================
     Array[string] row = ["id1", "歌名", "123"]

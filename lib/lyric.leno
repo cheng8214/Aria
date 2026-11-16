@@ -8,7 +8,7 @@ import "./lyric_parsing.leno" as parsing
 // ★ 2026-11-10：解析改成标准 Result 口径（见 lyric_parsing.leno 文件头）
 import "Result" as rstd
 use rstd.Result
-use parsing.WordSpan
+use parsing.(WordSpan, WordScale)
 
 export func is_wide_cp(int cp): bool {
     if cp < 0 { return false }
@@ -170,7 +170,7 @@ export func word_count_at(Lrc l, int i): int {
 //     标签剥掉（文本照常显示 ✓）、每个字的起点收进 `wt_*` ✓ ⇒ 卡拉OK式真同步 ✓
 //   ⚠ `<0,0>` 打头的行 = **译文行**（上游要"并"到上一句 ✓）⇒ 不加新行、把文字接到上一句尾 ✓
 //   ⚠ 时间戳是毫秒且偶尔会写成"相对本句"的 ⇒ 明显小于本句起点时按相对处理（加回本句起点 ✓）
-func lrc_add_line(string line, Lrc out) {
+func lrc_add_line(string line, Lrc out, WordScale sc) {
     if line.trim() == "" { return }
     Array[int] cps = strings.to_codepoints(line)
     Array[float] ts = []
@@ -209,7 +209,7 @@ func lrc_add_line(string line, Lrc out) {
                     zeroLead = true
                 }
                 // 逐字标签 ⇒ Result[WordSpan{start, dur}]
-                Result[WordSpan] w = parsing.parse_word_span(tag)
+                Result[WordSpan] w = parsing.parse_word_span(tag, sc)
                 if w.isOk() {
                     lastW = w.val.start
                     lastWEnd = w.val.start + w.val.dur   // 时长缺失(0) ⇒ end == start ⇒ 渲染侧退回"唱到下一个字" ✓
@@ -452,7 +452,9 @@ export func lrc_from_text(string raw): Lrc {
     string s = raw.replace("\r\n", "\n")
     s = s.replace("\r", "\n")
     Array[string] lines = s.split("\n")
-    for lines to ln { lrc_add_line(_str(ln), out) }
+    // ★ 2026-11-16：逐字标度来自 `[kuwo:N]`（整份一份）⇒ 先读出来再逐行解析 ✓
+    WordScale sc = parsing.parse_kuwo_scale(s)
+    for lines to ln { lrc_add_line(_str(ln), out, sc) }
     lrc_sort(out)
     lrc_fix_words(out)          // ★ 逐字：逐句校验/换算，脏句丢掉 ⇒ 那段自动退回线性 ✓
     // ★ 一句都没解析出来（没有时间标签）⇒ 按**纯文本歌词**再来一遍（见上面那段 ✓）

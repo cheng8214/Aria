@@ -125,31 +125,98 @@ export struct WordSpan {
     float dur = 0.0
 }
 
-export func parse_word_span(string tag): Result[WordSpan] {
+// 逐字标签的**标度**（来自酷我 `[kuwo:N]` 行，整份歌词一份）
+//   ★ 2026-11-16 实测 + 对照开源实现（KuwoMusicLRC_API 的 convertKuwoLrc）：
+//     酷我 lrcx 的 `<x,y>` **不是毫秒**，而是编码值，要按 `[kuwo:N]` 定的标度解：
+//       v = **八进制**解析 N（例：`[kuwo:110]` ⇒ 72）
+//       a = v / 10（整除）、b = v % 10；任一为 0 ⇒ 都回退 1
+//       词起点(ms) = |x + y| / (a * 2)
+//       词时长(ms) = |x - y| / (b * 2)
+//     验证（夜曲 sid=118980，`[kuwo:110]` ⇒ a=7 b=2）：
+//       第 2 行 `[00:04.990]<1996,-1996>词<8982,4990>：<15968,11976>方…`
+//       ⇒ 起点 0 / 998 / 1996 / 2994 ms、每字时长 998ms，整句 5 字 = 4990ms = 与下一行间距完全一致 ✓
+//     ⚠ 这一步不做的话，数值当毫秒用会**放大 10 倍**（每字 7 秒），
+//       `lrc_fix_words` 的判据必然判脏丢弃 ⇒ 界面退回"按字数线性"，看着就是"逐字有时不对" ✓
+export struct WordScale {
+    int a = 1
+    int b = 1
+}
+
+// 从整份歌词里读 `[kuwo:N]`（没有这个标签 ⇒ 默认 1/1，即 |x±y|/2 毫秒）
+export func parse_kuwo_scale(string raw): WordScale {
+    WordScale w = new WordScale()
+    if raw == null or raw == "" or not raw.has("[kuwo:") { return w }
+    Array[string] ls = raw.lines()
+    for ls to ln {
+        string s = _str(ln).trim()
+        if not s.starts_with("[kuwo:") { continue }
+        int e = strings.find(s, "]")
+        if e > 6 {
+            // ⚠ Leno 的 `slice(a, b)` 是**闭区间**（含 b）⇒ 取 "]" 之前要 e-1 ✓
+            string num = s.slice(6, e - 1).trim()
+            Array[int] cps = strings.to_codepoints(num)
+            int v = 0
+            bool ok = cps.len() > 0
+            for cps to cp {
+                if cp < 48 or cp > 55 { ok = false; break }     // 只认 0-7（八进制）
+                v = v * 8 + (cp - 48)
+            }
+            if ok and v > 0 {
+                int a = v / 10
+                int b = v % 10
+                if a == 0 or b == 0 { a = 1; b = 1 }
+                w.a = a
+                w.b = b
+            }
+        }
+        break
+    }
+    return w
+}
+
+export func parse_word_span(string tag, WordScale sc): Result[WordSpan] {
     if tag == null or tag == "" {
         return res.err[WordSpan](res.ErrCode.PARSE, "空的逐字标签")
     }
     Array[string] parts = tag.split(",")
-    if parts.len() == 0 {
+    if parts.len() < 2 {
         return res.err[WordSpan](res.ErrCode.PARSE, "逐字标签里没有逗号：" + tag)
     }
-    string a = parts[0].trim()
-    Result[float] t = parse_secs(a)
-    if t.isErr() { t = parse_millis(a) }
-    if t.isErr() {
-        return res.err[WordSpan](res.ErrCode.PARSE, "逐字起点认不出：" + a)
+    string xa = parts[0].trim()
+    // 兼容 mm:ss 形式的起点（老数据/别的来源）：直接当秒、时长记 0 ✓
+    Result[float] t = parse_secs(xa)
+    if t.isOk() {
+        WordSpan wt = new WordSpan()
+        wt.start = t.val
+        wt.dur = 0.0
+        return res.ok(wt)
     }
-    float d = 0.0
-    if parts.len() >= 2 {
-        // ⚠ 认不出（含小数点 / 空串 / 负号）⇒ 时长 0，而不是把已读的数字当结果 ✓
-        //   这里用语言自带的 `_int_or` 就够（时长是"毫秒级小整数"，不会碰到它的 64 位上限 ✓
-        //   —— 与上面 parse_uint 刻意不用它的理由不同：**这里不需要任意精度** ✓）
-        int m = _int_or(parts[1].trim(), -1)
-        if m >= 0 { d = _float(m) / 1000.0 }
+    // 酷我 lrcx：`<x,y>` 是编码值 —— 起点 = |x+y|/(a*2) ms、时长 = |x-y|/(b*2) ms（见 WordScale ✓）
+    //   ⚠ 起点必须是"整数（可带负号）"：认不出就当**整个标签无效**（调用方据此退回线性 ✓）
+    //     —— 别像 `_int_or` 那样一律给 0：那样 `abc,500` 会变成"起点 0"，是静默错值 ✗
+    Array[int] xc = strings.to_codepoints(xa)
+    int q = 0
+    bool xok = xc.len() > 0
+    if xok and xc[0] == 45 { q = 1 }            // 前导 '-'
+    if q >= xc.len() { xok = false }
+    while xok and q < xc.len() {
+        if xc[q] < 48 or xc[q] > 57 { xok = false }
+        q = q + 1
     }
+    if not xok {
+        return res.err[WordSpan](res.ErrCode.PARSE, "逐字起点认不出：" + xa)
+    }
+    int x = _int_or(xa, 0)
+    int y = _int_or(parts[1].trim(), 0)
+    int sa = if sc.a > 0 then sc.a else 1
+    int sb = if sc.b > 0 then sc.b else 1
+    float sumv = _float(x + y)
+    if sumv < 0.0 { sumv = -sumv }
+    float diffv = _float(x - y)
+    if diffv < 0.0 { diffv = -diffv }
     WordSpan w = new WordSpan()
-    w.start = t.val
-    w.dur = d
+    w.start = sumv / _float(sa * 2) / 1000.0        // ms ⇒ 秒
+    w.dur = diffv / _float(sb * 2) / 1000.0
     return res.ok(w)
 }
 
