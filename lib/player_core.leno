@@ -18,6 +18,7 @@ import "./player.leno" as pl
 use pl.Player
 use pl.SquareState
 import "./page_lyric.leno" as plyr
+import "./desktop_lyric.leno" as dlyr      // 桌面歌词（独立无边框小窗，extend Player ✓）
 import "./page_search.leno" as psearch
 import "./page_rank.leno" as prank
 import "./player_playback.leno" as pplay
@@ -2573,6 +2574,18 @@ extend pl.Player {
         Button qOp = lyr_op_btn("list.png", "播放列表", 36)
         qOp.on_click(func() { toggle_queue() })
         ops.add(qOp, {grow: 0, shrink: 0, basis: 36, align: 1})
+        // ★ 2026-11-16：桌面歌词开关（独立小窗浮在桌面上，跟着唱；可拖动、右键关闭 ✓）
+        //   用文字「词」而不是图标：图库里没有合适的"词"图标，文字一眼就能认 ✓
+        Button dlBtn = SDL3.createButton({text: "词", w: 36, h: 36, radius: 18, font_size: 12.5,
+                                          bg_color: #FFFFFFA6, hover_color: #FFFFFFFF,
+                                          text_color: pl.C_TXT, border_color: pl.C_LINE,
+                                          padding: 0.0,
+                                          tip: "桌面歌词：开 / 关（小窗可拖动，右键关闭）"})
+        dlBtn.on_click(func() {
+            toggle_desktop_lyric()
+            toast(if dl_is_on() then "桌面歌词已打开 · 可拖动，右键关闭" else "桌面歌词已关闭")
+        })
+        ops.add(dlBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
         left.add(ops, {grow: 0, shrink: 0, basis: 36, align: 3})
         row.add(left, {grow: 0, shrink: 0, basis: _float(cs), align: 0})
 

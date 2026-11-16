@@ -1,0 +1,334 @@
+﻿// desktop_lyric.leno — 桌面歌词（独立无边框置顶小窗）
+// ----------------------------------------------------------------------------
+// 为什么要单开一个窗口：歌词要浮在桌面/其它应用之上，主窗口最小化也得能看 ✓
+//
+// 技术要点（都踩过，写在这里免得下次重新踩）：
+//   · 窗口标志 = BORDERLESS | ALWAYS_ON_TOP | TRANSPARENT
+//     `TRANSPARENT` 在本框架里的语义是"**跳过背景填充**"（sdl_window.leno:2111），
+//     像素 alpha 透出桌面是 SDL 原生行为 ⇒ 圆角外的区域才是真透明 ✓
+//   · **绝不能 runModal**：modal 会把事件独占给栈顶窗口（sdl_window 的 _isModal 分支）
+//     ⇒ 主窗口点不动、还会被反复 raise 到歌词窗下面 ✗。这里用 win.run(...)：
+//     主循环已在跑时它**只注册、立刻返回 false** ✓（与 sdl_popmenu 的弹出菜单同款）
+//   · 透明窗框架不清屏 ⇒ 每帧必须自己 `blend=NONE + (0,0,0,0)` 涂满整窗，
+//     否则上一帧的歌词会残影叠在一起 ✗（实测过）
+//   · 歌词数据直接读主窗口的 `lyric`（LyricView 里已有解析好的 Lrc + 逐字时间）
+//     ⇒ 不重复请求、不重复解析，主窗口切歌/换词这里立刻跟着变 ✓
+//   · 拖动用**事件相对坐标**（ev.mousePos()）+ 自己记的窗口位置：
+//     不用 core.getGlobalMouse（那要 import 包内模块，而且它的多返回值在符号表里是 Dict，
+//     `var[int,int](x,y)` 解构会报"要求 Array 实际 Dict"）。SDL 在按下时会自动 capture，
+//     鼠标移出窗口仍会持续发 motion（坐标可为负/超出），所以拖出边界也没问题 ✓
+//   · 关窗：右键 / ESC；主窗口退出时必须一起关，否则主循环要等所有窗口关完才返回 ✗
+import "SDL3" as SDL3
+import "sdl_core" as core               // 只要一个 getGlobalMouse（拖动必须用**屏幕**坐标 ✓）
+import "./player.leno" as pl
+import "./page_lyric.leno" as plyr      // 借 request_lyric（同一 struct 的扩展方法，要 import 才可见 ✓）
+import strings
+use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode)
+use core.SDL_Rect                       // 逐字扫光的裁剪矩形（setClipRect 收 Ptr[u8]）
+
+// ==================== 单例状态 ====================
+//   桌面歌词全局只有一个：窗口/字体/拖动状态都放模块级（只在主线程碰 ✓）
+const int DL_W = 920
+const int DL_H = 96
+const float DL_F1 = 30.0          // 当前句字号
+const float DL_F2 = 17.0          // 下一句字号
+
+Window dlWin = null
+bool dlOn = false
+// ★★ 开窗状态一律用这个 bool 判，**绝不拿 dlWin 去判 null 或读字段**：
+//   实测（2026-11-16）`Window dlWin = null` 之后 `dlWin != null` 仍会被判成 true
+//   （编译器把结构体当"值类型、默认已分配"），紧接着 `dlWin.ok` 就报
+//   「字段访问需要结构体对象 ⇒ 不是 struct 实例（可能是 null）」并把主循环打断 ✗
+//   ⇒ 状态与句柄分开记：dlOpen 是唯一权威，dlWin 只在实际用窗时读 ✓
+bool dlOpen = false
+Font dlF1 = null
+Font dlF2 = null
+// 拖动（窗口位置自己维护：框架没封装 getPosition）
+//   ★★ 2026-11-16 修「拖拽感很强」：**必须用屏幕全局坐标**。
+//     原来用 `ev.mousePos()`（相对窗口）+ 每次移动窗口后再拿相对坐标算增量 ⇒
+//     窗口一移动，相对坐标立刻被抵消 ⇒ 窗口"追一下就停"，跟手极差 ✗
+//     现在按下时记「全局鼠标 + 窗口位置」两个基准，移动时用 `起点 + 全局位移`，
+//     窗口严格跟随光标 ✓（delta 不随窗口移动而变，没有反馈循环）
+bool dlDrag = false
+bool dlMoved = false
+int dlGx0 = 0                     // 按下时的**屏幕**鼠标坐标
+int dlGy0 = 0
+int dlPosX0 = 0                   // 按下时的窗口位置
+int dlPosY0 = 0
+int dlPosX = 240
+int dlPosY = 520
+// 背景不透明度（0 = 纯透明只剩歌词 / 1 = 完整半透明底）—— 鼠标移入淡入、移出淡出 ✓
+float dlBgA = 0.0
+// 当前句的逐字排版缓存（换句才重建：每字量一次宽）
+string dlCacheText = ""
+Array[string] dlChars = []
+Array[float] dlCx = []
+Array[float] dlCw = []
+float dlLineW = 0.0
+// [自测] ARIA_DL_SHOT=<png>：歌词窗**自己**存一张图（主窗口的 ARIA_SHOT 只截主窗口，
+//        看不到这个独立小窗）—— 无头验证排版/逐字效果就靠它 ✓
+string dlShotPath = ""
+bool dlShotDone = false
+
+extend pl.Player {
+    // 歌词页那颗「词」按钮用：当前是不是开着
+    func dl_is_on(): bool { return dlOn and dlOpen }
+
+    // 开/关
+    func toggle_desktop_lyric() {
+        if dlOn or dlOpen {
+            dl_request_close()
+            return
+        }
+        dlOn = true
+        dl_open()
+        if not dl_is_on() { dlOn = false }
+    }
+
+    func dl_open() {
+        if dlOpen { return }
+        // ⚠ 主循环没跑时建窗会让**它**抢到循环（_runLoopActive）⇒ 之后主窗 run 只注册、界面冻住
+        if not SDL3.isRunLoopActive() { return }
+        // ★ 2026-11-16 用户要求：**不要出现在任务栏**（标题栏本来就没有，任务栏那条很碍眼）
+        //   `UTILITY` 就是框架里对话框用的那个标志（Windows 下是工具窗口 ⇒ 不占任务栏 ✓）
+        int flags = WindowFlag.BORDERLESS | WindowFlag.ALWAYS_ON_TOP | WindowFlag.TRANSPARENT |
+                    WindowFlag.UTILITY
+        Window w = SDL3.createWindow({title: "Aria 桌面歌词", w: DL_W, h: DL_H, flags: flags})
+        if not w.ok {
+            print("[dl] 建桌面歌词窗失败：" + SDL3.getError())
+            return
+        }
+        dlWin = w
+        w.setAlwaysOnTop(true)                     // flags 里已带，双保险（有的 WM 只认运行时调用）
+        var sp = _env("ARIA_DL_SHOT")
+        if sp != null and _str(sp) != "" {
+            dlShotPath = _str(sp)
+            dlShotDone = false
+        }
+        w.setPosition(dlPosX, dlPosY)              // 记住上次位置（首次是默认值，用户拖一次就好）
+        // 50ms 一拍：播放位置是主线程在推进的，这里只要**请求重绘**（渲染回调里读最新值 ✓）
+        // ★ 拖动期间**不主动请求重绘**：框架一帧要渲所有窗口（主窗口那页很重），
+        //   拖拽时白白全量重绘会把跟手度拖垮 ⇒ 位置交给 setPosition，松手再补一帧 ✓
+        w.addTimer(50, func() { if not dlDrag { SDL3.markFrameRedraw() } })
+        w.run(func(Event ev): bool { return dl_event(ev) },
+              func(Renderer r) { dl_paint(r) })
+        dlOpen = true                               // ★ 只有到这里窗口才真的可用了（回调已注册）
+        // ★ 再置顶一次：窗口**显示出来之后**调用才在 Win32 上真正落成 HWND_TOPMOST
+        //   （建窗那一刻设，有的环境下会被随后的 show 覆盖 ⇒ 被任务栏/其它置顶窗压住 ✗）
+        w.setAlwaysOnTop(true)
+        print("[dl] 桌面歌词窗已打开 " + _str(DL_W) + "x" + _str(DL_H) +
+              " @ (" + _str(dlPosX) + "," + _str(dlPosY) + ") steps=" + _str(steps))
+    }
+
+    // 请求关闭：走 requestClose ⇒ dl_event 收到 window-close 后返回 false，框架负责销毁 ✓
+    func dl_request_close() {
+        dlOn = false
+        if dlOpen {
+            dlWin.requestClose()
+        }
+    }
+
+    func dl_event(Event ev): bool {
+        if ev.isQuit() or ev.isWindowClose() {
+            dlOpen = false
+            dlWin = null
+            dlOn = false
+            return false
+        }
+        if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+            dl_request_close()
+            return true
+        }
+        if ev.isMouseButtonDown() {
+            if ev.mouseButton() == 3 {                 // 右键 ⇒ 关（小窗没必要弹菜单）
+                dl_request_close()
+                return true
+            }
+            if ev.mouseButton() == 1 {
+                dlDrag = true
+                dlMoved = false
+                // ★ 用**屏幕**坐标打基准（相对窗口坐标会随窗口移动抵消 ⇒ 追不上光标 ✗）
+                var[int, int](gx, gy) = core.getGlobalMouse()
+                dlGx0 = gx
+                dlGy0 = gy
+                dlPosX0 = dlPosX
+                dlPosY0 = dlPosY
+            }
+        }
+        if dlDrag and ev.isMouseMotion() and dlOpen {
+            var[int, int](cx, cy) = core.getGlobalMouse()
+            int ddx = cx - dlGx0
+            if ddx < 0 { ddx = -ddx }
+            int ddy = cy - dlGy0
+            if ddy < 0 { ddy = -ddy }
+            if not dlMoved and (ddx >= 3 or ddy >= 3) { dlMoved = true }   // 3px 阈值：点一下不算拖
+            if dlMoved {
+                dlPosX = dlPosX0 + (cx - dlGx0)
+                dlPosY = dlPosY0 + (cy - dlGy0)
+                dlWin.setPosition(dlPosX, dlPosY)
+            }
+            return true
+        }
+        if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
+            dlDrag = false
+            dlMoved = false
+            SDL3.markFrameRedraw()                     // 松手补一帧（拖动期间没主动刷）✓
+        }
+        return true
+    }
+
+    func dl_ensure_fonts(): bool {
+        if dlF1 == null or not dlF1.ok { dlF1 = SDL3.acquireFontAuto(DL_F1) }
+        if dlF2 == null or not dlF2.ok { dlF2 = SDL3.acquireFontAuto(DL_F2) }
+        return dlF1 != null and dlF1.ok
+    }
+
+    // 重建逐字缓存：每字量一次宽（换句才跑 ⇒ 不心疼）
+    func dl_build_cache(string text) {
+        dlCacheText = text
+        dlChars = []
+        dlCx = []
+        dlCw = []
+        dlLineW = 0.0
+        Array[int] cps = strings.to_codepoints(text)
+        float x = 0.0
+        for cps to cp {
+            string ch = strings.from_codepoint(cp)
+            var[float, float](cw, _ch) = dlF1.measureString(ch)
+            dlChars.add(ch)
+            dlCx.add(x)
+            dlCw.add(cw)
+            x = x + cw
+        }
+        dlLineW = x
+    }
+
+    func dl_paint(Renderer r) {
+        if not dlOpen { return }                       // 窗口已关（迟到的一帧）⇒ 什么都不画 ✓
+        // ★ 桌面歌词**自己**保证歌词已加载：主界面的 request_lyric 只在歌词页里触发
+        //   （sync_play_ui 的 curNav == lyrics 分支）⇒ 不开歌词页就永远没词，这里补一次 ✓
+        //   request_lyric 内部按 `lyric.sid` 去重，每帧调也只会真正请求一次 ✓
+        if nowSid != "" and lyric.sid != nowSid and lyric.sid != ("ff:" + nowSid) {
+            request_lyric()
+        }
+        // ① 自己清屏（透明窗框架不清 ⇒ 不清就有残影 ✗）
+        //   blend=NONE 直接把像素写成全透明，再切回普通混合画内容
+        r.setBlendMode(BlendMode.NONE)
+        r.setColorFloat(0.0, 0.0, 0.0, 0.0)
+        r.fillRect(0.0, 0.0, _float(DL_W), _float(DL_H))
+        r.setBlendMode(BlendMode.BLEND)
+
+        // ② 背景：**鼠标移到窗内才显**，移开淡出 ⇒ 平时只剩歌词文字（用户要求 ✓）
+        //   判定用"全局鼠标在窗口矩形里"：窗口位置我们自己维护（dlPosX/dlPosY），
+        //   比追 SDL 的 enter/leave 事件稳（后者在窗口被系统移动/多屏时容易漏 ✓）
+        //   拖动中恒显（不然一按住背景就消失，很难对准位置 ✗）
+        var[int, int](gx, gy) = core.getGlobalMouse()
+        bool hover = dlDrag or (gx >= dlPosX and gx < dlPosX + DL_W and
+                                gy >= dlPosY and gy < dlPosY + DL_H)
+        float tgt = if hover then 1.0 else 0.0
+        dlBgA = dlBgA + (tgt - dlBgA) * 0.35          // 指数逼近 ⇒ 淡入淡出约 4~6 帧（50ms/帧）
+        if dlBgA < 0.02 { dlBgA = tgt }               // 收敛到端点，免得一直"差一点"
+        if dlBgA > 0.02 {
+            r.setColorFloat(0.05, 0.05, 0.07, 0.72 * dlBgA)
+            r.fillRoundedRect(2.0, 2.0, _float(DL_W) - 4.0, _float(DL_H) - 4.0, 20.0)
+        }
+
+        if not dl_ensure_fonts() { return }
+
+        // ③ 当前句 / 下一句（直接读主窗口的解析结果 ⇒ 与歌词页永远一致 ✓）
+        string cur = ""
+        string nxt = ""
+        int li = -1
+        if lyric.has_lines() {
+            li = lyric.index_at(pos)
+            if li >= 0 and li < lyric.data.texts.len() { cur = lyric.data.texts[li] }
+            if li >= 0 and li + 1 < lyric.data.texts.len() { nxt = lyric.data.texts[li + 1] }
+        }
+        if cur == "" {
+            // 没歌词 / 还没到第一句 ⇒ 退化成"歌名 - 歌手"（别显示一个空框）
+            if nowSong.title != "" {
+                cur = nowSong.title
+                if nowSong.artist != "" { cur = cur + " - " + nowSong.artist }
+            } else {
+                cur = "还没有在播的歌"
+            }
+        }
+        float sung = if li >= 0 then lyric.sung_of(li, pos) else 0.0
+        // 背景淡出后是纯透明 ⇒ 文字要靠**阴影像素**在任何桌面上都读得清（不然白字压白底看不见 ✗）
+        bool shadow = dlBgA < 0.6
+        dl_draw_now(r, cur, sung, shadow)
+        if nxt != "" {
+            // 下一句：暗一档、不逐字
+            var[float, float](nw, _nh) = dlF2.measureString(nxt)
+            float nx = (_float(DL_W) - nw) / 2.0
+            if nx < 8.0 { nx = 8.0 }
+            if shadow { r.drawText(dlF2, nxt, nx + 1.0, 62.0, #000000B0) }
+            r.drawText(dlF2, nxt, nx, 60.0, #B4B4B4FF)
+        }
+        // [自测] 本窗自截图（只存一次）
+        if dlShotPath != "" and not dlShotDone and dlOpen and lyric.index_at(pos) >= 0 {
+            dlShotDone = true
+            try {
+                var sz = dlWin.getSize()
+                var s = r.readPixelsAt(0, 0, _int(_float(sz.w)), _int(_float(sz.h)))
+                if s != null {
+                    bool ok = SDL3.saveImagePNG(s, dlShotPath)
+                    SDL3.destroySurface(s)
+                    print("[dl] 截图 " + dlShotPath + " ok=" + _str(ok))
+                }
+            } catch e {
+                print("[dl] 截图失败：" + _str(e))
+            }
+        }
+    }
+
+    // 当前句：**逐字扫光**（像素级，与窗口内歌词同一观感 ✓）
+    //   做法就是"画两遍 + 裁一刀"：
+    //     ① 整行先画暗色
+    //     ② 按"已唱宽度"设裁剪矩形，再整行画亮色 ⇒ 分界线可以停在**半个字**中间，
+    //        而不是"这个字亮了/没亮"跳着走（用户反馈：逐字是真的，但不如窗口内平滑 ✗）
+    //   `sung` 是浮点字数（见 LyricView.sung_of：有逐字时间按字走、没有就按句内时间线性）
+    func dl_draw_now(Renderer r, string text, float sung, bool shadow) {
+        if text != dlCacheText { dl_build_cache(text) }
+        int n = dlChars.len()
+        if n == 0 { return }
+        float x0 = (_float(DL_W) - dlLineW) / 2.0
+        if x0 < 10.0 { x0 = 10.0 }
+        // ⚠ 超宽（长句）：从左 10px 起画，右边被窗口裁掉 —— 比"缩字号重排"简单，
+        //   桌面歌词本来就该是一句话，超长句极少（真遇到再考虑滚动）
+        float y0 = 12.0
+        // ⓪ 阴影（无背景时才画）：整行深色偏移 1.5/2 px，保证白字压在浅色桌面上也清楚 ✓
+        if shadow {
+            for 0 : n - 1 to i {
+                r.drawText(dlF1, dlChars[i], x0 + dlCx[i] + 1.5, y0 + 2.0, #000000B0)
+            }
+        }
+        // ① 未唱：整行暗色
+        for 0 : n - 1 to i {
+            r.drawText(dlF1, dlChars[i], x0 + dlCx[i], y0, #A8A8A8FF)
+        }
+        // ② 已唱宽度：整字累加，正在唱的那个字按比例（这就是"平滑"的来源）
+        float acc = 0.0
+        for 0 : n - 1 to i {
+            float ci = _float(i)
+            if ci + 1.0 <= sung {
+                acc = acc + dlCw[i]
+            } else {
+                if ci < sung { acc = acc + dlCw[i] * (sung - ci) }
+                break
+            }
+        }
+        if acc <= 0.0 { return }
+        SDL_Rect rc = SDL_Rect.malloc()
+        rc.x = 0
+        rc.y = 0
+        rc.w = _int(x0 + acc)
+        rc.h = DL_H
+        r.setClipRect(rc.to_ptr())
+        for 0 : n - 1 to i {
+            r.drawText(dlF1, dlChars[i], x0 + dlCx[i], y0, #FFFFFFFF)
+        }
+        r.clearClip()
+        rc.free()
+    }
+}
