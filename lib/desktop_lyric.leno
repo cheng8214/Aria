@@ -27,7 +27,7 @@ import strings
 import "./ui_kit.leno" as ui            // ui.ico()：锁图标的绝对路径（单文件打包后 res_dir ✓）
 import "./settings.leno" as cfgset      // 读「启动就显示桌面歌词」开关（设置 → 常规 ✓）
 use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode,
-          Button, Label, VBox, HBox, TitleBar, Panel)
+          Button, Label, VBox, HBox, TitleBar, Panel, Timer)
 use cfgset.Settings            // 歌词配色存在 Settings 里（dl_c_sung / dl_c_dim ✓）
 use core.SDL_Rect                       // 逐字扫光的裁剪矩形（setClipRect 收 Ptr[u8]）
 
@@ -140,21 +140,30 @@ export func dl_save_colors() {
     if not cfgset.save(s) { SDL3.toast("配色保存失败（配置目录不可写？）") }
 }
 
+// ★ 2026-11-17：**只让歌词窗自己重绘**（框架 F4 起支持：`Window.redraw()` → `requestRedrawWindow(wid)`）
+//   ⚠ 别再用 `SDL3.markFrameRedraw()` 刷歌词：那是**全局**请求 ⇒ 主窗口（卡片墙那页重绘 ~28ms）
+//     会跟着整帧重绘。实测：桌面歌词 20fps 心跳把主窗口顶到 ~60fps、CPU 4.7s/21.6s ≈ 22% ✗
+//   · 窗没开 ⇒ 什么都不做（不是退回全局：本来就没有歌词要刷）
+//   · 主窗口那边要刷的地方（底栏按钮图标 / 弹窗预览）自己调全局 mark ✓
+func dl_want_frame() {
+    if dlOpen { dlWin.redraw() }
+}
+
 export func color_apply_sung(Color c) {
     dlSung = c
     dl_save_colors()
-    SDL3.markFrameRedraw()
+    dl_want_frame()
 }
 export func color_apply_dim(Color c) {
     dlDim = c
     dl_save_colors()
-    SDL3.markFrameRedraw()
+    dl_want_frame()
 }
 export func color_reset() {
     dlSung = #FFFFFFFF
     dlDim = #A8A8A8FF
     dl_save_colors()
-    SDL3.markFrameRedraw()
+    dl_want_frame()
 }
 export func color_get_sung(): int { return dlSung }
 export func color_get_dim(): int  { return dlDim }
@@ -260,7 +269,7 @@ extend pl.Player {
         if rc == 1 { SDL3.toast("这个平台不支持锁定桌面歌词（穿透目前只有 Windows）"); return }
         if rc != 0 { return }
         SDL3.toast("桌面歌词已锁定 · 鼠标已穿透；点底栏「歌词」按钮解锁")
-        SDL3.markFrameRedraw()
+        dl_want_frame()                             // 只有歌词窗外观变了（背景/锁图标消失）
     }
 
     func dl_unlock() {
@@ -269,7 +278,7 @@ extend pl.Player {
         dlLocked = false
         dlDrag = false
         dlMoved = false
-        SDL3.markFrameRedraw()
+        dl_want_frame()
     }
 
     // ==================== 窗口内两颗小按钮（齿轮 / 锁，都在右侧）====================
@@ -478,19 +487,28 @@ extend pl.Player {
         //   于是"桌面歌词开着、主界面停在首页/搜索页"时，逐字进度是 **200ms 一跳**的台阶：
         //     · 咬字密/字多的歌 ⇒ 一眼看出"一格一格"（用户说的不平顺 ✗）
         //     · 慢歌、字少的歌 ⇒ 台阶不明显，看着还行（"有些歌平顺"就是它 ✓）
-        //   ⇒ 现在每帧（50ms）从 `snd.getPosition()` 采一次真位置，分辨率从 200ms → 50ms（4×）✓
-        //   ⚠ 拖动期间不刷（跟手度优先）；**暂停/没在播时降到 ~10fps**：框架一帧要渲**所有**窗口，
-        //     主窗口那页很重，空闲时还 20fps 空转是白烧 CPU（之前 33ms 心跳把 CPU 从 3% 顶到 10% ✗）
-        w.addTimer(50, func() {
+        //   ⇒ 现在每帧从 `snd.getPosition()` 采一次真位置，**33ms（30fps）**——与主界面歌词页同口径 ✓
+        //   ★ 2026-11-17：之前不敢用 33ms，是因为 `markFrameRedraw()` 是**全局**的：一帧要渲**所有**窗口，
+        //     主窗口那页很重（~28ms/帧）⇒ 33ms 心跳把 CPU 从 3% 顶到 10% ✗
+        //     框架 F4 修好后（`Window.redraw()` 只置本窗 dirty），这里改成 30fps **不会**再拖主窗口 ✓
+        //   ⚠ 拖动期间不刷（跟手度优先）；**暂停/没在播时降到 ~10fps**：悬停淡入够用，也不白烧 CPU ✓
+        // ★★ 2026-11-17（关键）：**必须关掉定时器的自动重绘**（`autoRedraw = false`）——
+        //   框架的定时器默认每拍都 `requestRedraw()`（**全局**），33ms ⇒ 30 次/秒时**不管**
+        //   我们在回调里多克制地调 `dl_want_frame()`，主窗口照样被全量重绘 ✗
+        //   实测证据（LENO_REDRAW_TRACE=1）：改成 per-window 之后主窗口仍是 60fps，
+        //   `glob` 计数 ≈ 32/s，`winOnly` 只有 10/s ⇒ 全局请求来自这条定时器自身 ✓
+        //   （与 `page_lyric` 的 `lyrT.autoRedraw = false` 同一个道理，那边 2026-11-08 踩过 ✓）
+        Timer dlT = w.addTimer(33, func() {
             if dlDrag { return }
             if playing {
                 dl_sync_pos()
-                SDL3.markFrameRedraw()
+                dl_want_frame()
                 return
             }
             dlIdleSkip = dlIdleSkip + 1
-            if dlIdleSkip >= 2 { dlIdleSkip = 0; SDL3.markFrameRedraw() }   // 悬停淡入也够用 ✓
+            if dlIdleSkip >= 3 { dlIdleSkip = 0; dl_want_frame() }   // 33ms×3 ≈ 100ms（10fps）✓
         })
+        dlT.autoRedraw = false          // ← 见上面那段：不加这句，前面所有克制都白搭 ✗
         w.run(func(Event ev): bool { return dl_event(ev) },
               func(Renderer r) { dl_paint(r) })
         dlOpen = true                               // ★ 只有到这里窗口才真的可用了（回调已注册）
@@ -587,7 +605,7 @@ extend pl.Player {
         if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
             dlDrag = false
             dlMoved = false
-            SDL3.markFrameRedraw()                     // 松手补一帧（拖动期间没主动刷）✓
+            dl_want_frame()                            // 松手补一帧（拖动期间没主动刷）✓
         }
         return true
     }
