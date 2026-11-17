@@ -1894,7 +1894,14 @@ extend pl.Player {
 
     // 每拍（200ms）推进播放进度
     func start_timer() {
-        win.addTimer(200, func() { on_tick() })
+        // ★★ 2026-11-17：**关掉这个定时器的自动重绘**（原来默认 true ⇒ 每拍全窗口重绘，
+        //   哪怕界面上一个字都没变：空闲时 5 次/秒 × ~2.5ms ≈ 1.2% CPU ✗）。
+        //   前提是"改状态的地方自己会请求重绘"—— 框架这轮已补齐：
+        //     Label.set_text / Slider.set_value / Panel.set_bg_color / ImageView.set_spin
+        //     都只在**真的变了**时 mark ✓（见各自源码里的注释）
+        //   ⇒ 没在播、界面静止时主窗口不再出帧；播放中进度条每拍变化 → 照常有帧 ✓
+        Timer tickT = win.addTimer(200, func() { on_tick() })
+        tickT.autoRedraw = false
         // 歌词刷新**独立定时器**（33ms ≈ 30fps）：帧间隔由定时器保证均匀，
         //   不依赖"渲染回调里再请求下一帧"那条链路（那条会忽快忽慢 ⇒ 一顿一顿 ✗）
         // ★ 2026-11-08：关掉「到点自动重绘」。
@@ -1977,6 +1984,11 @@ extend pl.Player {
         // ⓪b 悬停注入（ARIA_HOVERAT=N）：鼠标停在表格第 1 行上，验证**行级 tip**（大小/格式/路径）
         //   提示气泡有延迟（默认 500ms）⇒ 截图要在这之后再拍 ✓
         // ⓪f 桌面歌词探针（ARIA_DESKTOP_LYRIC=1）：第 8 拍自动打开（验窗能建、不崩 ✓）
+        // ★ 2026-11-17：**截图探针要自己请求一帧** —— `ARIA_SHOT` 走的是渲染叠加层，
+        //   而界面现在"没变化就不出帧"（定时器 autoRedraw 已关）⇒ 不主动请求的话，
+        //   探针会一直等不到那一帧（实测：进程挂到超时 ✗）
+        if shotPath != "" and steps >= shotAt { SDL3.requestRedraw() }
+
         if steps == 8 and _env("ARIA_DESKTOP_LYRIC") != null and not dl_is_on() {
             toggle_desktop_lyric()
             print("[dl] 探针：已请求打开桌面歌词 on=" + _str(dl_is_on()))
