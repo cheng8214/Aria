@@ -1894,14 +1894,12 @@ extend pl.Player {
 
     // 每拍（200ms）推进播放进度
     func start_timer() {
-        // ★★ 2026-11-17：**关掉这个定时器的自动重绘**（原来默认 true ⇒ 每拍全窗口重绘，
-        //   哪怕界面上一个字都没变：空闲时 5 次/秒 × ~2.5ms ≈ 1.2% CPU ✗）。
-        //   前提是"改状态的地方自己会请求重绘"—— 框架这轮已补齐：
-        //     Label.set_text / Slider.set_value / Panel.set_bg_color / ImageView.set_spin
-        //     都只在**真的变了**时 mark ✓（见各自源码里的注释）
-        //   ⇒ 没在播、界面静止时主窗口不再出帧；播放中进度条每拍变化 → 照常有帧 ✓
-        Timer tickT = win.addTimer(200, func() { on_tick() })
-        tickT.autoRedraw = false
+        // ⚠ 2026-11-17 **回退**：一度把这里的 `autoRedraw` 关掉（想省空闲重绘），
+        //   但前提是框架的 `Label.set_text` / `Slider.set_value` 自己会 mark ——
+        //   那几个 commit 已随 `d43abf94` 一起回退 ⇒ 这里若继续关掉，定时器驱动的
+        //   界面更新（进度、时间、状态文）就会**不刷新** ✗
+        //   ⇒ 回到默认（每拍自动重绘）。等框架侧 setter 的按需 mark 重新落地后再关。
+        win.addTimer(200, func() { on_tick() })
         // 歌词刷新**独立定时器**（33ms ≈ 30fps）：帧间隔由定时器保证均匀，
         //   不依赖"渲染回调里再请求下一帧"那条链路（那条会忽快忽慢 ⇒ 一顿一顿 ✗）
         // ★ 2026-11-08：关掉「到点自动重绘」。
