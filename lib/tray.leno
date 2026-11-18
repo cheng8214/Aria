@@ -41,8 +41,8 @@ use SDL3.(Tray, PopMenu)
 // ==================== 状态（全局只有一个托盘 ⇒ 模块级 ✓）====================
 //   开没开一律看 `trayOn` 这个 bool，**不拿 trayObj 判空**：
 //   struct 值类型默认"已分配"，`trayObj != null` 在没建过时也可能是 true（Leno 的老坑 ✓）
-Tray trayObj = null
-PopMenu trayMenu = null
+Tray? trayObj = null
+PopMenu? trayMenu = null
 bool trayOn = false            // 托盘**真的**建起来了（False ⇒ 调用方什么都不用做 ✓）
 bool trayMenuOk = false
 Ptr[u8] trayIconSurf = null    // 见文件头 ①：退出前不碰它

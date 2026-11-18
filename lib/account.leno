@@ -590,7 +590,7 @@ export func queue_len(): int {
 }
 
 // 取队首（不删）—— 线程发完再 queue_pop ✓
-export func queue_peek(): Dict {
+export func queue_peek(): Dict? {
     queue_load()
     if _q.len() == 0 { return null }
     return _q[0] as Dict
@@ -617,7 +617,7 @@ export func report_sync(Account a, Dict ev): bool {
 }
 
 // 拉个人统计（资料页用；失败返回 null，界面显示 "—" 即可）
-export func stats(Account a): Dict {
+export func stats(Account a): Dict? {
     if a.token == "" { return null }
     Response r = do_get(a.base, "/api/stats", a.token)
     if not r.ok() { return null }
@@ -626,7 +626,7 @@ export func stats(Account a): Dict {
 
 
 // 广场数据（需登录）：GET /api/square ⇒ {topPlay, topDownload, users}
-export func square(Account a): Dict {
+export func square(Account a): Dict? {
     if a.token == "" { return null }
     Response r = do_get(a.base, "/api/square", a.token)
     if not r.ok() { return null }
@@ -634,7 +634,7 @@ export func square(Account a): Dict {
 }
 
 // 某用户的公开资料 + 最近在听（需登录）：GET /api/user/:id
-export func user_info(Account a, string uid): Dict {
+export func user_info(Account a, string uid): Dict? {
     if a.token == "" or uid == "" { return null }
     Response r = do_get(a.base, "/api/user/" + uid, a.token)
     if not r.ok() { return null }
@@ -649,7 +649,7 @@ export func user_info(Account a, string uid): Dict {
 //   `coverB64` = 歌单自选封面（base64，可为空）。空 = 不传 ⇒ 服务端**保留**原封面；
 //   非空 = 覆盖。客户端拿不到对方的本地文件，所以封面必须跟着上传（否则对方只能看到默认音符 ✗）
 export func share_playlist(Account a, string pid, string name, string desc,
-                           Array[Array[string]] songs, string coverB64 = ""): Dict {
+                           Array[Array[string]] songs, string coverB64 = ""): Dict? {
     if a.token == "" or pid == "" or name == "" { return null }
     Array rows = []
     for songs to s {
@@ -723,7 +723,7 @@ export func shared_playlists(Account a, string sort, int limit): Array[Dict] {
 }
 
 // 某张分享歌单的详情（含歌曲列表；服务端会顺手 +1 点开次数）
-export func shared_playlist(Account a, string id): Dict {
+export func shared_playlist(Account a, string id): Dict? {
     if a.token == "" or id == "" { return null }
     Response r = do_get(a.base, "/api/playlist/" + id, a.token)
     if not r.ok() { return null }
@@ -738,7 +738,7 @@ export func unshare_playlist(Account a, string id): bool {
 }
 
 // 点赞 / 取消点赞（同一张歌单每人只算一次，服务端靠 (sid,uid) 主键去重）
-export func like_shared_playlist(Account a, string id, bool on): Dict {
+export func like_shared_playlist(Account a, string id, bool on): Dict? {
     if a.token == "" or id == "" { return null }
     Response r = do_post(a.base, "/api/playlist/like",
                          jsons.encode({id: _int(id), on: (if on then 1 else 0)}), a.token)
@@ -748,7 +748,7 @@ export func like_shared_playlist(Account a, string id, bool on): Dict {
 
 // 自己分享的那张歌单的统计（播放/点赞）—— 本地歌单页只有本地 id，按 (uid, pid) 查
 //   返回 {found:0} 表示这张歌单还没分享过 ✓
-export func playlist_stats(Account a, string pid): Dict {
+export func playlist_stats(Account a, string pid): Dict? {
     if a.token == "" or pid == "" { return null }
     Response r = do_get(a.base, "/api/playliststats?pid=" + pid, a.token)
     if not r.ok() { return null }
@@ -761,7 +761,7 @@ export func playlist_stats(Account a, string pid): Dict {
 // 发一条评论；parent > 0 = 回复某条顶层评论（★ 2026-11-06 评论区升级 ✓）
 // parent = 顶层评论 id（分组用）；to = 被回复的那条评论 id（展示"回复 @某人"用）✓
 export func post_playlist_comment(Account a, string id, string content,
-                                  int parent = 0, int toCid = 0): Dict {
+                                  int parent = 0, int toCid = 0): Dict? {
     if a.token == "" or id == "" or content == "" { return null }
     var body = {id: _int(id), content: content}
     if parent > 0 { body.set("parent", parent) }
@@ -773,7 +773,7 @@ export func post_playlist_comment(Account a, string id, string content,
 // 消息通知：谁回复/赞了我的评论（★ 2026-11-06）
 //   → {ok, unread, items:[{kind, cid, parent, sid, plname, from, fromUid, aver, content, ts}]}
 //   mark = true 时服务端顺手标记已读（省掉单独的 read 请求 ✓）
-export func fetch_notices(Account a, int limit, bool mark = false): Dict {
+export func fetch_notices(Account a, int limit, bool mark = false): Dict? {
     if a.token == "" { return null }
     string q = "/api/notices?limit=" + _str(limit) + (if mark then "&mark=1" else "")
     Response r = do_get(a.base, q, a.token)
@@ -808,7 +808,7 @@ export func mark_notices_read(Account a) {
 }
 
 // 评论点赞 / 取消 → 返回最新点赞数（null = 失败）
-export func like_playlist_comment(Account a, string cid, bool on): Dict {
+export func like_playlist_comment(Account a, string cid, bool on): Dict? {
     if a.token == "" or cid == "" { return null }
     Response r = do_post(a.base, "/api/playlist/comment/like",
                          jsons.encode({cid: _int(cid), on: (if on then 1 else 0)}), a.token)

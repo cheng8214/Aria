@@ -1,4 +1,4 @@
-﻿// desktop_lyric.leno — 桌面歌词（独立无边框置顶小窗）
+// desktop_lyric.leno — 桌面歌词（独立无边框置顶小窗）
 // ----------------------------------------------------------------------------
 // 为什么要单开一个窗口：歌词要浮在桌面/其它应用之上，主窗口最小化也得能看 ✓
 //
@@ -61,16 +61,16 @@ const float DL_BTN_PAD = 4.0
 // 首次摆位时离**可用区底边**（= 任务栏上沿）留几像素：完全贴着看着压住了，留一点呼吸 ✓
 const int DL_GAP = 8
 
-Window dlWin = null
+Window? dlWin = null
 bool dlOn = false
 // ★★ 开窗状态一律用这个 bool 判，**绝不拿 dlWin 去判 null 或读字段**：
-//   实测（2026-11-16）`Window dlWin = null` 之后 `dlWin != null` 仍会被判成 true
+//   实测（2026-11-16）`Window? dlWin = null` 之后 `dlWin != null` 仍会被判成 true
 //   （编译器把结构体当"值类型、默认已分配"），紧接着 `dlWin.ok` 就报
 //   「字段访问需要结构体对象 ⇒ 不是 struct 实例（可能是 null）」并把主循环打断 ✗
 //   ⇒ 状态与句柄分开记：dlOpen 是唯一权威，dlWin 只在实际用窗时读 ✓
 bool dlOpen = false
 // 两行**同一个字体对象**（用户要求上下两行字号一样 ✓）
-Font dlF1 = null
+Font? dlF1 = null
 // 拖动（窗口位置自己维护：框架没封装 getPosition）
 //   ★★ 2026-11-16 修「拖拽感很强」：**必须用屏幕全局坐标**。
 //     原来用 `ev.mousePos()`（相对窗口）+ 每次移动窗口后再拿相对坐标算增量 ⇒

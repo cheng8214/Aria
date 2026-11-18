@@ -276,7 +276,7 @@ func peek_username(Dict req): string {
 }
 
 // 全局管道：访问日志 + 登录/注册限流（返回 null = 放行）
-export func guard(Dict req): Dict {
+export func guard(Dict req): Dict? {
     string m = _str(req["method"])
     string p = _str(req["path"])
     string ip = req_ip(req)

@@ -321,7 +321,7 @@ export func is_admin_req(Dict req): bool {
 }
 
 // 管理员接口统一入口：不是管理员 ⇒ 403（并记一笔，便于排查是不是有人在试探）
-export func admin_only(Dict req): Dict {
+export func admin_only(Dict req): Dict? {
     if is_admin_req(req) { return null }
     util.sec_log("ADMIN_DENY", "ip=" + util.req_ip(req) + " user=" + _str(req.get("user", "")) +
             " path=" + _str(req.get("path", "")))
