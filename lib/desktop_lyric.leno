@@ -505,8 +505,14 @@ extend pl.Player {
                 dl_want_frame()
                 return
             }
+            // ★ 2026-11-19（用户："停止时定时器是不是没停"）：确认原先是 10fps 一直刷 ——
+            //   暂停后画面其实**不会变**（pos 不动、歌词不动），只有"背景淡入淡出"那几帧需要连续刷新。
+            //   现在：动画期间照旧每拍刷；完全静止时降到 2fps 兜底（外部换歌/歌词更新自己有事件补帧 ✓）
+            //   ⇒ 暂停久坐时几乎不产生重绘，CPU 回到空闲 ✓
+            bool anim = dlBgA > 0.02 and dlBgA < 0.98
             dlIdleSkip = dlIdleSkip + 1
-            if dlIdleSkip >= 3 { dlIdleSkip = 0; dl_want_frame() }   // 33ms×3 ≈ 100ms（10fps）✓
+            int need = if anim then 1 else 15          // 15 × 33ms ≈ 500ms（2fps）
+            if dlIdleSkip >= need { dlIdleSkip = 0; dl_want_frame() }
         })
         dlT.autoRedraw = false          // ← 见上面那段：不加这句，前面所有克制都白搭 ✗
         w.run(func(Event ev): bool { return dl_event(ev) },
@@ -606,6 +612,11 @@ extend pl.Player {
             dlDrag = false
             dlMoved = false
             dl_want_frame()                            // 松手补一帧（拖动期间没主动刷）✓
+        }
+        // ★ 2026-11-19：暂停时定时器降到 2fps ⇒ 悬停背景不能靠它及时出现
+        //   鼠标一动就给一帧（悬停判定在 dl_paint 里用全局鼠标算，立刻生效 ✓）
+        if ev.isMouseMotion() {
+            dl_want_frame()
         }
         return true
     }

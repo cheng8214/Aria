@@ -1,4 +1,4 @@
-// lib/player_core.leno — Player 的窗口骨架与导航（extend）
+﻿// lib/player_core.leno — Player 的窗口骨架与导航（extend）
 //
 // ⚠ 文件名与内容不完全对应：这里**不是**“模型/状态”，而是——
 //     · 入口与背景：run / paint_bg
@@ -224,6 +224,17 @@ extend pl.Player {
         win.add(qRoot)
         qOpen = false
         qRoot.set_visible(false)
+
+        // ---- 歌词层（★ 2026-11-19）：窗口级绝对定位的**透明**浮层，盖住内容区 ----
+        //   与播放列表浮层同一套（`win.add` 不进布局）：z 更高、不占空间 ✓
+        //   背景全透明 ⇒ 底下的背景插画照样透出来，观感与页面式一致 ✓
+        //   ⚠ 背景**不能全透明**：歌词页原来靠"底层页面被清空"露出插画，浮层式下底层还在
+        //     ⇒ 透明底会把首页卡片一起透出来（重影 ✗，实测）。用接近主题的**高不透明**白，
+        //     既能盖住底层控件，又保留一点背景插画的暖调 ✓
+        lyrRoot = SDL3.createPanel({x: pl.SIDE_W, y: tbH, w: 800, h: 500,
+                                    bg_color: #00000000, border: false, clip: true})
+        win.add(lyrRoot)
+        lyrRoot.set_visible(false)
 
         // ---- 轻提示（toast）：已上移框架托管（2026-10-30，见 sdl_toast.leno）----
         //   margin = 胶囊底边距窗口底部：旧实现顶边在 vh-66-92、胶囊高 38 ⇒ 底边距底 120，
@@ -1899,6 +1910,8 @@ extend pl.Player {
     func set_nav(int idx) {
         // 点了导航要真的**换页**（原来只改高亮 ⇒ 曾出现"点了没切换"）
         //   内容区按新页面重建（标题 / 说明 / 卡片都跟着换），并回到顶部。
+        // ★ 2026-11-19：歌词层是浮层 ⇒ 用户点侧栏/底栏切页时先把它收掉（否则会盖着新页面 ✗）
+        if lyrOpen and idx != NavPage.lyrics { lyr_close() }
         bool changed = idx != curNav
         curNav = idx
         // 排行榜 / 发现：侧栏走的是 set_nav（不经过 nav_apply）⇒ 在这里触发首屏拉取 ✓
@@ -2476,20 +2489,47 @@ extend pl.Player {
         return nowSid != "" or nowSong.title != "" or nowSong.path != ""
     }
 
-    func show_lyric_page() {
-        show_scroll()
-        content.add(ui.lbl("歌词", 25, pl.C_TXT, true), {grow: 0, shrink: 0, basis: 36, align: 3})
+    // ★ 2026-11-19：歌词页从"页面"改成"浮层"——这里只**构建内容**（返回 VBox），
+    //   由 lyr_open() 挂到浮层容器上；不再碰 `mainCol` / `sv` / `content` ⇒ 底层页面完全不动 ✓
+    func build_lyric_page(): VBox {
+        // ★ 2026-11-19（用户："放大后歌词/专辑还在原位、不能固定死位置"）：
+        //   布局全部改成**跟着浮层实时尺寸**算（pw/ph 每次构建都重新取）——
+        //   原来用 `win.getSize().h - 240` 和写死的 `cs = 240`，窗口一变就错位 ✗
+        //   ⚠ 宽度必须用 `lyrRoot.get_w()`：`cardSize.content_w()` 只在 rebuild_content 里更新，
+        //     而歌词层开着时 rebuild_content 会提前 return（见其开头）⇒ cardSize 是**旧值**，
+        //     全屏后布局完全不变（用户实测 ✗）✓
+        float pw = lyrRoot.get_w()
+        float ph = lyrRoot.get_h()
+        if pw < 420.0 { pw = 420.0 }
+        if ph < 360.0 { ph = 360.0 }
+        float innerW = pw - _float(pl.PAD) * 2.0
+        // 字号缩放：以 1000px 宽为基准（0.9~1.6）—— 全屏时字跟着变大，不是小字摊在大屏上 ✓
+        float sc = pw / 900.0
+        if sc < 0.9 { sc = 0.9 }
+        if sc > 1.6 { sc = 1.6 }
+        lyric.set_font_scale(sc)                  // 歌词本体字号/行高（见 LyricView ✓）
+        float t1h = 36.0 * sc                     // 标题行高
+        float t2h = 18.0 * sc                     // 副标题行高
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: pw, h: ph,
+                                     pad_x: pl.PAD, pad_y: 6, spacing: 8})
+        page.add(ui.lbl("歌词", 25 * sc, pl.C_TXT, true), {grow: 0, shrink: 0, basis: t1h, align: 3})
         string sub = if has_now() then nowTitle.get_text() + " · " + nowArtist.get_text() else "还没有在播的歌"
-        content.add(ui.lbl(sub, 11, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: 18, align: 3})
+        page.add(ui.lbl(sub, 11 * sc, pl.C_TXT_DIM, false), {grow: 0, shrink: 0, basis: t2h, align: 3})
 
-        // 歌词视口高：窗口高 −（顶栏 58 + 标题区 ~56 + 底栏 ~90 + 边距）—— 尽量吃满剩余高度 ✓
-        float lvh = _float(win.getSize().h) - 240.0
-        if lvh < 240.0 { lvh = 240.0 }
+        // 歌词视口高 = 浮层高 − 标题区 − 频谱(SPEC_H) − 间距/内边距
+        //   ★ 2026-11-19：操作行放回**左侧列**（用户："按钮应该在原来位置不动"）⇒ 只让频谱占底部
+        float lvh = ph - t1h - t2h - pl.SPEC_H - 56.0
+        if lvh < 220.0 { lvh = 220.0 }
         lyric.viewH = lvh
-        HBox row = SDL3.createHBox({x: 0, y: 0, w: _float(cardSize.content_w()), h: lvh,
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: pw, h: lvh,
                                     pad_x: 0, pad_y: 10, spacing: pl.PAD})
         // 左：大圆封面 + **图片下方**歌名 / 歌手（整体顶对齐 ⇒ 图片上移 ✓）
-        int cs = 240
+        //   ★ 封面尺寸按内容区**比例**算（原来固定 240 ⇒ 放大窗口后专辑缩在左上角、右边空一大片 ✗）
+        //     上限放到 420：全屏时专辑才够大，不是一个小圆点在左上角 ✓
+        int cs = _int(innerW * 0.34)
+        if cs < 220 { cs = 220 }
+        if cs > 420 { cs = 420 }
+        float csF = _float(cs)
         VBox left = SDL3.createVBox({x: 0, y: 0, w: _float(cs), h: lvh,
                                      pad_x: 0, pad_y: 0, spacing: 10})
         // 封面优先用**已在本地缓存**的那张（纯本地判断，不联网 —— cover_of() 是会下网的 ✗）：
@@ -2512,76 +2552,84 @@ extend pl.Player {
         if tname == "" { tname = "—" }
         // 歌名（图片正下方，粗体、居中）
         var[float, float](nw, nh) = lyric.fTitle.measureString(tname)
-        HBox trow = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 26,
+        HBox trow = SDL3.createHBox({x: 0, y: 0, w: csF, h: 26 * sc,
                                      pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
-        trow.add(ui.lbl(tname, 15, pl.C_TXT, true),
+        trow.add(ui.lbl(tname, 15 * sc, pl.C_TXT, true),
                  {grow: 0, shrink: 0, basis: if nw < _float(cs) then nw + 2.0 else _float(cs), align: 3})
-        left.add(trow, {grow: 0, shrink: 0, basis: 26, align: 3})
+        left.add(trow, {grow: 0, shrink: 0, basis: 26 * sc, align: 3})
         if nowArtist.get_text() != "" {
             var[float, float](aw, ah) = lyric.fArtist.measureString(nowArtist.get_text())
 
-            HBox arow = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 20,
+            HBox arow = SDL3.createHBox({x: 0, y: 0, w: csF, h: 20 * sc,
                                          pad_x: 0, pad_y: 0, spacing: 0, justify: 1})
             // 歌手用 MID 而不是 DIM：浅色背景插画上 DIM 几乎看不见（实测截图发虚 ✗）
-            arow.add(ui.lbl(nowArtist.get_text(), 12.5, pl.C_TXT_MID, false),
+            arow.add(ui.lbl(nowArtist.get_text(), 12.5 * sc, pl.C_TXT_MID, false),
                      {grow: 0, shrink: 0, basis: if aw < _float(cs) then aw + 2.0 else _float(cs), align: 3})
-            left.add(arow, {grow: 0, shrink: 0, basis: 20, align: 3})
+            left.add(arow, {grow: 0, shrink: 0, basis: 20 * sc, align: 3})
         }
 
         // 频谱：封面/歌名/歌手下方的跳动柱 —— 数据由 lyr_ui_tick 从 LenoMusic 的 Spectrum 取（真 FFT）
         //   每根柱 = 一条淡色轨道 + 实心柱体（静音时也有 3px 底座，看得出"这里有一条频谱"✓）
         //   为什么不用正弦波假装：模块已经有真频谱了，跟着真实低频/人声跳才不假 ✓
-        Canvas specCv = SDL3.createCanvas({x: 0, y: 0, w: _float(cs), h: pl.SPEC_H, pad: 0,
+        // ★ 2026-11-19：频谱改成**横贯整页**（原来塞在 240px 的左列里，窄得像装饰 ✗）
+        Canvas specCv = SDL3.createCanvas({x: 0, y: 0, w: innerW, h: pl.SPEC_H, pad: 0,
                                            bg_color: #00000000, border: false})
         specCv.on_draw(func(Renderer sr, float sox, float soy, float scw, float sch) {
-            float gap = 2.0
-            float bw = (scw - gap * _float(pl.SPEC_BARS - 1)) / _float(pl.SPEC_BARS)
-            if bw < 2.0 { bw = 2.0 }
-            // 居中：总宽 = 柱宽*柱数 + 间隙*(柱数-1)，窗口变宽时整排跟着居中（不会偏到左边 ✓）
-            float total = bw * _float(pl.SPEC_BARS) + gap * _float(pl.SPEC_BARS - 1)
+            // ★ 2026-11-19（用户："频谱好别扭，不要矩形框，改成渐变"）：
+            //   ① **去掉整排淡色轨道框** —— 那是"一排圆角矩形"的观感来源（静音时尤其像占位框 ✗）
+            //   ② 柱体只留**竖向渐变**：底深粉 → 顶近白，像"光柱"而不是色块 ✓
+            //   ③ 没有数据（暂停/未播放）⇒ **什么都不画**，交给背景（以前画一排空轨道很显眼 ✗）
+            if not specOk { return }
+            // ④ 柱数按宽度自适应：24 个频段**线性插值**成更多根细柱
+            //    —— 铺满整页时每根还只有 12~13px，不会变成"24 根大柱子" ✓
+            int src = pl.SPEC_BARS
+            if specBars.len() < src { return }
+            int want = _int(scw / 13.0)
+            if want < src { want = src }
+            if want > src * 6 { want = src * 6 }
+            float gap = 3.0
+            float bw = (scw - gap * _float(want - 1)) / _float(want)
+            if bw < 1.5 { bw = 1.5 }
+            float total = bw * _float(want) + gap * _float(want - 1)
             float x0 = sox + (scw - total) / 2.0
-            float top = soy + 4.0                        // 轨道顶端（上方留 4px 呼吸）
-            float inner = sch - 8.0                      // 可动范围
-            float baseY = top + inner                    // 柱底：所有柱对齐同一条线 ✓
-            float rad = bw * 0.5                         // 圆头（胶囊）
-            for pl.SPEC_BARS to i {
-                float x2 = x0 + _float(i) * (bw + gap)
-                // ① 轨道：极淡粉底条 —— 给出"最高能到哪"的参照，静音时像一排整齐的小刻度 ✓
-                sr.setColor(#E4709B33)
-                sr.fillRoundedRect(x2, top, bw, inner, rad)
-                float v = if specOk then specBars[i] else 0.0
+            float top = soy + 2.0
+            float inner = sch - 4.0
+            if inner < 8.0 { return }
+            float baseY = top + inner                        // 柱底：所有柱对齐同一条线 ✓
+            float rad = bw * 0.5
+            for 0 : want - 1 to i {
+                // 采样（线性插值；`want == 1` 时直接取第一个）
+                float fi = 0.0
+                if want > 1 { fi = _float(i) * _float(src - 1) / _float(want - 1) }
+                int a = _int(fi)
+                if a < 0 { a = 0 }
+                if a > src - 2 { a = src - 2 }
+                float f = fi - _float(a)
+                float v = specBars[a] + (specBars[a + 1] - specBars[a]) * f
                 if v < 0.0 { v = 0.0 }
                 if v > 1.0 { v = 1.0 }
-                float h2 = inner * (0.04 + 0.96 * v)
-                if h2 < 3.0 { h2 = 3.0 }
+                // 轻微抬升：人耳感知本来就不是线性的，原始幅度在轻柔段落只有 5%~10%
+                //   ⇒ 不抬升的话整排像"贴底的一条细纹"（用户："好别扭"）✓
+                v = v * 1.45
+                if v > 1.0 { v = 1.0 }
+                float h2 = inner * (0.02 + 0.98 * v)
+                if h2 < 2.0 { h2 = 2.0 }
                 float ty = baseY - h2
-                // ② 柱体：竖向渐变（柱顶浅粉 → 柱底主色）
-                //   用 fillGradientRect（一次 RenderGeometry 提交）而不是逐行圆角渐变 —— 24 根柱 × 30fps 下便宜得多 ✓
-                sr.fillGradientRect(x2, ty, bw, h2, #F79CBEFF, #DE5D8BFF, 0)
-                // ③ 柱顶圆头帽：盖掉渐变矩形的方角，柱子顶部看着是圆的 ✓
-                if h2 > 6.0 {
-                    sr.setColor(#F79CBEFF)
-                    sr.fillRoundedRect(x2, ty, bw, 4.0, rad)
-                }
-                // ④ 峰值小条（保持后缓缓滑落）：节奏感靠它 —— 柱顶冲上去、白条先停住再自己掉下来 ✓
-                //   光画白条、柱体落下后会"悬在空中"像噪点 ✗ ⇒ 补一条极淡的竖线接到柱顶，读作"峰值标记"✓
-                float pk = if specOk then specPeaks[i] else 0.0
-                if pk > v + 0.05 {
-                    float py = baseY - inner * (0.04 + 0.96 * pk) - 3.0
-                    if py < top { py = top }
-                    if py > ty + 6.0 {
-                        sr.setColor(#FFFFFF30)
-                        sr.fillRect(x2 + bw * 0.5 - 0.5, ty + 3.0, 1.0, py - ty - 3.0)
-                    }
-                    sr.setColor(#FFFFFFCC)
-                    sr.fillRoundedRect(x2, py, bw, 2.0, 1.0)
+                float x2 = x0 + _float(i) * (bw + gap)
+                // 渐变光柱：顶 #FFEAF3（近白粉）→ 底 #DE5D8B（主粉）
+                sr.fillGradientRect(x2, ty, bw, h2, #FFEAF3FF, #DE5D8BFF, 0)
+                // 顶端 2.5px 圆头（只是盖掉方角，不是描边 ⇒ 不会变回"框"）
+                if h2 > 5.0 and bw > 3.0 {
+                    sr.setColor(#FFEAF3FF)
+                    sr.fillRoundedRect(x2, ty, bw, 2.5, rad)
                 }
             }
         })
-        left.add(specCv, {grow: 0, shrink: 0, basis: pl.SPEC_H, align: 3})
+        // （频谱稍后挂到页面底部整宽，不再塞进左列 ✓）
 
         // 操作行：♥ 收藏 / ⬇ 下载 / ☰ 播放列表 —— 全部复用底栏那套逻辑（状态一致，不做第二份 ✓）
         //   放频谱下面：封面那一列本来就有富余高度，视线不用在页面上下跑 ✓
+        // ★ 2026-11-19：操作行宽度回到**左列宽**（它已经放回左列，原来就是居中在封面下方 ✓）
         HBox ops = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 36,
                                     pad_x: 0, pad_y: 0, spacing: 16, justify: 1})
         lyrLikeBtn = lyr_op_btn(if liked then "sc1.png" else "sc.png", "喜欢", 36)
@@ -2597,19 +2645,20 @@ extend pl.Player {
         //   用文字「词」而不是图标：图库里没有合适的"词"图标，文字一眼就能认 ✓
         //   ★ 2026-11-16 晚：三态（开 / 关 / 解锁）—— 提示语统一由 toggle_desktop_lyric() 弹，
         //     这里再弹一次会把它的提示盖掉（两个 toast 挤在同一位置 ✗）
-        Button dlBtn = SDL3.createButton({text: "词", w: 36, h: 36, radius: 18, font_size: 12.5,
-                                          bg_color: #FFFFFFA6, hover_color: #FFFFFFFF,
-                                          text_color: pl.C_TXT, border_color: pl.C_LINE,
-                                          padding: 0.0,
-                                          tip: "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）"})
+        //   ★ 2026-11-19（用户："词按钮太突出、和其他不一致"）：改成**图标按钮**，
+        //     和 ♥ / 下载 / 播放列表 完全同一款（白底黑字在四个图标里独一份，视觉重量失衡 ✗）
+        Button dlBtn = lyr_op_btn("lyrics.png", "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）", 36)
         dlBtn.on_click(func() { toggle_desktop_lyric() })
         ops.add(dlBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
+        // 操作行**留在左列底部**（原来在频谱下面，频谱搬走后仍贴列底 ⇒ 位置观感不变 ✓）
+        //   ⚠ 必须在 `row.add(left)` **之前**塞进去：控件树的子项顺序就是挂载顺序 ✓
+        left.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})   // 弹性空白：把按钮压在列底
         left.add(ops, {grow: 0, shrink: 0, basis: 36, align: 3})
         row.add(left, {grow: 0, shrink: 0, basis: _float(cs), align: 0})
 
         // 右：歌词 —— **Canvas 自绘**（照洛雪音乐的观感 ✓）
         //   居中 / 当前行 20px 粗体橙 / 其它行 15px 按距离渐隐 / 当前行按时间逐字扫光 / 滚动缓动
-        float lw0 = _float(cardSize.content_w() - cs - pl.PAD * 2)
+        float lw0 = innerW - _float(cs) - pl.PAD
         if lw0 < 200.0 { lw0 = 200.0 }
         // 画布交给 LyricView 建；**回调挂在 Player 这边**（闭包能读到 pos / nowSid 的最新值 ✓）
         lyric.canvas = lyric.build(lw0, lvh)
@@ -2629,37 +2678,132 @@ extend pl.Player {
         lyrFindBtn.set_visible(false)
         lyrWrap.add(lyrFindBtn, {left: (lw0 - 108.0) / 2.0, top: lvh / 2.0 + 40.0, w: 108.0, h: 32.0})
         row.add(lyrWrap, {grow: 1, shrink: 1, align: 0})
-        content.add(row, {grow: 0, shrink: 0, basis: lvh, align: 3})
+        page.add(row, {grow: 0, shrink: 0, basis: lvh, align: 3})
+        // 只有频谱挪到页面底部、横贯整宽（宽度 = 歌词区页宽 ✓）
+        page.add(specCv, {grow: 0, shrink: 0, basis: pl.SPEC_H, align: 3})
 
         lyric.reset_idx()               // 重排后重新定位/上色 ✓
-        SDL3.markFrameRedraw()
+        return page
     }
 
     // 打开/关闭歌词页 —— **开关式**：已经在歌词页时，再点就关掉并退回"进歌词前那一页" ✓
     //   ⚠ 旧实现每次点都 `nav_push(-6)`，关闭又 `nav_push(0)` ⇒ 连点 10 次要退 10 次才回到原页 ✗
     //   ⚠ 关闭必须走 `nav_back()`（出栈），不能再 push 一页首页（否则栈越来越深 ✗）
     func open_lyrics(bool enter) {
-        if curNav == NavPage.lyrics {
-            // 已经在歌词页 ⇒ 不论 enter 传什么，都当"关闭"
-            if histPos > 0 {
-                nav_back()                  // 回到进歌词前那一页
-            } else {
-                set_nav(0)                  // 极端情况（栈里没有上一页）⇒ 直回首页
-            }
-            SDL3.markFrameRedraw()
+        if lyrOpen {
+            // 已经开着 ⇒ 不论 enter 传什么，都当"关闭"（开关式 ✓）
+            lyr_close()
             return
         }
-        if enter {
-            // ① 先把**来源页**压进栈（栈顶不是当前页时）：
-            //    切页走的是 set_nav（只改 curNav、不入栈），所以从「本地音乐」进歌词后，
-            //    栈里没有它 ⇒ nav_back 会一路退到首页（不是用户期望的"歌词前那一页" ✗）
-            if histPos < 0 or histPos >= histNav.len() or histNav[histPos] != curNav {
-                nav_push(curNav, curArg)
-            }
-            // ② 再进歌词页（没在播也允许：页面里会写"还没有在播的歌"，比点了没反应好 ✓）
-            nav_push(-6, "")
-            nav_apply(-6, "")
+        if enter { lyr_open() }
+    }
+
+    // 打开歌词层：按**当前**窗口尺寸摆好，再挂内容（浮层 ⇒ 不碰底层页面 ✓）
+    func lyr_open() {
+        lyrOpen = true
+        lyr_layout()
+        lyr_replace()                     // 重建内容（先 dispose 旧的，见 lyrPane 注释 ✓）
+        lyrRoot.set_visible(true)
+        // 整块内容区归它：落在里面的鼠标/滚轮不再喂给底层页面 ✓
+        win.set_modal(lyrRoot, lyrRoot.get_x(), lyrRoot.get_y(), lyrRoot.get_w(), lyrRoot.get_h())
+        request_lyric()                  // 进页面就取歌词（同一首不重复取，见 request_lyric ✓）
+        SDL3.markFrameRedraw()
+    }
+
+    func lyr_close() {
+        lyrOpen = false
+        lyrRoot.set_visible(false)
+        win.clear_modal()
+        SDL3.markFrameRedraw()
+    }
+
+    // 歌词层内容重建（切歌 / 歌词回信 / 窗口 resize 时用）—— **底层页面不动** ✓
+    func lyr_refresh() {
+        if not lyrOpen { return }
+        lyr_layout()
+        lyr_replace()
+        win.set_modal(lyrRoot, lyrRoot.get_x(), lyrRoot.get_y(), lyrRoot.get_w(), lyrRoot.get_h())
+        SDL3.markFrameRedraw()
+    }
+
+    // 重建歌词层内容：**先 dispose 旧的一整套**再挂新的
+    //   ⚠ `setLayout` 只换布局对象，旧控件仍留在窗口渲染列表里 ⇒ 放大窗口后旧的歌词 Canvas
+    //     还会按旧坐标继续画（用户实测"歌词还在原来位置"✗）⇒ 必须显式释放 ✓
+    func lyr_replace() {
+        if lyrPane != null {
+            lyrPane.dispose()
+            lyrPane = null
         }
+        lyrPane = lyr_build()
+        lyrRoot.setLayout(lyrPane)
+    }
+
+    // 歌词层内容 = 背景（当前歌封面，模糊放大 + 白遮罩）+ 页面控件
+    //   为什么用 Canvas 而不是 ImageView：封面要 **ASPECT_FILL 裁切**（不变形）+ 叠遮罩，
+    //   Canvas 的 on_draw 能直接拿到本窗口的 Renderer，和主界面 `paint_bg` 是同一套画法 ✓
+    func lyr_build(): AnchorBox {
+        float w = lyrRoot.get_w()
+        float h = lyrRoot.get_h()
+        AnchorBox wrap = SDL3.createAnchorBox({x: 0, y: 0, w: w, h: h})
+        Canvas bg = SDL3.createCanvas({x: 0, y: 0, w: w, h: h, pad: 0,
+                                       bg_color: pl.C_BG_BOT, border: false, clip: true})
+        bg.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+            lyr_paint_bg(r, ox, oy, cw, ch)
+        })
+        wrap.add(bg, {left: 0.0, top: 0.0, w: w, h: h})
+        wrap.add(build_lyric_page(), {left: 0.0, top: 0.0, w: w, h: h})
+        return wrap
+    }
+
+    // 封面路径：优先本地已缓存的 120 那张（纯本地判断，不联网 ✓），没有就用 Song 自带的
+    func lyr_cover_path(): string {
+        if nowSong.sid != "" {
+            string lc = dirs.join(ui.coverCacheDir(), cover.cache_name(nowSong.sid, "120"))
+            if files.exists(lc) { return lc }
+        }
+        return ui.coverPath(nowSong.cover)
+    }
+
+    // 背景：封面 ASPECT_FILL（裁切不变形）+ 白色半透明遮罩（保证歌词读得清 ✓）
+    func lyr_paint_bg(Renderer r, float ox, float oy, float cw, float ch) {
+        string cp = lyr_cover_path()
+        if cp != lyrBgPath {
+            if lyrBgTex != null { SDL3.destroyTexture(lyrBgTex); lyrBgTex = null }
+            lyrBgPath = cp
+            if cp != "" { lyrBgTex = SDL3.loadImageTexture(r.handle, cp) }
+        }
+        if lyrBgTex != null {
+            var[float, float](tw, th) = r.getTextureSize(lyrBgTex)
+            if tw > 1.0 and th > 1.0 {
+                float sc = cw / tw
+                if ch / th > sc { sc = ch / th }
+                float sw = cw / sc
+                float sh = ch / sc
+                float sx = (tw - sw) * 0.5
+                float sy = (th - sh) * 0.5
+                if sx < 0.0 { sx = 0.0 }
+                if sy < 0.0 { sy = 0.0 }
+                if sx + sw > tw { sx = tw - sw }
+                if sy + sh > th { sy = th - sh }
+                r.drawTextureFromTo(lyrBgTex, sx, sy, sw, sh, ox, oy, cw, ch)
+                // 遮罩：214/255 ≈ 84% 白 —— 深色封面上文字也清楚，同时还能看出封面轮廓 ✓
+                r.setColor(SDL3.withAlpha(#FFFFFFFF, 214))
+                r.fillRect(ox, oy, cw, ch)
+                return
+            }
+        }
+        r.setColor(pl.C_BG_BOT)
+        r.fillRect(ox, oy, cw, ch)
+    }
+
+    // 浮层位置/尺寸：盖住**内容区**（侧栏与底栏留给用户，随时能点别的页 ✓）
+    func lyr_layout() {
+        float w = root.get_w() - _float(pl.SIDE_W)
+        float h = root.get_h() - _float(pl.BAR_H)
+        if w < 320.0 { w = 320.0 }
+        if h < 240.0 { h = 240.0 }
+        lyrRoot.set_pos(_float(pl.SIDE_W), tbH)      // 窗口坐标：y 要带标题栏高 ✓
+        lyrRoot.set_size(w, h)
     }
 
     // 无头验证专用：把底栏"假装"指向一首歌（**不打开音频**，只改文字/封面/进度）

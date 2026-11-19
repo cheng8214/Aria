@@ -202,7 +202,8 @@ extend pl.Player {
 
     // 歌词推进（33ms 定时器）：读位置 → 交给 LyricView 走一步（换行 / 缓动滚动 / 淡入）✓
     func lyr_ui_tick() {
-        if curNav != NavPage.lyrics { return }
+        // ★ 2026-11-19：歌词改成浮层后，用 `lyrOpen` 判断（不再占 curNav ✓）
+        if not lyrOpen { return }
         if playing and sndOk {
             float p2 = snd.getPosition()
             if p2 >= 0.0 { pos = p2 }
@@ -289,12 +290,8 @@ extend pl.Player {
                 return
             }
         }
-        // 歌词页（curNav = NavPage.lyrics）：**自己带标题**，所以在"默认标题"之前就分流 ✓
-        //   （放在后面的话会多出一行 page_name() 的标题 + "共 N 首" 副标题 ✗）
-        if curNav == NavPage.lyrics {
-            show_lyric_page()
-            return
-        }
+        // ★ 2026-11-19：歌词页已改成**浮层**（见 lyr_open）⇒ 这里不再有歌词分支，
+        //   底层页面因此完全不会被歌词"顶掉"，关掉浮层就原样回来 ✓
         // 默认回到"卡片页"形态（顶栏 + ScrollView）；表格分支稍后会换成 show_table ✓
         show_scroll()
         // 标题跟着**当前导航**走（原来写死"首页" ⇒ 点左侧「我喜欢」等

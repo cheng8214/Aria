@@ -1,4 +1,4 @@
-// lib/player_tick.leno — Player 的运行时方法与杂项（extend）
+﻿// lib/player_tick.leno — Player 的运行时方法与杂项（extend）
 //
 // ⚠ 文件名与内容**不完全对应**（历史原因：当初按体量切分，不是按职责）。本文件实际包含：
 //     · 播放队列：add_to_queue / queue_clear / queue_remove / toggle_queue / build_queue_rows
@@ -1859,6 +1859,16 @@ extend pl.Player {
     }
 
     func rebuild_content() {
+        // ★ 2026-11-19：歌词层开着时，**底层页面一律不动**（它正是"回来不用重新加载"的关键 ✓）。
+        //   切歌 / 歌词回信 / 收藏状态变化都会走到这里 ⇒ 只重建歌词层内容，
+        //   底下的歌单/榜单/搜索结果保持原样（滚动位置、展开状态、网络数据全都还在 ✓）
+        if lyrOpen {
+            //   ⚠ 必须同时更新 `lastBuildW`：否则 resize 判定永远成立（ww != lastBuildW）
+            //     ⇒ 每拍都重建歌词层（200ms 一次、还反复 acquire 字体 ✗）
+            lastBuildW = _int(win.getSize().w)
+            lyr_refresh()
+            return
+        }
         // 记下这次是按多宽的窗口排的版 —— resize 后拿它比较，尺寸不同才重建 ✓
         lastBuildW = _int(win.getSize().w)
         // 整页重建 ⇒ 滚动区/行槽都是新的 ⇒ 下一拍 tick 必须重排一次（否则按旧依据跳过 ✗）
@@ -1956,6 +1966,10 @@ extend pl.Player {
             if ww > 0 and ww != lastBuildW {
                 rebuild_content()
                 SDL3.markFrameRedraw()
+            } else if lyrOpen {
+                // ★ 2026-11-19：只改**高度**时不会走 rebuild ⇒ 歌词浮层还按旧高度摆
+                //   ⇒ 底部露出一条白（用户实测"放大再还原后错位"✗）⇒ 按新尺寸重建浮层 ✓
+                lyr_refresh()
             }
         }
         // ⓪0b 搜索建议：输入停下约 400ms 才发一次请求（同一个词不重复发 ✓）
@@ -2077,7 +2091,7 @@ extend pl.Player {
             coverTestAt = 0
             string f = dirs.join(ui.coverCacheDir(), cover.cache_name(nowSid, "120"))
             try { files.delete(f) } catch e { print("[covertest] 删缓存失败：" + _str(e)) }
-            if curNav != NavPage.lyrics { open_lyrics(true) }
+            if not lyrOpen { open_lyrics(true) }
             threads.start(workers.cover_shard, [nowSid], ui.coverCacheDir(), coverCh)
             print("[covertest] 已删封面缓存并请求 sid=" + nowSid + "（进歌词页时应该是空的）")
         }
@@ -2512,7 +2526,7 @@ extend pl.Player {
                             //   ① 底栏头像 ② nowSong.cover（数据写回 ⇒ 之后重建页面也拿到真封面）
                             //   ③ 歌词页大圆封面（正在歌词页时**就地** set_image，不重建页面 ✓）
                             nowSong.cover = cpath
-                            if curNav == NavPage.lyrics { lyricBigCover.set_image(cpath) }
+                            if lyrOpen { lyricBigCover.set_image(cpath) }
                         }
                         // 榜卡片上的大封面：命中就贴（不是当前播放那首也要贴 ✓）
                         for rankCoverSids.len() to rk {
@@ -2620,7 +2634,7 @@ extend pl.Player {
                         }
                     }
                     lyric.reset_idx()
-                    if curNav == NavPage.lyrics { rebuild_content() }
+                    if lyrOpen { lyr_refresh() }
                 }
                 lmsg = lyrCh.try_receive()
             }
@@ -2641,7 +2655,7 @@ extend pl.Player {
                                     else if nowSid != "" then nowSid
                                     else nowSong.path
                         if not lyrFindSilent { toast("歌词已找到（来源：" + fa[1] + "）") }
-                        if curNav == NavPage.lyrics { rebuild_content() }
+                        if lyrOpen { lyr_refresh() }
                     } else {
                         if lyrFindSilent {
                             print("[lyric] 自动兜底也没找到：" + fa[1])
@@ -2904,7 +2918,7 @@ extend pl.Player {
         if coverView.get_w() > 0.0 { coverView.set_spin(if playing then 24.0 else 0.0) }
         // 换歌了且正停在歌词页 ⇒ 重新取歌词（request_lyric 内部按 sid 去重 ✓）
         // 歌词还没加载这一首 ⇒ 补一次（两种 key：普通源 = rid，高音质源 = "ff:" + rid ✓）
-        if curNav == NavPage.lyrics and nowSid != "" and nowSid != lyric.sid and "ff:" + nowSid != lyric.sid {
+        if lyrOpen and nowSid != "" and nowSid != lyric.sid and "ff:" + nowSid != lyric.sid {
             request_lyric()
         }
         // ⚠ 底栏「歌词」按钮三态 / 托盘轮询**不在这里**：这里是"播放中每拍刷界面"，

@@ -1,4 +1,4 @@
-// lyric_view.leno — 歌词视图（Canvas 自绘：居中 / 当前行强调 / 逐字扫光 / 缓动滚动）
+﻿// lyric_view.leno — 歌词视图（Canvas 自绘：居中 / 当前行强调 / 逐字扫光 / 缓动滚动）
 // ----------------------------------------------------------------------------
 // 为什么单独一个结构体：这套东西有 20 多个状态（字体、每行宽度缓存、当前行逐字坐标、
 // 滚动目标与当前值、淡入进度…），全摊在 Player 里把主文件撑到 3500 行、且和"页面/交互"搅在一起。
@@ -18,11 +18,13 @@ import maths       // clamp / lerp / abs（插值与夹取一律用它，别手�
 use SDL3.(Canvas, Font, Renderer, Color)
 use lyr.Lrc
 
-const float LH = 42.0          // 每行歌词高（当前行略大，行距松一点）
-const float PAD_LYR = 24.0     // 歌词区上内边距（让首行也能滚到正中）
 
 export struct LyricView {
     Canvas canvas
+    // ★ 2026-11-19：字号缩放（1.0 = 基准 1000px 宽）；行高/内边距跟着它等比变 ✓
+    float fscale = 1.0
+    float lineH = 42.0          // 每行歌词高
+    float padLyr = 24.0         // 歌词区上内边距（让首行也能滚到正中）
     Font f15
     Font f20
     Font fTitle
@@ -78,15 +80,19 @@ export struct LyricView {
     func reset_idx() { idx = -1 }
 
     // 字体：歌词两档 + 歌名/歌手（后者给页面量宽用）
+    //   ★ 2026-11-19（用户："放大后歌词字号应该变大"）：全部按 `fscale` 等比放大，
+    //     行高/内边距一起跟（否则字大了行距没变 ⇒ 挤在一起 ✗）
+    //   ⚠ `fscale` 由页面 `set_font_scale()` 量化到 0.1 再传进来：字体是按尺寸池化的，
+    //     拖动窗口时若产生几十种字号，纹理/字体对象会越堆越多 ✗
     func ensure_fonts() {
         if fontsOk { return }
         // ⚠ 当前行与非当前行**字号只差 1px**：相差太大会让换句瞬间"跳"一下 ✗
         //   改靠加粗 + 强调色 + 逐字扫光区分当前行 ⇒ 切换平滑 ✓
-        f15 = SDL3.acquireFontAuto(16.5)
-        f20 = SDL3.acquireFontAuto(17.5)
+        f15 = SDL3.acquireFontAuto(16.5 * fscale)
+        f20 = SDL3.acquireFontAuto(17.5 * fscale)
         if f20.ok { f20.setStyle(SDL3.STYLE_BOLD) }
-        fTitle = SDL3.acquireFontAuto(15.0)
-        fArtist = SDL3.acquireFontAuto(12.5)
+        fTitle = SDL3.acquireFontAuto(15.0 * fscale)
+        fArtist = SDL3.acquireFontAuto(12.5 * fscale)
         fontsOk = f15.ok and f20.ok and fTitle.ok and fArtist.ok
         if f15.ok {
             var[float, float](_w15, h15) = f15.measureString("Ag")
@@ -96,6 +102,28 @@ export struct LyricView {
             var[float, float](_w20, h20) = f20.measureString("Ag")
             textH20 = h20
         }
+        // ★ 2026-11-19（用户："全屏后当前歌词向左偏移"）：
+        //   字体换成新字号之后，**按旧字体量出来的宽度全都不作数了** ——
+        //   逐字缓存 `curW`（居中用）和每行宽 `lineW` 若还留着旧值，
+        //   当前行就会按旧宽度居中 ⇒ 明显偏一边 ✗
+        lineW = []
+        cacheLine = -2
+        curW = 0.0
+        cxs = []
+        cws = []
+    }
+
+    // 字号缩放（页面按内容区宽度算好传进来；0.8~1.8，量化到 0.1）
+    func set_font_scale(float s) {
+        if s < 0.8 { s = 0.8 }
+        if s > 1.8 { s = 1.8 }
+        s = _float(_int(s * 10.0)) / 10.0
+        if s == fscale { return }
+        fscale = s
+        lineH = 42.0 * s
+        padLyr = 24.0 * s
+        fontsOk = false          // 下一拍按新字号重新取（见 ensure_fonts ✓）
+        cacheLine = -2           // 逐字排版缓存也作废
     }
 
     // 设置歌词文本（整份 LRC，含逐字标签也行）—— 解析 + 预量每行宽度
@@ -154,7 +182,7 @@ export struct LyricView {
         bool first = idx < 0                       // 刚进这一页 / 刚换歌
         idx = ni
         fade = 0.0                                 // 新句淡入（落雪同样处理 ✓）
-        float iy = PAD_LYR + _float(if ni < 0 then 0 else ni) * LH + LH / 2.0
+        float iy = padLyr + _float(if ni < 0 then 0 else ni) * lineH + lineH / 2.0
         target = maths.max(iy - viewH / 2.0, 0.0)   // 首句以上不留白（负数夹到 0 ✓）
         if first {
             // 第一次定位（进页面 / 换歌后第一句）**直接就位**：
@@ -202,6 +230,15 @@ export struct LyricView {
     // 同上但带真实播放位置（逐字扫光要用最新 pos，不能在 draw 里读全局 ✗）
     func draw(Renderer r, float ox, float oy, float w, float ch, string noSongMsg, float pos) {
         float cx = ox + w / 2.0
+        // ★ 2026-11-19：字体换过（`ensure_fonts` 会把 lineW 清空）⇒ 这里按当前字号补量一次 ✓
+        //   不补的话非当前行仍按旧宽度居中，字号一变就整体偏一边 ✗
+        if lineW.len() != data.texts.len() {
+            lineW = []
+            for data.texts to t {
+                var[float, float](ww, _hh) = f15.measureString(t)
+                lineW.add(ww)
+            }
+        }
         step_anim()          // 滚动/淡入跟着**渲染帧**推进（30fps 定时器只负责换行检测 ✓）
         if data.texts.len() == 0 {
             string msg = if loading then "歌词加载中…" else noSongMsg
@@ -211,8 +248,8 @@ export struct LyricView {
         }
         float sung = if idx >= 0 and not data.untimed then sung_of(idx, pos) else 0.0
         for 0 : data.texts.len() - 1 to i {
-            float ly = oy + PAD_LYR + _float(i) * LH - off
-            if ly + LH < oy or ly > oy + ch { continue }
+            float ly = oy + padLyr + _float(i) * lineH - off
+            if ly + lineH < oy or ly > oy + ch { continue }
             string line = data.texts[i]
             if i == idx and not data.untimed {
                 draw_sweep(r, line, cx, ly, sung)
@@ -224,7 +261,7 @@ export struct LyricView {
                 float tw = if i < lineW.len() then lineW[i] else 0.0
                 float tx = cx - tw / 2.0
                 if tx < ox + 4.0 { tx = ox + 4.0 }
-                r.drawText(f15, line, r.snapX(tx), r.snapY(ly + (LH - textH) / 2.0),
+                r.drawText(f15, line, r.snapX(tx), r.snapY(ly + (lineH - textH) / 2.0),
                            ui.fade_color(#35262BFF, a))
             }
         }
@@ -254,7 +291,7 @@ export struct LyricView {
             cacheLine = idx
         }
         float x0 = cx - curW / 2.0
-        float y = ly + (LH - textH20) / 2.0
+        float y = ly + (lineH - textH20) / 2.0
         Color dim = ui.fade_color(#35262BFF, _int(120.0 + 80.0 * fade))
         int k = 0
         for cps to cp {

@@ -154,6 +154,12 @@ extend pl.Player {
             rebuild_content()
             sv.set_scroll(0.0, 0.0)
             request_lyric()
+        } else if nav == -7 {
+            // ★ 2026-11-19 修：在线歌单详情原来**没有 -7 分支** ⇒ 从歌词页/详情页退回来时
+            //   落到最后的 else ⇒ `set_nav(0)` 直接跳首页（用户实测 ✗）。
+            //   现在按栈里存的 id 重新进这张歌单（标题/封面沿用当前值：同一张歌单 ✓）
+            songArg = ""
+            open_playlist(arg, if plTitle != "" then plTitle else "歌单", plCover)
         } else if nav == -4 {
             songArg = arg
             curNav = NavPage.song
@@ -525,6 +531,10 @@ extend pl.Player {
         plSongsLoading = true
         plSongs = []
         plSongsRows = []
+        // ★ 2026-11-19（用户实测"从歌词页返回却跳回首页"）：这里必须同步 `curArg` ——
+        //   `open_lyrics(true)` 会用 `nav_push(curNav, curArg)` 把"来源页"压进历史栈，
+        //   若 curArg 还是上一页残留的值，回来时就恢复不到这张歌单（见 nav_apply 的 -7 分支）
+        curArg = id
         curNav = NavPage.playlist
         threads.start(workers.playlistsongs, id, 100, plSongsCh)
         rebuild_content()

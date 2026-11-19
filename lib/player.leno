@@ -566,7 +566,18 @@ export struct Player {
     CardSize cardSize
     CardHooks hooks
 
-    // ----- 歌词页（curNav = NavPage.lyrics：点底栏头像 / 歌词按钮进来）-----
+    // ----- 歌词层（★ 2026-11-19 改成**浮层**，不再占 curNav / 不进历史栈）-----
+    //   为什么改：页面式歌词退出时要 `rebuild_content()` 重建来源页 ⇒ 歌单/榜单重新拉数据、
+    //   滚动位置和展开状态（bangDetail）全丢，得靠一堆"恢复状态"的补丁兜着（已经踩过两次 ✗）。
+    //   浮层式：底层页面控件树**完全不动**，关掉只 set_visible(false) ⇒ 天然零成本回来 ✓
+    bool lyrOpen = false          // 歌词层是否打开（原来靠 curNav == NavPage.lyrics 判断）
+    Panel lyrRoot                 // 浮层容器（挂在窗口上、绝对定位，盖住内容区 ✓）
+    // 歌词层背景用的封面纹理（当前歌的封面，ASPECT_FILL + 白遮罩 ⇒ 不再是单调白板 ✓）
+    Ptr[u8]? lyrBgTex
+    string lyrBgPath = ""         // 当前纹理对应的文件路径（换歌才重新 load ✓）
+    // 歌词层当前的内容根（★ 重建前必须 dispose：`setLayout` 只换布局，
+    // 旧控件仍留在窗口渲染列表里继续按旧坐标画 ⇒ 放大窗口后"歌词还在原位置"✗）
+    AnchorBox lyrPane
     Channel lyrCh                 // 歌词线程回信（Array[string]，每行 "秒|文本"）
     // ---- 排行榜（curNav = NavTab.rank）----
     Channel bangCh                // 榜单回信（与搜索同构：首条 [bid,""]，之后每首一行）
