@@ -1,0 +1,54 @@
+// probe_thread_heap.leno —— 诊断用：验证"用过 channel 的工作线程，子堆是否被释放"
+//
+// 背景：gc.c / object_thread.c 里，子线程退出时只有 `gc_heap_detach_allowed() == 1`
+//   （本线程**没往 channel 里发过东西**）才把整堆摘走；发过 channel 的线程走不到那条路。
+// 本探针做两件事，各跑 60 轮：
+//   A. 线程**不**用 channel（只算数，返回标量）
+//   B. 线程**用** channel（send 一个字符串）——和 Aria 的 workers 一样
+// 每 10 轮打一次进程内存 + GC 计数。A 平、B 涨 ⇒ 就是"channel 线程的子堆没释放"。
+
+import Sys
+import threads
+
+func work_quiet(int i): int {
+    Array[string] a = []
+    for 0 : 200 to k { a.add("quiet-" + _str(k) + "-" + _str(i)) }
+    return a.len()
+}
+
+func work_send(Channel ch, int i) {
+    Array[string] a = []
+    for 0 : 200 to k { a.add("send-" + _str(k) + "-" + _str(i)) }
+    ch.send(a.len())
+}
+
+func mem(): int { return Sys.processMemoryKb(Sys.currentPid()) }
+
+func gc_line(): string { return "" }
+
+main() {
+    int base = mem()
+    print("[A] 不用 channel 的线程：起始 " + _str(base) + "KB")
+
+    for 0 : 59 to i {
+        var t = threads.start(work_quiet, i)
+        if t != null { t.join() }
+        if i % 10 == 9 {
+            print("  A 第 " + _str(i + 1) + " 轮：+" + _str(mem() - base) + "KB  " + gc_line())
+        }
+    }
+
+    int base2 = mem()
+    print("[B] 用 channel 的线程（同 Aria workers 的写法）：起始 " + _str(base2) + "KB")
+
+    for 0 : 59 to i {
+        var ch = threads.channel(4)
+        var t = threads.start(work_send, ch, i)
+        var m = ch.receive()
+        if t != null { t.join() }
+        if i % 10 == 9 {
+            print("  B 第 " + _str(i + 1) + " 轮：+" + _str(mem() - base2) + "KB  " + gc_line())
+        }
+    }
+    print("[done] 总计：" + _str(mem() - base) + "KB")
+}

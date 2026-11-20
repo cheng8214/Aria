@@ -212,6 +212,11 @@ extend pl.Player {
 
     // 重建浮层里的行（打开面板 / 换歌 / 队列变化时调）
     func build_queue_rows() {
+        // ★ 2026-11-20：必须先 dispose 再 clear —— `clear()` **只清布局数组**，不释放子控件；
+        //   每次切歌都会重建一次，旧行的封面 ImageView 不 dispose ⇒ 纹理缓存的引用计数
+        //   永远 ≥1 ⇒ `evict_one` 跳过它，封面纹理越攒越多（浮层开着时每首歌涨一批 ✗）
+        //   与 rebuild_content 同一口径（那里也是 dispose → clear ✓）
+        qList.dispose()
         qList.clear()
         // 登记表跟着一起清（旧控件已销毁，留着引用会悬空 ✗）
         qRows = []

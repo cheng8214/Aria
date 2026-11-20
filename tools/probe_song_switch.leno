@@ -1,0 +1,36 @@
+// probe_song_switch.leno —— 用 Aria 真实的 worker 复现"切歌涨内存"
+//
+// 一次切歌（酷我源）会起三条 worker 线程：
+//   play_sid → workers.prepare（→ playCh）
+//   play_sid → request_lyric → workers.lyric（→ lyrCh）
+//   play_ready → workers.cover_shard（→ coverCh）
+// 三条都是 threads.start + ch.send ⇒ 命中"channel 线程子堆不释放"那条路。
+// 本探针按同样的形状跑 N 轮，只数内存，不关心成功与否（失败也照样 send）。
+import "../lib/net_workers.leno" as workers
+import threads
+import Sys
+import "../lib/ui_kit.leno" as ui
+
+func mem(): int { return Sys.processMemoryKb(Sys.currentPid()) }
+
+main() {
+    string cache = ui.coverCacheDir()
+    int base = mem()
+    print("[base] " + _str(base) + "KB")
+
+    for 0 : 11 to i {
+        var lyrCh = threads.channel(4)
+        threads.start(workers.lyric, "1033391", lyrCh)      // 歌词线程
+        var a = lyrCh.receive()
+
+        var covCh = threads.channel(4)
+        threads.start(workers.cover_shard, ["1033391"], cache, covCh)   // 封面线程
+        var b = covCh.receive()
+
+        print("  第 " + _str(i + 1) + " 轮（2 条线程）：+" + _str(mem() - base) + "KB")
+        // 让线程把收尾走完（线程自己退出时才会做 detach 判定）
+        threads.sleep(60)
+    }
+    threads.sleep(500)
+    print("[done] +" + _str(mem() - base) + "KB")
+}

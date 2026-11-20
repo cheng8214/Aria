@@ -1,0 +1,46 @@
+// probe_thread_heap2.leno —— 量化"每线程泄漏"的固定成本与随负载的变化
+//
+// 三种线程各 40 轮，每轮 join（确保线程已退出）：
+//   C1 只 send 一个 int                        → 固定成本
+//   C2 send 一个 ~30KB 字符串（≈一首 lrc 的量） → 负载成本
+//   C3 模拟 Aria worker：建 500 条字符串数组 + 拼 JSON 样式大串 + send
+import Sys
+import threads
+
+func mem(): int { return Sys.processMemoryKb(Sys.currentPid()) }
+
+func w_int(Channel ch, int i) { ch.send(i) }
+
+func w_str(Channel ch, int i) {
+    string s = ""
+    for 0 : 300 to k { s = s + "0123456789abcdefghijklmnopqrstuvwxyz0123456789" }
+    ch.send(s)
+}
+
+func w_worker(Channel ch, int i) {
+    Array[string] rows = []
+    for 0 : 500 to k {
+        rows.add("[\"" + _str(k) + "\",\"歌名" + _str(i) + "\",\"歌手\",\"03:33\",\"flac\",\"30MB\",\"id" + _str(k) + "\"]")
+    }
+    string body = "[" + _str(rows.len()) + "]"
+    for rows to r { body = body + r }
+    ch.send([body, _str(i), rows.len()])
+}
+
+func run(string tag, int n, func(Channel, int) f) {
+    int base = mem()
+    for 0 : n - 1 to i {
+        var ch = threads.channel(8)
+        var t = threads.start(f, ch, i)
+        var v = ch.receive()
+        if t != null { t.join() }
+    }
+    int d = mem() - base
+    print(tag + "：" + _str(n) + " 个线程 ⇒ +" + _str(d) + "KB（每线程 ≈ " + _str(d / n) + "KB）")
+}
+
+main() {
+    run("C1 只 send int      ", 40, w_int)
+    run("C2 send 30KB 字符串 ", 40, w_str)
+    run("C3 模拟搜索/歌词回信", 40, w_worker)
+}

@@ -1,0 +1,98 @@
+// probe_stress.leno —— 针对"子线程堆引用计数"的压测（2026-11-20 修完后验）
+//   ① 生产者先退出、消费者后收（堆靠 channel 槽撑着）
+//   ② 线程同时「return 对象」+「send」两条引用（ObjThread 一份 + 槽一份）
+//   ③ 主线程持续造垃圾触发 GC，与死堆释放交错（验 g_gc_inflight 那道闸）
+//   ④ 多生产者并发往同一个通道写
+//   ⑤ select 取多个通道
+import threads
+import Sys
+
+func mem(): int { return Sys.processMemoryKb(Sys.currentPid()) }
+
+// Leno 堆本身（young+old+pool）+ 待释放的线程堆 —— 判断泄漏看这两个，别看 RSS ✓
+func heap(): string {
+    var d = _gc_stats()
+    int y = _int(d["young_bytes"])
+    int o = _int(d["old_bytes"])
+    int p = _int(d["pooled_bytes"])
+    int tp = _int(d["thread_pending_bytes"])
+    return "heap=" + _str((y + o + p) / 1024) + "KB 线程待释放=" + _str(tp / 1024) + "KB"
+}
+
+func prod(Channel ch, int i) {
+    Array[string] rows = []
+    for 0 : 120 to k { rows.add("row-" + _str(i) + "-" + _str(k)) }
+    ch.send(rows)                      // 对象（数组）过通道
+}
+
+func prod_obj(Channel ch, string tag): string {
+    string s = "result-" + tag
+    ch.send("sent-" + tag)             // 槽一份引用
+    return s                           // result 一份引用（join 要克隆）
+}
+
+func prod_quick(Channel ch, int i) { ch.send(i * 2) }
+
+func kick(): int {                     // 主线程造垃圾，逼 GC 跑起来
+    Array[string] junk = []
+    for 0 : 2000 to k { junk.add("junk" + _str(k)) }
+    return junk.len()
+}
+
+main() {
+    int base = mem()
+    print("[base] " + _str(base) + "KB")
+
+    // ① 生产者退出后才收
+    for 0 : 60 to i {
+        var ch = threads.channel(8)
+        var t = threads.start(prod, ch, i)
+        if t != null { t.join() }          // 先 join：线程堆已摘，槽还压着
+        var got = ch.receive()             // 再收：这一下负责释放堆
+        if got == null { print("① 拿到 null！") }
+        kick()
+    }
+    print("① 先退后收 60 轮：" + _str(mem() - base) + "KB   " + heap())
+
+    // ② 对象 result + send 两条引用
+    int b2 = mem()
+    for 0 : 60 to i {
+        var ch = threads.channel(4)
+        var t = threads.start(prod_obj, ch, _str(i))
+        var sent = ch.receive()
+        var res = if t != null then _str(t.join()) else ""
+        if sent == null or res == "" { print("② 回信丢了：sent=" + _str(sent) + " res=" + res) }
+        kick()
+    }
+    print("② result+send 60 轮：" + _str(mem() - b2) + "KB   " + heap())
+
+    // ③ 8 生产者并发 → 一个通道，边收边造垃圾
+    int b3 = mem()
+    for 0 : 20 to round {
+        var ch = threads.channel(64)
+        Array[Thread] ts = []
+        for 0 : 7 to w { ts.add(threads.start(prod_quick, ch, w + round)) }
+        int got = 0
+        while got < 8 {
+            var v = ch.receive()
+            if v != null { got = got + 1 }
+            kick()
+        }
+        for ts to t { if t != null { t.join() } }
+    }
+    print("③ 8 并发 20 轮：" + _str(mem() - b3) + "KB   " + heap())
+
+    // ④ select 多通道
+    int b4 = mem()
+    for 0 : 40 to i {
+        var c1 = threads.channel(4)
+        var c2 = threads.channel(4)
+        var t1 = threads.start(prod_quick, c1, i)
+        var m = threads.select([c1, c2], 2000)
+        if m == null { print("④ select 超时") }
+        if t1 != null { t1.join() }
+        kick()
+    }
+    print("④ select 40 轮：" + _str(mem() - b4) + "KB   " + heap())
+    print("[done] 总计 " + _str(mem() - base) + "KB   " + heap())
+}
