@@ -216,7 +216,11 @@ extend pl.Player {
                 specBars[i] = spec.getBand(i)
                 specPeaks[i] = spec.getPeak(i)
             }
-            SDL3.markFrameRedraw()      // 没歌词时 lyric.tick 不重绘 ⇒ 这里保底推进一帧 ✓
+            // ★ 2026-11-18：**只刷主窗口**（`win.redraw()`），不用全局 `markFrameRedraw()`。
+            //   为什么：频谱是主窗口这一页的内容，全局请求会把**所有**窗口一起整帧重绘 ——
+            //   开着桌面歌词时等于 30fps 多画一个小窗、开着对话框时连着对话框一起画。
+            //   这条与 desktop_lyric 里 2026-11-17 的那次修复是同一个道理（那边已改 per-window）✓
+            win.redraw()                // 没歌词时 lyric.tick 不重绘 ⇒ 这里保底推进一帧 ✓
         }
         // 「搜索歌词」钮：只在"没歌词 + 不在加载 + 不在搜"时露出来（压在提示语下方 ✓）
         if lyrFindBtn.get_w() > 0.0 {
