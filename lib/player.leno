@@ -731,6 +731,13 @@ Song nowSong
     int stressMem0 = 0
     int stressReport = 0      // >0 ⇒ 停手后再等这么多拍才报（让 GC 有机会回收 ⇒ 区分"真泄漏"和"GC 水位"✓）
     bool stressWarm = false   // 首页渲染几帧后才记基线（首帧纹理加载不算进增量 ✓）
+    // ----- **切歌**内存探针（ARIA_SONGSTRESS=N ⇒ 每 10 拍播一首、连播 N 首，逐首报内存）-----
+    //   用户实测"播放十几首内存到 400MB"，切页探针覆盖不到这条路径（切歌会重解析、换封面、重取歌词）✓
+    int songStressLeft = 0
+    int songStressIdx = 0
+    int songStressMem0 = 0
+    int songStressReport = 0
+    bool songStressWarm = false
     int rclickAt = 0          // >0 ⇒ 第 N 拍在结果表上注入一次右键（验证 dispose 没让菜单悬空 ✓）
     int hoverAt = 0           // >0 ⇒ 第 N 拍把鼠标移到表格某行上（验证行级 hover 提示 ✓）
     int coverTestAt = 0       // >0 ⇒ 第 N 拍删掉封面缓存并重新请求（验证"回信时就地换歌词页大封面" ✓）

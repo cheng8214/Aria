@@ -2498,19 +2498,21 @@ extend pl.Player {
         //   ⚠ 宽度必须用 `lyrRoot.get_w()`：`cardSize.content_w()` 只在 rebuild_content 里更新，
         //     而歌词层开着时 rebuild_content 会提前 return（见其开头）⇒ cardSize 是**旧值**，
         //     全屏后布局完全不变（用户实测 ✗）✓
-        float pw = lyrRoot.get_w()
+        //   ⚠ 局部变量别叫 `pw`：本文件 `import "./page_widgets.leno" as pw` —— 局部名会**遮蔽模块别名**，
+        //     之后同作用域里 `pw.某方法()` 全部不可达（编译器只给一条警告，很难查 ✗）⇒ 用 pgW ✓
+        float pgW = lyrRoot.get_w()
         float ph = lyrRoot.get_h()
-        if pw < 420.0 { pw = 420.0 }
+        if pgW < 420.0 { pgW = 420.0 }
         if ph < 360.0 { ph = 360.0 }
-        float innerW = pw - _float(pl.PAD) * 2.0
-        // 字号缩放：以 1000px 宽为基准（0.9~1.6）—— 全屏时字跟着变大，不是小字摊在大屏上 ✓
-        float sc = pw / 900.0
+        float innerW = pgW - _float(pl.PAD) * 2.0
+        // 字号缩放：以 900px 宽为基准（0.9~1.6）—— 全屏时字跟着变大，不是小字摊在大屏上 ✓
+        float sc = pgW / 900.0
         if sc < 0.9 { sc = 0.9 }
         if sc > 1.6 { sc = 1.6 }
         lyric.set_font_scale(sc)                  // 歌词本体字号/行高（见 LyricView ✓）
         float t1h = 36.0 * sc                     // 标题行高
         float t2h = 18.0 * sc                     // 副标题行高
-        VBox page = SDL3.createVBox({x: 0, y: 0, w: pw, h: ph,
+        VBox page = SDL3.createVBox({x: 0, y: 0, w: pgW, h: ph,
                                      pad_x: pl.PAD, pad_y: 6, spacing: 8})
         page.add(ui.lbl("歌词", 25 * sc, pl.C_TXT, true), {grow: 0, shrink: 0, basis: t1h, align: 3})
         string sub = if has_now() then nowTitle.get_text() + " · " + nowArtist.get_text() else "还没有在播的歌"
@@ -2521,7 +2523,7 @@ extend pl.Player {
         float lvh = ph - t1h - t2h - pl.SPEC_H - 56.0
         if lvh < 220.0 { lvh = 220.0 }
         lyric.viewH = lvh
-        HBox row = SDL3.createHBox({x: 0, y: 0, w: pw, h: lvh,
+        HBox row = SDL3.createHBox({x: 0, y: 0, w: pgW, h: lvh,
                                     pad_x: 0, pad_y: 10, spacing: pl.PAD})
         // 左：大圆封面 + **图片下方**歌名 / 歌手（整体顶对齐 ⇒ 图片上移 ✓）
         //   ★ 封面尺寸按内容区**比例**算（原来固定 240 ⇒ 放大窗口后专辑缩在左上角、右边空一大片 ✗）
