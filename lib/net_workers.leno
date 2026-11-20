@@ -680,12 +680,31 @@ export func shared_detail_fetch(acc.Account a, string id, Channel ch) {
 }
 
 // "服务端有、本地没有"的自己的分享歌单 ⇒ 拉详情回本地重建（工作线程）
-//   回 `["adopt", pid, 名称, 描述, Dict|null]`
+//   回 `["adopt", pid, 名称, 描述, Dict|null, 封面临时文件路径]`
 //   ★ 2026-11-16：以前这种情况是"直接 unshare 删服务端"（另一台电脑分享的歌单会被本机删掉，
 //     服务端数据永久丢失 ✗）⇒ 改成**把内容同步回本地**：两边都有这张歌单就一致了 ✓
-export func adopt_detail_fetch(acc.Account a, string sid, string pid, string name, string desc, Channel ch) {
+//   ★ 2026-11-19（用户实测"导入后封面丢了"）：**顺手把作者上传的封面也抓下来**。
+//     封面存在服务端（`/api/playlist/:id/cover`），而本地歌单只认本地文件 ⇒ 不一起抓
+//     重建出来的歌单就没有封面（侧栏只剩默认音符 ✗）。HTTP 必须在**这条线程**里做
+//     （公网 1~3 秒，放 UI 线程会冻界面）。抓不到就传 ""，调用方退回首曲封面 ✓
+//   ⚠⚠ 封面要用 **sid（服务端行 id）**，不是 pid（作者本地歌单 id）：
+//     `/api/playlist/:id/cover` 查的是 `shared_playlists.id`（见 server/api_playlist.leno）。
+//     传 pid 永远 404 ⇒ 封面永远补不上（这个坑实测踩过：改完"还是没图" ✗）
+export func adopt_detail_fetch(acc.Account a, string sid, string pid, string name, string desc,
+                               string cacheRoot, Channel ch) {
     var d = acc.shared_playlist(a, sid)
-    ch.send(["adopt", pid, name, desc, d])
+    string cv = ""
+    if d != null { cv = acc.fetch_playlist_cover(a.base, sid, cacheRoot) }
+    ch.send(["adopt", pid, name, desc, d, cv])
+}
+
+// 只抓一张分享歌单的封面（工作线程）：回 `["adoptcover", pid, 路径]`（失败时路径 = ""）
+//   ★ 2026-11-19：给"本地已经有这张歌单、但封面是空的"那种**历史数据**补图用
+//     （旧版本同步回来时没带封面 ⇒ 用户侧栏一直是默认音符 ✗）
+//   ⚠ sid = 服务端行 id（封面接口认这个）；pid = 作者本地歌单 id（回信给 UI 找本地歌单用）
+export func shared_cover_fetch(acc.Account a, string sid, string pid, string cacheRoot, Channel ch) {
+    string cv = acc.fetch_playlist_cover(a.base, sid, cacheRoot)
+    ch.send(["adoptcover", pid, cv])
 }
 
 // 已分享歌单的**重新上传**（工作线程）：本地改了内容 ⇒ 按同一个 pid 覆盖服务端那条

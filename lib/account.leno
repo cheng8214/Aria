@@ -700,6 +700,30 @@ export func playlist_cover_path(string base, string pid, string cacheDir): strin
 // 分享/更新封面后调用：下次重新问服务端（简单清空，几十条标记而已 ✓）
 export func clear_cover_cache() { _coverMiss = {} }
 
+// 工作线程用：把分享歌单的封面抓到本地缓存，返回路径（失败 ""）
+//   ★ 2026-11-19：与 `playlist_cover_path` 的区别是**不碰 `_coverMiss`** ——
+//     那个 Dict 只由 UI 线程读写；工作线程并发写同一个 Dict 有风险（VM 的 Dict 不是线程安全的）。
+//     这里的调用方只有"把服务端歌单同步回本地"那条线程（见 net_workers.adopt_detail_fetch ✓）
+//   失败**不记 miss**：下次再试成本只是一次 HTTP，比"永久判死"更安全 ✓
+//   ⚠ `sid` = **服务端行 id**（`shared_playlists.id`，广场卡片 `row[0]` / `shared_<sid>.png`），
+//     **不是**作者本地歌单 id —— 后者传进来必然 404（2026-11-19 实测踩过 ✗）
+export func fetch_playlist_cover(string base, string sid, string cacheDir): string {
+    if base == "" or sid == "" or cacheDir == "" { return "" }
+    string dir = dirs.join(cacheDir, "playlist_covers")
+    string f = dirs.join(dir, "shared_" + sid + ".png")
+    if files.exists(f) { return f }
+    Response r = do_get(base, "/api/playlist/" + sid + "/cover", "")
+    if not r.ok() { return "" }
+    try {
+        dirs.mkdir_p(dir)
+        files.write(f, r.body)
+        return f
+    } catch e {
+        print("[account] 下载歌单封面失败（worker）：" + _str(e))
+        return ""
+    }
+}
+
 // 全站分享的歌单：sort = "hot"（点开次数最多）/ "new"（最新分享）
 export func shared_playlists(Account a, string sort, int limit): Array[Dict] {
     Array[Dict] out = []

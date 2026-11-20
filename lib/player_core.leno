@@ -1788,14 +1788,19 @@ extend pl.Player {
                 if curNav == NavPage.sharedPlaylist { rebuild_content() }
             } else if kind == "adopt" {
                 // 把"服务端有、本地没有"的**自己的**分享歌单拉回本地重建（★ 2026-11-16）
-                //   消息：["adopt", pid, 名称, 描述, 详情Dict|null]
+                //   消息：["adopt", pid, 名称, 描述, 详情Dict|null, 封面临时路径]（★ 2026-11-19 补封面）
                 //   pid 已在 adopt_orphan_shared() 里登记 ⇒ 这里不重置，同一个 pid 只请求一次 ✓
                 var ad = arr[4] as Dict
                 if ad == null {
                     print("[square] 拉回分享歌单失败（服务端已删？）pid=" + _str(arr[1]))
                 } else {
-                    adopt_into_local(_str(arr[1]), _str(arr[2]), _str(arr[3]), ad)
+                    string cvp = if arr.len() > 5 then _str(arr[5]) else ""
+                    adopt_into_local(_str(arr[1]), _str(arr[2]), _str(arr[3]), ad, cvp)
                 }
+            } else if kind == "adoptcover" {
+                // ["adoptcover", pid, 封面路径]：给"本地已有歌单、但封面为空"的历史数据补图
+                //   （★ 2026-11-19，见 adopt_orphan_shared 与 apply_local_pl_cover ✓）
+                apply_local_pl_cover(_str(arr[1]), _str(arr[2]))
             }
         }
     }
@@ -1805,7 +1810,7 @@ extend pl.Player {
     //     不会反复重建（幂等 ✓）
     //   · shared = true：它本来就是分享过的，本地改完还要继续同步回服务端 ✓
     //   · 只用服务端带回的字段（名称/描述/歌曲快照），不依赖本机是否有那个歌单的痕迹 ✓
-    func adopt_into_local(string pid, string nm, string ds, Dict d) {
+    func adopt_into_local(string pid, string nm, string ds, Dict d, string coverSrc = "") {
         if pid == "" { return }
         if has_local_playlist(pid) { return }
         var meta = d.get("playlist") as Dict
@@ -1821,6 +1826,16 @@ extend pl.Player {
         np.desc = desc
         np.shared = true
         np.updated = _int(times.now())
+        // ★ 2026-11-19 修（用户实测"从账户导入后封面丢了"）：
+        //   分享歌单的作者封面存在**服务端**（`/api/playlist/:id/cover`），广场卡片能显示是因为
+        //   它走 `acc.playlist_cover_path` 把它缓存成了 `playlist_covers/shared_<pid>.png`；
+        //   而本地歌单只认 `Playlist.cover`（本地文件路径）⇒ 这里留空就退化成"首曲封面/默认音符"，
+        //   用户看到的就是"图没了" ✗
+        //   ⇒ 工作线程已经把那张图抓到 `coverSrc`，这里复制成**歌单自己的副本**
+        //     （与用户手选封面同一套：缩图 + 带毫秒戳文件名 ⇒ 之后服务端换图也不会串 ✓）
+        if coverSrc != "" and files.exists(coverSrc) {
+            np.cover = copy_pl_cover(pid, "", coverSrc)
+        }
         Array[Array[string]] rows = parse_shared_songs(d.get("songs"))
         for rows to one {
             if one.len() < 2 or one[0] == "" { continue }   // 没 sid 的行跳过（本地文件歌别人播不了）
@@ -1831,6 +1846,10 @@ extend pl.Player {
             if one.len() > 3 and one[3] == "ff" { sg.src = "ff" }
             if one.len() > 4 { sg.dur = one[4] }
             if one.len() > 5 { sg.ext = one[5] }
+            // 每首歌的封面：本地缓存里已有就直接指过去（纯文件判断，不联网）——
+            //   否则歌单页的行、以及"没设封面时退回首曲封面"那条路都是默认音符 ✓
+            string cpx = dirs.join(ui.coverCacheDir(), cover.cache_name(one[0], "120"))
+            if files.exists(cpx) { sg.cover = cpx }
             np.songs.add(sg)
         }
         myLists.add(np)

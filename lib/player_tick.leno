@@ -1350,6 +1350,28 @@ extend pl.Player {
         return false
     }
 
+    // 某张本地歌单的**自选封面**路径（没有 = ""）
+    //   ★ 2026-11-19：给"服务端有封面、本地为空"的补图逻辑做判据（见 adopt_orphan_shared ✓）
+    func local_pl_cover(string pid): string {
+        for myLists to p { if p.id == pid { return p.cover } }
+        return ""
+    }
+
+    // 把服务端那张分享封面落到本地歌单（只填空的；用户手选过的封面绝不覆盖）
+    func apply_local_pl_cover(string pid, string src) {
+        if pid == "" or src == "" or not files.exists(src) { return }
+        for myLists to p {
+            if p.id != pid { continue }
+            if p.cover != "" { return }                 // 已经有封面 ⇒ 不动 ✓
+            p.cover = copy_pl_cover(pid, "", src)       // 与手选封面同一套：缩图 + 带戳文件名 ✓
+            plist.save(ui.cacheRoot(), myLists)
+            rebuild_side()
+            SDL3.markFrameRedraw()
+            print("[square] 已补上歌单封面：「" + p.name + "」pid=" + pid + " ⇒ " + p.cover)
+            return
+        }
+    }
+
     // ★★ 2026-11-16：**服务端有、本机没有**的「自己分享的」歌单 ⇒ 拉回本地重建（同步）
     //   场景：另一台电脑上分享了歌单，本机登录同一账号，但本地没有这张歌单。
     //   旧版本（2026-11-13 ~ 11-16）在这里起线程调 unshare，把服务端那条**真删** ——
@@ -1367,10 +1389,23 @@ extend pl.Player {
         for sq.shared to row {
             string rp = if row.len() > 11 then row[11] else ""
             if row[3] != myUid or rp == "" { continue }
-            if has_local_playlist(rp) { continue }
+            if has_local_playlist(rp) {
+                // ★ 2026-11-19（用户实测：从账户同步回来后封面没了）：
+                //   歌单已经在本地，但 `cover` 是空的（旧版本同步时没把封面带回来，
+                //   或者用户没设过封面）⇒ 起线程把服务端那张封面抓下来补上（回信见 apply_shared_reply）✓
+                //   ⚠ 只补空封面：用户手选过的封面绝不能被服务端的图顶掉 ✗
+                if local_pl_cover(rp) == "" and not sq.adoptBusy.has("cv:" + rp) {
+                    sq.adoptBusy.set("cv:" + rp, true)
+                    // row[0] = 服务端行 id（封面接口 `/api/playlist/:id/cover` 只认它），rp = 作者本地 id ✓
+                    threads.start(workers.shared_cover_fetch, acc.current(), row[0], rp,
+                                  ui.cacheRoot(), sq.listCh)
+                }
+                continue
+            }
             if sq.adoptBusy.has(rp) { continue }        // 已经在拉了 ⇒ 别重复起线程 ✓
             sq.adoptBusy.set(rp, true)
-            threads.start(workers.adopt_detail_fetch, acc.current(), row[0], rp, row[1], row[2], sq.listCh)
+            threads.start(workers.adopt_detail_fetch, acc.current(), row[0], rp, row[1], row[2],
+                          ui.cacheRoot(), sq.listCh)
             print("[square] 本地缺这张分享歌单 ⇒ 从服务端拉回：pid=" + rp + "「" + row[1] + "」")
         }
     }
