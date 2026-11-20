@@ -2144,6 +2144,38 @@ extend pl.Player {
             }
         }
 
+        // ⓪a 切歌内存探针（ARIA_SONGSTRESS=N）：从首页推荐连播 N 首，逐首打印进程内存
+        //     —— 用户实测"每首 +20MB、十几首到 400MB"，切歌路径会重解析音源/换封面/重取歌词 ✓
+        if songStressLeft > 0 {
+            if not songStressWarm {
+                if steps >= 8 and recSongs.len() > 0 {
+                    songStressWarm = true
+                    songStressMem0 = Sys.processMemoryKb(Sys.currentPid())
+                    print("[songstress] 基线 " + _str(songStressMem0) + "KB，开始连播")
+                }
+            } else if steps % 10 == 0 {
+                if songStressIdx < songStressLeft {
+                    // 列表循环取（推荐列表只有 18 首，但要能测 30+ 首看是否**线性增长**）
+                    //   ARIA_SAME=1 ⇒ 反复播**同一首**：区分"切换动作本身泄漏" vs "换不同歌才涨"
+                    int pick = songStressIdx % recSongs.len()
+                    Song one = recSongs[pick]
+                    play_song(one)
+                    songStressIdx = songStressIdx + 1
+                    print("[songstress] #" + _str(songStressIdx) + " 「" + one.title + "」 mem=" +
+                          _str(Sys.processMemoryKb(Sys.currentPid())) + "KB")
+                } else {
+                    songStressLeft = 0
+                    songStressReport = 60
+                }
+            }
+        } else if songStressReport > 0 {
+            songStressReport = songStressReport - 1
+            if songStressReport == 0 {
+                int nowKb = Sys.processMemoryKb(Sys.currentPid())
+                print("[songstress] 完成：" + _str(songStressMem0) + "KB -> " + _str(nowKb) +
+                      "KB  共 +" + _str(nowKb - songStressMem0) + "KB（" + _str(songStressIdx) + " 首）")
+            }
+        }
         // ⓪ 切页内存探针（ARIA_STRESS）：交替 首页(0) / 最近播放(2) ⇒ 每次 set_nav 都真的 rebuild
         if stressLeft > 0 {
             if not stressWarm {
@@ -3201,6 +3233,8 @@ extend pl.Player {
         if c3 != null { click3Raw = _str(c3) }
         var c3a = _env("ARIA_CLICK3_AT")
         if c3a != null { click3At = _int(_str(c3a)) }
+        var ss = _env("ARIA_SONGSTRESS")
+        if ss != null { songStressLeft = _int(_str(ss)) }
         var st = _env("ARIA_STRESS")
         if st != null {
             stressLeft = _int(_str(st))
