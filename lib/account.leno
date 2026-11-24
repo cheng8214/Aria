@@ -564,11 +564,12 @@ var _qDirty = false
 // 入队一条事件（Dict：kind/sid/title/artist/source/quality/fmt/size）
 export func queue_push(Dict ev) {
     queue_load()
-    // 上限 500：只留最近的事件，别让离线久了把文件撑大
+    // 上限 500：只留最近的事件，别让离线久了把文件撑大。
+    // ★ 2026-11-24：原来满了是"每 push 一次就把 499 条整体拷一遍"（O(n)/次，纯浪费）。
+    //   改成一次丢 100 条、用一次切片完成 ⇒ 拷表频率降到 1/100；
+    //   代价是容量在 400~500 之间波动（对"只留最近的事件"这个语义没影响）。
     if _q.len() >= 500 {
-        Array keep = []
-        for 1 : _q.len() - 1 to i { keep.add(_q[i]) }
-        _q = keep
+        _q = _q[100 : _q.len() - 1]
     }
     _q.add(ev)
     _qDirty = true
