@@ -222,7 +222,7 @@ extend pl.Player {
         durKnown = false
         shownSec = -1
         playing = false
-        playBtn.set_image(ui.ico("play.png"))
+        playBtn.set_image(ui.ico("w_play.png"))
         sync_play_ui()
         nowSid = sg.sid                            // 高音质源的 id（歌词按 `ff_<id>.lrc` 找 ✓）
         request_lyric()                            // ★ 换歌就要换歌词（原来没调 ⇒ 一直留着上一首的 ✗）
@@ -365,7 +365,7 @@ extend pl.Player {
         shownSec = -1
         curTime.set_text(ui.fmtTime(0.0))
         totTime.set_text(ui.fmtTime(0.0))
-        playBtn.set_image(ui.ico("play.png"))
+        playBtn.set_image(ui.ico("w_play.png"))
         sync_play_ui()
         SDL3.markFrameRedraw()
     }
@@ -375,7 +375,7 @@ extend pl.Player {
     func end_audio_busy() {
         audioBusy = false
         playing = false
-        playBtn.set_image(ui.ico("play.png"))
+        playBtn.set_image(ui.ico("w_play.png"))
         SDL3.markFrameRedraw()
     }
 
@@ -440,7 +440,7 @@ extend pl.Player {
         }
         // 开声成功 ⇒ 把"正在取音源…"那行换回歌手名（之前一直挂着提示 ✗）
         nowArtist.set_text(sg.artist)
-        playBtn.set_image(ui.ico("pause.png"))
+        playBtn.set_image(ui.ico("w_pause.png"))
         sync_play_ui()
         SDL3.markFrameRedraw()
         return true
@@ -542,6 +542,10 @@ extend pl.Player {
         c.detail = bangDetail
         c.loading = bangLoading
         c.cardsLoading = bangCardsLoading
+        c.cardsError = bangCardsError
+        c.error = bangError
+        c.onRetryCards = func() { bangCards = []; enter_rank(); rebuild_content() }
+        c.onRetry = func() { load_bang(bangIdx) }
         Array[Array[string]] menus0 = kuwo.bangmenu()
         c.title = if bangIdx >= 0 and bangIdx < menus0.len() then menus0[bangIdx][1] else "榜单"
         c.songs = bangSongs
@@ -578,8 +582,23 @@ extend pl.Player {
         c.tab = discTab
         c.cards = plCards
         c.loading = plLoading
+        c.cardsError = plError
         c.artists = artist_rows()
         c.artistLoading = artistLoading
+        c.artistError = artistError
+        c.onRetryCards = func() {
+            plError = ""
+            plCards = []
+            plAsked = false
+            plPage = 0
+            enter_discover()
+            rebuild_content()
+        }
+        c.onRetryArtists = func() {
+            artistError = ""
+            artistAsked = false       // 下一拍 tick 会重新起线程（不在回调里直接联网 ✓）
+            rebuild_content()
+        }
         c.onOpenPlaylist = func(string id, string nm, string cp) { open_playlist(id, nm, cp) }
         c.onTab = func(int ti) {
             discTab = ti
@@ -613,6 +632,8 @@ extend pl.Player {
     func apply_hot_artists(Array[Array[string]] rows) {
         artistLoading = false
         hotArtists = rows
+        // 工作线程失败回空表 ⇒ 页面上给「重试」卡片（不是一句看不懂的灰字 ✓）
+        artistError = if rows.len() == 0 then "没有拿到歌手列表" else ""
         if curNav == NavTab.discover { rebuild_content() }
         if rows.len() > 0 {
             int shards = 3

@@ -102,7 +102,7 @@ bool dlLocked = false
 //   ⚠ 不要自己 destroyTexture：纹理由**创建它的 renderer** 拥有，窗口一销毁 renderer
 //     会连带释放 ⇒ 这里只把指针置 null（置 null 的时机 = 建窗 / 关窗，两处都在下面 ✓）
 Ptr[u8] dlLockTex = null
-// 齿轮图标纹理（images/icons/setting.png，同样画成 18）
+// 齿轮图标纹理（images/icons/d_settings.png，同样画成 18）
 Ptr[u8] dlGearTex = null
 bool dlGearHot = false
 // ★ 2026-11-16：**歌词配色**（已唱 / 未唱）—— 存 settings.json，运行时可改（点齿轮 ✓）
@@ -397,7 +397,7 @@ extend pl.Player {
         if barLyBtn.get_w() <= 0.0 { return }
         int st = if not dl_is_on() then 0 else if dl_is_locked() then 2 else 1
         dlUiState = st
-        barLyBtn.set_image(ui.ico(if st == 2 then "lock.png" else "lyrics.png"))
+        barLyBtn.set_image(ui.ico(if st == 2 then "w_lock.png" else "w_lyrics.png"))
         barLyBtn.set_tip(if st == 0 then "显示桌面歌词"
                          else if st == 1 then "关闭桌面歌词"
                          else "桌面歌词已锁定 · 点一下解锁（鼠标已穿透）")
@@ -702,8 +702,8 @@ extend pl.Player {
             dlGearHot = dl_hit_gear()
             dlLockHot = dl_hit_lock()
             // 懒加载：纹理绑在**本窗 renderer** 上 ⇒ 窗口重建后由 dl_open 置 null 重新加载 ✓
-            if dlGearTex == null { dlGearTex = SDL3.loadImageTexture(r.handle, ui.ico("setting.png")) }
-            if dlLockTex == null { dlLockTex = SDL3.loadImageTexture(r.handle, ui.ico("unlock.png")) }
+            if dlGearTex == null { dlGearTex = SDL3.loadImageTexture(r.handle, ui.ico("w_settings.png")) }
+            if dlLockTex == null { dlLockTex = SDL3.loadImageTexture(r.handle, ui.ico("w_unlock.png")) }
             float fsz = _float(DL_BTN_SZ)
             dl_draw_btn(r, dlGearTex, dl_btn_x(0), dlGearHot, fsz)
             dl_draw_btn(r, dlLockTex, dl_btn_x(1), dlLockHot, fsz)

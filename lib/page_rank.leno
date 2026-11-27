@@ -283,7 +283,7 @@ extend pl.Player {
         string def = dirs.join(dirs.script_dir(), "cache")
         // 页签图标：常规=齿轮、下载=download、外观=pifu（皮肤 ✓ 48×48 源图按 1/3 显示为 16）
         //   ★ 2026-11-03：「账号」页没有专属图标（传空 ⇒ 只显示文字；settings_win 内部会补齐数组 ✓）
-        Array[string] icons = [ui.ico("setting.png"), ui.ico("download.png"), ui.ico("pifu.png")]
+        Array[string] icons = [ui.ico("d_settings.png"), ui.ico("d_download.png"), ui.ico("d_palette.png")]
         cfgwin.show(def, icons, func(cfgset.Settings s) {
             apply_settings(s)
             rebuild_content()          // 缓存目录可能变了 ⇒ 本地音乐/下载列表要重扫 ✓
@@ -471,6 +471,7 @@ extend pl.Player {
     func enter_discover() {
         if plCards.len() == 0 and not plLoading {
             plLoading = true
+            plError = ""
             plAsked = true
             plPage = 1
             threads.start(workers.playlists, plPage, 18, ui.coverCacheDir(), plCh)
@@ -501,10 +502,12 @@ extend pl.Player {
         }
         if rows[0].len() > 0 and rows[0][0] == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
+            plError = why
             toast("推荐歌单加载失败：" + why)
-            SDL3.markFrameRedraw()
+            if curNav == NavTab.discover { rebuild_content() }
             return
         }
+        plError = ""
         // 第 1 页：整表替换；第 2 页起：**追加**（加载更多 ✓）
         if plPage <= 1 { plCards = rows }
         else { for rows to r { plCards.add(r) } }

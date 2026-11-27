@@ -56,10 +56,11 @@ export func aq_text(string q): string {
 }
 
 // 蒙版不透明度范围（0 = 完全透明，能看到原图；255 = 全白，只剩文字）
-//   默认 158 = 62% 白，与界面原来的 C_VEIL(#FFFFFF9E) 同值 ✓
+//   ★ 2026-11-27 默认 158 → 185（73% 白）：插画退后、白卡/文字浮起 ——
+//     原 62% 白压不住亮插画，次级文字发虚、卡片融进背景（十页截图实测 ✗）
 export const int VEIL_MIN = 0
 export const int VEIL_MAX = 255
-export const int VEIL_DEF = 158
+export const int VEIL_DEF = 185
 
 export struct Settings {
     int workers = 4          // 默认 4（与 WORKERS_DEF 同值，字面量：结构默认只能写字面量）
@@ -67,7 +68,7 @@ export struct Settings {
     string fmt = "lossless"  // 默认无损优先（无损其次才是 mp3）
     // 外观只留两项 —— 背景图 + 蒙版不透明度
     string bg = ""           // 背景图绝对路径；"" = 用应用自带 images/bk.jpg
-    int veil = 158           // 全窗遮罩不透明度 0..255（= VEIL_DEF）
+    int veil = 185           // 全窗遮罩不透明度 0..255（= VEIL_DEF）
     string aq = "high"       // 试听音质：standard / high / lossless（= AQ_HIGH）
     int recent = 60          // 「最近播放」保留条数（= RECENT_DEF，超出按时间顶替）
     // ---- 下载附加项（2026-10-28 起；封面开关 2026-10-30 补）----

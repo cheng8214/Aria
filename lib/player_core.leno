@@ -195,7 +195,7 @@ extend pl.Player {
         HBox qh = SDL3.createHBox({x: 0, y: 0, w: 244, h: 30, pad_x: 0, pad_y: 0, spacing: 8})
         qh.add(ui.lbl("播放列表", 14, pl.C_TXT, true), {grow: 0, shrink: 0, align: 1})
         qh.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
-        Button qClear = SDL3.createButton({image_path: ui.ico("menu_delete_all.png"), image_size: 16,
+        Button qClear = SDL3.createButton({image_path: ui.ico("d_trash.png"), image_size: 16,
                                            w: 26, h: 26, radius: 8,
                                            bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
                                            padding: 0.0, border: false, shadow: false, tip: "清空列表"})
@@ -432,9 +432,10 @@ extend pl.Player {
         accImg = SDL3.createImageView({w: 30, h: 30, radius: 15, bg_color: pl.C_ACCENT})
         accImg.set_visible(false)
         avWrap.add(accImg, {left: 0, top: 0, w: 30, h: 30})
-        accAvatar = SDL3.createButton({image_path: ui.ico("music.png"), image_size: 16,
+        accAvatar = SDL3.createButton({image_path: ui.ico("w_music.png"), image_size: 17,
                                        w: 30, h: 30, radius: 15, font_size: 14,
                                        bg_color: pl.C_ACCENT, hover_color: #FFFFFF40,
+                                       image_tint: #FFFFFFFF,
                                        padding: 0.0, border: false, shadow: false, tip: "账号"})
         accAvatar.on_click(func() { if acc.is_logged_in(acc.current()) then open_notices() else open_login() })
         avWrap.add(accAvatar, {left: 0, top: 0, w: 30, h: 30})
@@ -473,7 +474,7 @@ extend pl.Player {
         // ---- 「下载」：搜索结果 / 继续收听里右击「下载」的东西都进这里 ----
         dlBtn = SDL3.createButton({text: "下载管理", font_size: 14,
                                    align: "left", padding: 14.0, radius: 10, h: 40,
-                                   image_path: ui.ico("download.png"), image_size: 17,
+                                   image_path: ui.ico("w_download.png"), image_size: 17,
                                    image_gap: 9, image_pos: "left", image_tint: pl.C_TXT_DIM,
                                    border: false, shadow: false, tip: "下载队列与历史"})
         dlBtn.set_bg_color(pl.C_TRANS)
@@ -485,7 +486,7 @@ extend pl.Player {
         // ---- 「搜索结果」：回到上次搜索的那张表（没搜过时是灰的 ✓）----
         searchBtn = SDL3.createButton({text: "搜索结果", font_size: 14,
                                        align: "left", padding: 14.0, radius: 10, h: 40,
-                                       image_path: ui.ico("search.png"), image_size: 17,
+                                       image_path: ui.ico("w_search.png"), image_size: 17,
                                        image_gap: 9, image_pos: "left", image_tint: pl.C_TXT_DIM,
                                        border: false, shadow: false,
                                        tip: "回到上次搜索的结果"})
@@ -603,8 +604,8 @@ extend pl.Player {
                 accImg.set_visible(false)
                 accAvatar.set_bg_color(pl.C_ACCENT)
                 accAvatar.set_text("")
-                accAvatar.set_image_size(16.0)
-                accAvatar.set_image(ui.ico("music.png"))
+                accAvatar.set_image_size(17.0)
+                accAvatar.set_image(ui.ico("w_music.png"))
                 if a.aver > 0 and accCh != null {
                     threads.start(workers.fetch_avatar, a, _str(a.uid), _str(a.aver),
                                   ui.cacheRoot(), accCh)
@@ -625,8 +626,8 @@ extend pl.Player {
             accImg.set_visible(false)
             accAvatar.set_bg_color(pl.C_ACCENT)        // 从"透明点击层"切回"粉色圆底" ✓
             accAvatar.set_text("")
-            accAvatar.set_image_size(16.0)
-            accAvatar.set_image(ui.ico("music.png"))
+            accAvatar.set_image_size(17.0)
+            accAvatar.set_image(ui.ico("w_music.png"))
             accName.set_text("立即登录")
             accName.set_text_color(pl.C_ACCENT)
         }
@@ -1885,6 +1886,7 @@ extend pl.Player {
                                       align: "left", padding: 14.0, radius: 10, h: 40,
                                       image_path: ip, image_size: 17, image_gap: 9,
                                       image_pos: "left", image_tint: pl.C_TXT_DIM,   // 统一灰色（彩色图标凑在一起太花 ✗）
+                                      text_offset_y: -0.6,  // 图标/文字垂直微调：负值=文字上移，按实测取 -0.6（过大反而让图标显低 ✗）
                                       border: false, shadow: false})
         style_nav(b, idx == curNav)
         b.on_click(func() { set_nav(idx) })
@@ -1898,11 +1900,14 @@ extend pl.Player {
     func new_pl(plist.Playlist p, int idx) {
         string plCv = p.cover
         if plCv == "" and p.songs.len() > 0 { plCv = ui.coverPath(p.songs[0].cover) }
-        string plIcon = if plCv != "" then plCv else ui.ico("music.png")
+        bool isDefaultIcon = plCv == ""
+        string plIcon = if isDefaultIcon then ui.ico("w_music.png") else plCv
         Button b = SDL3.createButton({text: p.name, font_size: 13,
                                       align: "left", padding: 14.0, radius: 9, h: 34,
-                                      image_path: plIcon, image_size: 18, image_gap: 9,
+                                      image_path: plIcon, image_size: 17, image_gap: 9,
                                       image_pos: "left",
+                                      image_tint: if isDefaultIcon then pl.C_TXT_DIM else -1,
+                                      text_offset_y: -0.6,  // 与导航项一致：图标/文字视觉居中
                                       border: false, shadow: false})
         b.set_bg_color(pl.C_TRANS)
         b.set_hover_color(#FFFFFFC8)
@@ -1912,17 +1917,22 @@ extend pl.Player {
         sideNav.add(b, {grow: 0, shrink: 0, basis: 34, align: 3})
     }
 
-    // 导航项样式：选中 = 浅粉底 + 主色字/图标；未选中 = 透明 + 暖灰（悬停有底 ✓）
+    // 导航项样式：选中 = 浅粉底 + 主色字/图标 + 左侧 3px 粉条；未选中 = 透明 + 暖灰（悬停有底 ✓）
     //   初始化与切换都走这里 ⇒ 只有一处定义 ✓
+    //   ★ 2026-11-27（反哺）：左侧指示条用 Button 新增的 `set_selected` / `set_select_bar`
+    //     （sdl_button.leno）—— 过去想加这条得在导航项外面套 Canvas，现在控件自己画 ✓
     func style_nav(Button b, bool active) {
         if active {
             b.set_bg_color(pl.C_ACC_SOFT)
             b.set_hover_color(pl.C_ACC_SOFT)
             b.set_text_color(pl.C_ACCENT)
+            b.set_selected(true)
+            b.set_select_bar(3.0, pl.C_ACCENT)
         } else {
             b.set_bg_color(pl.C_TRANS)
             b.set_hover_color(#FFFFFFC8)
             b.set_text_color(pl.C_TXT_MID)
+            b.set_selected(false)
         }
     }
 
@@ -2069,13 +2079,13 @@ extend pl.Player {
         mainCol.add(topBar, {grow: 0, shrink: 0, basis: pl.TOP_H, align: 3})
 
         // 前进/后退：用图标（48 源图按 1/3 显示为 16，整数倍不糊 ✓）
-        backBtn = SDL3.createButton({image_path: ui.ico("houtui.png"), image_size: 16,
+        backBtn = SDL3.createButton({image_path: ui.ico("d_prev.png"), image_size: 16,
                                      w: 30, h: 30, radius: 15,
                                      bg_color: #FFFFFFAA, hover_color: #FFFFFFFF,
                                      padding: 0.0, border: false, shadow: false, tip: "后退"})
         backBtn.on_click(func() { nav_back() })
         topBar.add(backBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
-        fwdBtn = SDL3.createButton({image_path: ui.ico("qianjin.png"), image_size: 16,
+        fwdBtn = SDL3.createButton({image_path: ui.ico("d_next.png"), image_size: 16,
                                     w: 30, h: 30, radius: 15,
                                     bg_color: #FFFFFFAA, hover_color: #FFFFFFFF,
                                     padding: 0.0, border: false, shadow: false, tip: "前进"})
@@ -2092,7 +2102,7 @@ extend pl.Player {
                                       placeholder: "搜索歌曲、歌手",
                                       popup_h: 232, item_h: 28,
                                       show_arrow: false, border: false,
-                                      icon: ui.ico("sousuo.png"), icon_size: 16.0, icon_gap: 6.0,
+                                      icon: ui.ico("d_search.png"), icon_size: 16.0, icon_gap: 6.0,
                                       bg_color: pl.C_FIELD, border_color: pl.C_LINE, text_color: pl.C_TXT,
                                       hover_color: #F3D3E2FF, sel_color: #F7C3D8FF})
         // 文本变化 ⇒ 本地过滤 + 排一次建议请求（防抖）
@@ -2132,7 +2142,7 @@ extend pl.Player {
 
         // ---- 设置（齿轮，2026-10-26 需求）----
         topBar.add(SDL3.createLabel({text: ""}), {grow: 0, shrink: 0, basis: 6, align: 1})
-        Button gear = SDL3.createButton({image_path: ui.ico("setting.png"), image_size: 24,
+        Button gear = SDL3.createButton({image_path: ui.ico("d_settings.png"), image_size: 24,
                                          w: 30, h: 30, radius: 15,
                                          bg_color: pl.C_TRANS, hover_color: #FFFFFFC8,
                                          padding: 0.0, border: false, shadow: false,
@@ -2276,13 +2286,13 @@ extend pl.Player {
     }
 
     // 造一套"下载行"的动作用钩子（♥ / 打开目录 / 行尾那颗按钮）
-    //   `extraIcon` 决定行尾是什么：pause.png = 暂停、play.png = 继续、"" = 不显示
+    //   `extraIcon` 决定行尾是什么：d_pause.png = 暂停、w_play.png = 继续、"" = 不显示
     func dl_hooks(string extraIcon, string extraTip): RowHooks {
         RowHooks hk = new RowHooks()
         hk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
         hk.onLike = func(Song sg2) { toggle_song_like(sg2) }
         hk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
-        hk.revealIcon = "menu_open_dir.png"
+        hk.revealIcon = "d_folder.png"
         hk.revealTip = "打开下载目录"
         hk.onReveal = func(Song sg2) {
             if not dl.open_dir(ui.cacheRoot()) {
@@ -2342,13 +2352,13 @@ extend pl.Player {
         Array[Array[string]] rows = []
         Array[HBox] rowV = []
         // ★ 2026-10-30：行尾那颗按钮**要按状态换图标** ——
-        //   原来三套都写死 `pause.png`，点了暂停界面还是一颗暂停图标
+        //   原来三套都写死 `d_pause.png`，点了暂停界面还是一颗暂停图标
         //   （用户实测："点了虽然暂停了，但按钮没变化" ✗）⇒ 这里建三套，逐行挑 ✓
-        // 行尾图标用**线性版**（`pause_line.png` / `start.png`，2026-10-30 用户提供）：
-        //   18px 的小按钮上，实心黑圆（旧的 `pause.png` / `play.png`）比 ♥、文件夹那些
+        // 行尾图标用**线性版**（`d_pause.png` / `d_play.png`，2026-10-30 用户提供）：
+        //   18px 的小按钮上，实心黑圆（旧的 `d_pause.png` / `w_play.png`）比 ♥、文件夹那些
         //   线性图标重一档；底栏那颗大播放钮继续用实心版 ✓
-        RowHooks hkPause = dl_hooks("pause_line.png", "暂停这一条")
-        RowHooks hkPlay  = dl_hooks("start.png", "继续这一条")
+        RowHooks hkPause = dl_hooks("d_pause.png", "暂停这一条")
+        RowHooks hkPlay  = dl_hooks("d_play.png", "继续这一条")
         RowHooks hkDone  = dl_hooks("", "")          // 已完成：不给"暂停/继续"按钮
 
         Array[HBox] numL = []
@@ -2479,7 +2489,7 @@ extend pl.Player {
         if pageRefresh != null {
             // 32 直径 + **白底半透明**：24 那版是透明底，压在浅色插画上又小又淡，
             //   根本看不出是个按钮（2026-10-30 用户反馈"太小了" ✗）
-            Button rfb = SDL3.createButton({image_path: ui.ico("refresh.png"), image_size: 20,
+            Button rfb = SDL3.createButton({image_path: ui.ico("d_refresh.png"), image_size: 20,
                                             w: 32, h: 32, radius: 16,
                                             bg_color: #FFFFFF9E, hover_color: #FFFFFFFF,
                                             padding: 0.0, border: false, shadow: false,
@@ -2653,13 +2663,13 @@ extend pl.Player {
         // ★ 2026-11-19：操作行宽度回到**左列宽**（它已经放回左列，原来就是居中在封面下方 ✓）
         HBox ops = SDL3.createHBox({x: 0, y: 0, w: _float(cs), h: 36,
                                     pad_x: 0, pad_y: 0, spacing: 16, justify: 1})
-        lyrLikeBtn = lyr_op_btn(if liked then "sc1.png" else "sc.png", "喜欢", 36)
+        lyrLikeBtn = lyr_op_btn(if liked then "p_heart.png" else "d_heart.png", "喜欢", 36)
         lyrLikeBtn.on_click(func() { toggle_like() })
         ops.add(lyrLikeBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
-        Button dlOp = lyr_op_btn("download.png", "下载到本地", 36)
+        Button dlOp = lyr_op_btn("w_download.png", "下载到本地", 36)
         dlOp.on_click(func() { lyric_download() })
         ops.add(dlOp, {grow: 0, shrink: 0, basis: 36, align: 1})
-        Button qOp = lyr_op_btn("list.png", "播放列表", 36)
+        Button qOp = lyr_op_btn("w_list.png", "播放列表", 36)
         qOp.on_click(func() { toggle_queue() })
         ops.add(qOp, {grow: 0, shrink: 0, basis: 36, align: 1})
         // ★ 2026-11-16：桌面歌词开关（独立小窗浮在桌面上，跟着唱；可拖动，关窗用 ESC / 这颗按钮 ✓）
@@ -2668,7 +2678,7 @@ extend pl.Player {
         //     这里再弹一次会把它的提示盖掉（两个 toast 挤在同一位置 ✗）
         //   ★ 2026-11-19（用户："词按钮太突出、和其他不一致"）：改成**图标按钮**，
         //     和 ♥ / 下载 / 播放列表 完全同一款（白底黑字在四个图标里独一份，视觉重量失衡 ✗）
-        Button dlBtn = lyr_op_btn("lyrics.png", "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）", 36)
+        Button dlBtn = lyr_op_btn("w_lyrics.png", "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）", 36)
         dlBtn.on_click(func() { toggle_desktop_lyric() })
         ops.add(dlBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
         // 操作行**留在左列底部**（原来在频谱下面，频谱搬走后仍贴列底 ⇒ 位置观感不变 ✓）

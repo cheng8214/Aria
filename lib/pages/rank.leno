@@ -35,6 +35,10 @@ export struct RankCtx {
     bool detail = false                 // true = 完整榜单，false = 卡片墙
     bool loading = false                // 榜单歌曲加载中
     bool cardsLoading = false
+    string cardsError = ""              // 卡片墙失败原因（空 = 没失败）
+    string error = ""                   // 完整榜单失败原因
+    func():void onRetryCards = null
+    func():void onRetry = null
     string title = ""                   // 榜名（detail 时显示）
     Array[Song] songs = []
     Array[Array[string]] rows = []
@@ -93,6 +97,15 @@ export func build_page(RankCtx c): VBox {
         }
         svc.set_content(cardBox)
         page.add(svc, {grow: 1, shrink: 1, align: 3})
+    } else if not c.cardsLoading {
+        // 失败 / 真没数据：给一张能点「重试」的实底卡片，不再留白屏 ✗
+        string title = if c.cardsError != "" then "榜单暂时连不上" else "这里还没有榜单"
+        string sub = if c.cardsError != "" then "网络恢复后再试一次，收藏和已下载的音乐不受影响"
+                     else "稍后再来看看，榜单会定时更新"
+        page.add(pw.empty_state(if c.cardsError != "" then "w_refresh.png" else "w_music.png",
+                                title, sub, if c.onRetryCards != null then "重试" else "",
+                                c.onRetryCards, _float(c.contentW), 220.0),
+                 {grow: 0, shrink: 0, basis: 220.0, align: 3})
     }
     return page
 }
@@ -100,8 +113,19 @@ export func build_page(RankCtx c): VBox {
 // 完整榜单：榜名 + 曲目数 + 表格
 func detail_page(VBox page, RankCtx c): VBox {
     page.add(ui.lbl(c.title, 20, TXT, true), {grow: 0, shrink: 0, basis: 28, align: 3})
-    if c.loading or c.rows.len() == 0 {
+    if c.loading {
         page.add(pw.loading_row("正在加载榜单…", _float(c.contentW)), {grow: 0, shrink: 0, basis: 40, align: 3})
+        page.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+        return page
+    }
+    if c.rows.len() == 0 {
+        string title = if c.error != "" then "这份榜单暂时打不开" else "这个榜单还没有歌"
+        string sub = if c.error != "" then "网络恢复后点重试就行，不用退出这一页"
+                     else "换一张榜单看看，或者稍后再来"
+        page.add(pw.empty_state(if c.error != "" then "w_refresh.png" else "w_music.png",
+                                title, sub, if c.onRetry != null then "重试" else "",
+                                c.onRetry, _float(c.contentW), 220.0),
+                 {grow: 0, shrink: 0, basis: 220.0, align: 3})
         page.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
         return page
     }
@@ -144,7 +168,7 @@ func detail_page(VBox page, RankCtx c): VBox {
     hk.isLiked = func(Song sg2): bool { return if c.isLiked != null then c.isLiked(sg2) else false }
     hk.onLike = func(Song sg2) { if c.onLike != null { c.onLike(sg2) } }
     hk.onTrack = func(Song sg2, Button b) { if c.onTrack != null { c.onTrack(sg2, b) } }
-    hk.revealIcon = "download.png"
+    hk.revealIcon = "d_download.png"
     hk.revealTip = "下载到本地"
     hk.onReveal = func(Song sg2) { if c.onReveal != null { c.onReveal(sg2) } }
     hk.showCover = false           // 榜单详情是纯列表：不要占位音符图 ✓
@@ -241,7 +265,7 @@ export func rank_card(Array[string] c, int idx, func(int):void onOpen, func(stri
     cb.on_click(func() { if onOpen != null { onOpen(ci) } })
     if lead != "" and onTrackCover != null { onTrackCover(cb, lead) }
     // 封面中央叠播放标记：半透明黑圆 + 白色三角
-    //   ⚠ 只用 play2.png 的白色三角看不清（浅色封面上直接消失）⇒ 必须垫黑底 ✓
+    //   ⚠ 只用 w_play.png 的白色三角看不清（浅色封面上直接消失）⇒ 必须垫黑底 ✓
     AnchorBox cwrap = SDL3.createAnchorBox({x: 0, y: 0, w: 100, h: 100})
     cwrap.add(cb, {left: 0, top: 0, w: 100, h: 100})
     Canvas pbg = SDL3.createCanvas({x: 0, y: 0, w: 44, h: 44, pad: 0,
@@ -256,7 +280,7 @@ export func rank_card(Array[string] c, int idx, func(int):void onOpen, func(stri
         rr.fillRoundedRect(bx0, by0, d, d, d / 2.0)
     })
     cwrap.add(pbg, {left: 28, top: 28, w: 44, h: 44})
-    cwrap.add(SDL3.createImageView({w: 26, h: 26, image_path: ui.ico("play2.png"),
+    cwrap.add(SDL3.createImageView({w: 26, h: 26, image_path: ui.ico("w_play.png"),
                                     bg_color: TRANS, tip: "看完整榜单"}),
               {left: 37, top: 37, w: 26, h: 26})
     body.add(cwrap, {grow: 0, shrink: 0, basis: 100, align: 1})
@@ -277,8 +301,8 @@ export func rank_card(Array[string] c, int idx, func(int):void onOpen, func(stri
 
 // 榜卡片封面：优先用已缓存的 120px 图，没有就占位音符
 export func cover_path(string sid): string {
-    if sid == "" { return ui.ico("music.png") }
+    if sid == "" { return ui.ico("d_music.png") }
     string p = dr.join(ui.coverCacheDir(), cover.cache_name(sid, "120"))
     if fs.exists(p) { return p }
-    return ui.ico("music.png")
+    return ui.ico("d_music.png")
 }

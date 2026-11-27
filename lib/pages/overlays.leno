@@ -70,7 +70,7 @@ export func queue_row(Song q, bool cur, int idx, float w,
     Panel mark = SDL3.createPanel({x: 0, y: 0, w: 22, h: 22,
                                    bg_color: #00000066, radius: 11})
     AnchorBox markIn = SDL3.createAnchorBox({x: 0, y: 0, w: 22, h: 22})
-    markIn.add(SDL3.createImageView({w: 12, h: 12, image_path: ui.ico("play2.png"),
+    markIn.add(SDL3.createImageView({w: 12, h: 12, image_path: ui.ico("w_play.png"),
                                      bg_color: TRANS}),
                {left: 6, top: 5, w: 12, h: 12})
     mark.setLayout(markIn)
@@ -85,7 +85,7 @@ export func queue_row(Song q, bool cur, int idx, float w,
 
     // 行尾：时长 / × 叠在同一格（AnchorBox 绝对定位 ⇒ 不额外占宽 ✓）
     Label durLbl = ui.lbl(q.dur, 10.5, TXT_DIM, false)
-    Button xBtn = SDL3.createButton({image_path: ui.ico("del_m.png"), image_size: 14,
+    Button xBtn = SDL3.createButton({image_path: ui.ico("d_trash.png"), image_size: 14,
                                      w: 38, h: 34, radius: 8,
                                      bg_color: TRANS, hover_color: #F7C3D8FF,
                                      padding: 0.0, border: false, shadow: false,

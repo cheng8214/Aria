@@ -14,6 +14,7 @@
 //   不碰 Player 状态；翻页/切榜/点歌都通过回调交给 Player（见 SquareCtx）✓
 import "SDL3" as SDL3
 import "../ui_kit.leno" as ui
+import "../page_widgets.leno" as pgw
 import "../account.leno" as acc
 import "../kuwo_cover.leno" as cover
 import "dirs" as dr
@@ -73,18 +74,23 @@ export func build_page(SquareCtx c): VBox {
     float w = _float(c.contentW)
     VBox page = SDL3.createVBox({x: 0, y: 0, w: w, h: 600, pad_x: c.pad, pad_y: 6, spacing: 14})
     if not c.loggedIn {
-        page.add(notice("广场需要登录后查看", "点左上角头像登录 / 注册，就能看到大家最近在听什么", w, "去登录", c.onLogin),
-                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        page.add(pgw.empty_state("w_lock.png", "登录后逛逛广场",
+                                "点左上角头像登录 / 注册，就能看到大家最近在听什么",
+                                if c.onLogin != null then "去登录" else "", c.onLogin, w, 180.0),
+                 {grow: 0, shrink: 0, basis: 180.0, align: 3})
         return page
     }
     if c.failed {
-        page.add(notice("广场数据拉取失败", "服务端没开 / 网络不通 · 点「实时更新」再试一次", w, "重试", c.onRefresh),
-                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        page.add(pgw.empty_state("w_refresh.png", "广场暂时连不上",
+                                "网络恢复后点重试即可，你的音乐不会受影响",
+                                if c.onRefresh != null then "重试" else "", c.onRefresh, w, 180.0),
+                 {grow: 0, shrink: 0, basis: 180.0, align: 3})
         return page
     }
     if c.loading and c.hot.len() == 0 {
-        page.add(notice("正在拉取广场数据…", "稍等一下 · 只拉一次，不会每拍重试", w, "", null),
-                 {grow: 0, shrink: 0, basis: 150, align: 3})
+        page.add(pgw.empty_state("w_clock.png", "正在拉取广场数据…",
+                                "稍等一下 · 只拉一次，不会每拍重试", "", null, w, 180.0),
+                 {grow: 0, shrink: 0, basis: 180.0, align: 3})
         return page
     }
 
@@ -150,9 +156,10 @@ func hot_panel(SquareCtx c, float w): VBox {
     meta.add(chips, {grow: 0, shrink: 0, basis: 22, align: 0})
 
     HBox acts = SDL3.createHBox({x: 0, y: 0, w: 240, h: 40, pad_x: 0, pad_y: 0, spacing: 10})
-    Button play = SDL3.createButton({image_path: ui.ico("play2.png"), image_size: 16,
+    Button play = SDL3.createButton({image_path: ui.ico("w_play.png"), image_size: 16,
                                      w: 40, h: 40, radius: 20,
                                      bg_color: ACCENT, hover_color: #F08CB0FF,
+                                     image_tint: #FFFFFFFF,
                                      padding: 0.0, border: false, shadow: false, tip: "播放这首"})
     Array[string] row0 = lead
     func(Array[string]):void pr = c.onPlayRow
@@ -172,14 +179,14 @@ func hot_panel(SquareCtx c, float w): VBox {
 
     // 翻页（到头的方向置灰 —— 让"点不动"一眼可见 ✓）
     VBox nav = SDL3.createVBox({x: 0, y: 0, w: 30, h: 80, pad_x: 0, pad_y: 44, spacing: 8})
-    Button prev = SDL3.createButton({image_path: ui.ico("houtui.png"), image_size: 12,
+    Button prev = SDL3.createButton({image_path: ui.ico("d_prev.png"), image_size: 12,
                                      w: 30, h: 30, radius: 15,
                                      bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
                                      padding: 0.0, border: false, shadow: false, tip: "上一组"})
     prev.set_enabled(c.hotPage > 0)
     func(int):void hp = c.onHotPage
     prev.on_click(func() { if hp != null { hp(-1) } })
-    Button next = SDL3.createButton({image_path: ui.ico("qianjin.png"), image_size: 12,
+    Button next = SDL3.createButton({image_path: ui.ico("d_next.png"), image_size: 12,
                                      w: 30, h: 30, radius: 15,
                                      bg_color: #FFFFFFC8, hover_color: #FFFFFFFF,
                                      padding: 0.0, border: false, shadow: false, tip: "下一组"})
@@ -597,10 +604,10 @@ func chip(string t, float w): Label {
 
 // 封面：有缓存就用真图，没有先放音符占位（回信到了由 Player 就地 set_image ✓）
 func cover_path(string sid): string {
-    if sid == "" { return ui.ico("music.png") }
+    if sid == "" { return ui.ico("d_music.png") }
     string p = dr.join(ui.coverCacheDir(), cover.cache_name(sid, "120"))
     if fs.exists(p) { return p }
-    return ui.ico("music.png")
+    return ui.ico("d_music.png")
 }
 
 // 头像：**只查缓存**（下载交给工作线程，UI 线程绝不能等网络 ✓）

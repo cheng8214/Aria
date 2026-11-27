@@ -117,14 +117,14 @@ extend pl.Player {
         // ⚠ 动作必须是"**取反**"，不能写死 false：菜单项文字会在「隐藏窗口 / 显示窗口」之间切，
         //   写死就变成"点两次都只是隐藏"（自检第 12 拍的 FAIL 抓到的就是这个 ✗）
         trayMenu.addItem("隐藏窗口", "", func() { tray_set_visible(not trayVisible) })   // MI_TOGGLE
-        trayMenu.addItem("播放 / 暂停", ui.ico("play.png"), func() { toggle_play() }) // MI_PLAY
-        trayMenu.addItem("上一首", ui.ico("prev.png"), func() { play_prev() })        // MI_PREV
-        trayMenu.addItem("下一首", ui.ico("next.png"), func() { play_next() })        // MI_NEXT
+        trayMenu.addItem("播放 / 暂停", ui.ico("w_play.png"), func() { toggle_play() }) // MI_PLAY
+        trayMenu.addItem("上一首", ui.ico("w_prev.png"), func() { play_prev() })        // MI_PREV
+        trayMenu.addItem("下一首", ui.ico("w_next.png"), func() { play_next() })        // MI_NEXT
         trayMenu.addSeparator()                                                       // 4
         // 桌面歌词：勾选态 = 小窗现在开着没（点了就开/关，与底栏那颗按钮同一条逻辑 ✓）
-        trayMenu.addCheck("桌面歌词", ui.ico("lyrics.png"), false, func() { toggle_desktop_lyric() })  // MI_LYRIC
+        trayMenu.addCheck("桌面歌词", ui.ico("w_lyrics.png"), false, func() { toggle_desktop_lyric() })  // MI_LYRIC
         trayMenu.addSeparator()                                                       // 6
-        trayMenu.addItem("设置…", ui.ico("setting.png"), func() { open_settings() })   // MI_SETTINGS
+        trayMenu.addItem("设置…", ui.ico("d_settings.png"), func() { open_settings() })   // MI_SETTINGS
         trayMenu.addItem("关于", "", func() { tray_about() })                          // MI_ABOUT
         trayMenu.addItem("退出", "", func() { SDL3.requestExit() })                    // MI_QUIT
         print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单")
@@ -183,7 +183,7 @@ extend pl.Player {
         if not trayMenuOk { return }
         trayMenu.setText(MI_TOGGLE, if trayVisible then "隐藏窗口" else "显示窗口")
         trayMenu.setText(MI_PLAY, if playing then "暂停" else "播放")
-        trayMenu.setIcon(MI_PLAY, ui.ico(if playing then "pause.png" else "play.png"))
+        trayMenu.setIcon(MI_PLAY, ui.ico(if playing then "d_pause.png" else "w_play.png"))
         trayMenu.setChecked(MI_LYRIC, dl_is_on())
     }
 

@@ -266,7 +266,7 @@ extend pl.Player {
             string sid3 = queue[i3].sid
             if sid3 == "" { continue }
             // ⚠ 判"有没有封面"必须看 `cover` 字段本身：
-            //   `ui.coverPath("")` 会落到占位图 music.png（文件存在！）⇒ 用它判会全当"已有" ✗
+            //   `ui.coverPath("")` 会落到占位图 d_music.png（文件存在！）⇒ 用它判会全当"已有" ✗
             string c3 = queue[i3].cover
             if c3 != "" and files.exists(ui.coverPath(c3)) { continue }   // 本地/缓存已有 ⇒ 不用拉
             bool asked = false
@@ -355,7 +355,7 @@ extend pl.Player {
         coverView.set_image(ui.coverPath(sg.cover))
         pos = 0.0
         playing = true
-        playBtn.set_image(ui.ico("pause.png"))
+        playBtn.set_image(ui.ico("w_pause.png"))
         sync_play_ui()
         SDL3.markFrameRedraw()
     }
@@ -378,11 +378,11 @@ extend pl.Player {
         SDL3.markFrameRedraw()
     }
 
-    // 音量图标跟着状态走（yl.png = 有声 / yl1.png = 静音）
+    // 音量图标跟着状态走（w_volume.png = 有声 / w_volume_off.png = 静音，纯白图标 ✓）
     func sync_vol_icon() {
         // Button 是值类型（不能和 null 比）⇒ 用宽度判断"建过没"（没建时 w=0 ✓）
         if volBtn.get_w() <= 0.0 { return }
-        volBtn.set_image(ui.ico(if muted then "yl1.png" else "yl.png"))
+        volBtn.set_image(ui.ico(if muted then "w_volume_off.png" else "w_volume.png"))
     }
 
     // 点图标切换静音（记住静音前的音量 ✓）
@@ -438,7 +438,7 @@ extend pl.Player {
         hooks.onQueue = func(Song sg) { queue_song(sg) }
         // 「+」= 加入播放列表（不打断当前播放 ✓）
         hooks.onAddList = func(Song sg) { add_to_queue(sg) }
-        // ★ 2026-11-04：「添加到歌单」——卡片上那颗新图标（add_playlist.png）
+        // ★ 2026-11-04：「添加到歌单」——卡片上那颗新图标（d_add_playlist.png）
         hooks.onAddPl = func(Song sg) { add_to_playlist(sg) }
         // 网格页卡片删除钮：我喜欢 = 取消收藏 / 最近播放 = 只去掉播放记录
         //   （两页共用一根回调，靠 `gridDelKind` 分流 —— 页面上只有一份网格，不会串 ✓）
@@ -465,7 +465,7 @@ extend pl.Player {
         VBox card = SDL3.createVBox({x: 0, y: 0, w: _float(cw), h: _float(cw + 46), spacing: 6})
         string cp = p.cover
         if cp == "" and p.songs.len() > 0 { cp = ui.coverPath(p.songs[0].cover) }
-        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("d_music.png"),
                                         image_size: _float(cw), w: _float(cw), h: _float(cw), radius: 12,
                                         bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
                                         padding: 0.0, border: false, shadow: false, tip: p.name})
@@ -538,7 +538,7 @@ extend pl.Player {
                                      pad_x: 0, pad_y: 0, spacing: 16})
         string cp = p.cover
         if cp == "" and p.songs.len() > 0 { cp = ui.coverPath(p.songs[0].cover) }
-        Button covBtn = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+        Button covBtn = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("d_music.png"),
                                            image_size: 168.0, w: 168, h: 168, radius: 14,
                                            bg_color: #EFE3EDFF, hover_color: #F7E9F2FF,
                                            padding: 0.0, border: false, shadow: false, tip: p.name})
@@ -602,12 +602,12 @@ extend pl.Player {
         RowHooks hk = new RowHooks()
         hk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
         hk.onLike = func(Song sg2) { toggle_song_like(sg2) }
-        hk.revealIcon = "download.png"
+        hk.revealIcon = "d_download.png"
         hk.revealTip = "下载到本地"
         hk.onReveal = func(Song sg2) { queue_song(sg2) }
         // ★ 行尾第三颗按钮 = **从歌单移除**（RowHooks 的 extraIcon/onExtra 就是给这个用的）
         //   之前换成 rv.song_row 后把这颗弄丢了，用户截图指出"为什么没有删除按钮" ✗
-        hk.extraIcon = "del_m.png"
+        hk.extraIcon = "d_trash.png"
         hk.extraTip = "从歌单移除"
         hk.onExtra = func(Song sg2) {
             // row_view 只回 Song，得自己找回下标：优先 sid，没有 sid 的本地文件用 歌名+歌手 ✓
@@ -685,10 +685,10 @@ extend pl.Player {
         })
         tb.set_context_builder(func(int row): Array[Dict] {
             if row < 0 { return [] }
-            return [ui.mi("播放", "play", "menu_play.png"),
-                    ui.mi("添加到歌单", "topl", "add_playlist.png"),
-                    ui.mi("下载", "dl", "download.png"),
-                    ui.mi("从歌单移除", "rm", "del_m.png")]
+            return [ui.mi("播放", "play", "d_play.png"),
+                    ui.mi("添加到歌单", "topl", "d_add_playlist.png"),
+                    ui.mi("下载", "dl", "d_download.png"),
+                    ui.mi("从歌单移除", "rm", "d_trash.png")]
         })
         tb.on_context_select(func(int row, string id) {
             if row < 0 or row >= myLists[pi].songs.len() { return }
@@ -886,9 +886,9 @@ extend pl.Player {
         })
         HBox acts = SDL3.createHBox({x: 0, y: 0, w: 420, h: 28, pad_x: 0, pad_y: 0, spacing: 10})
         acts.add(playAll, {grow: 0, shrink: 0, basis: 96, align: 1})
-        // 点赞（图标 images/icons/like.png；每人只算一次，再点 = 取消 ✓）
+        // 点赞（图标 images/icons/p_heart.png；每人只算一次，再点 = 取消 ✓）
         Button likeB = SDL3.createButton({text: " " + _str(sq.shpLikes), font_size: 11,
-                                          image_path: ui.ico("like.png"), image_size: 14, image_gap: 4,
+                                          image_path: ui.ico("p_heart.png"), image_size: 14, image_gap: 4,
                                           image_pos: "left", align: "center",
                                           w: 76, h: 28, radius: 14,
                                           bg_color: if sq.shpLiked then pl.C_ACC_SOFT else #FFFFFFC8,
@@ -899,7 +899,7 @@ extend pl.Player {
         acts.add(likeB, {grow: 0, shrink: 0, basis: 76, align: 1})
         // 评论按钮：**点了才展开**评论区（默认收起，不然一直铺开把歌曲表挤没了 ✗）
         Button cmtB = SDL3.createButton({text: "评论 " + _str(sq.cmts.len()), font_size: 11,
-                                          image_path: ui.ico("list.png"), image_size: 14, image_gap: 4,
+                                          image_path: ui.ico("d_list.png"), image_size: 14, image_gap: 4,
                                           image_pos: "left", align: "center",
                                           w: 84, h: 28, radius: 14,
                                           bg_color: if sq.shpCmtOpen then pl.C_ACC_SOFT else #FFFFFFC8,
@@ -936,7 +936,7 @@ extend pl.Player {
         hk.isLiked = func(Song s2): bool { return is_liked(ui.like_key(s2)) }
         hk.onLike = func(Song s2) { toggle_song_like(s2) }
         hk.onTrack = func(Song s2, Button b) { track_row_like(s2, b) }
-        hk.revealIcon = "download.png"
+        hk.revealIcon = "d_download.png"
         hk.revealTip = "下载到本地"
         hk.onReveal = func(Song s2) { queue_song(s2) }
         hk.showCover = false            // 分享歌单没给每首封面 ⇒ 别留占位音符 ✓
@@ -1133,7 +1133,7 @@ extend pl.Player {
                 rr.add(rl, {grow: 0, shrink: 1, basis: rw, align: 1})
                 if canReply {
                     string tid2 = cid
-                    Button rb = SDL3.createButton({image_path: ui.ico("reply_m.png"),
+                    Button rb = SDL3.createButton({image_path: ui.ico("d_reply.png"),
                                                    image_size: 15, w: 22, h: 22, radius: 11,
                                                    bg_color: pl.C_TRANS, hover_color: #FFFFFF80,
                                                    padding: 0.0, border: false, shadow: false,
@@ -1141,7 +1141,7 @@ extend pl.Player {
                     rb.on_click(func() { start_reply(rpcid, rpnick, tid2) })
                     rr.add(rb, {grow: 0, shrink: 0, basis: 22, align: 1})
                     if repMine {
-                        Button rdb = SDL3.createButton({image_path: ui.ico("del_1.png"),
+                        Button rdb = SDL3.createButton({image_path: ui.ico("d_trash.png"),
                                                         image_size: 15, w: 22, h: 22, radius: 11,
                                                         bg_color: pl.C_TRANS, hover_color: #FFF3F3FF,
                                                         padding: 0.0, border: false, shadow: false,
@@ -1176,7 +1176,7 @@ extend pl.Player {
         meta.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 1})
         // ★ 2026-11-06：小图标认不出来（用户反馈"怎么没有回复按钮"）
         //   ⇒ 一律"图标 + 文字"，图标 16px、按钮高 24 ✓
-        Button rp = SDL3.createButton({text: "回复", image_path: ui.ico("reply_m.png"),
+        Button rp = SDL3.createButton({text: "回复", image_path: ui.ico("d_reply.png"),
                                        image_size: 15, image_gap: 3, image_pos: "left",
                                        align: "center", w: 62, h: 24, radius: 12,
                                        font_size: 11, text_color: pl.C_TXT_MID,
@@ -1185,7 +1185,7 @@ extend pl.Player {
         string nick0 = nick
         rp.on_click(func() { start_reply(cid, nick0, cid) })
         meta.add(rp, {grow: 0, shrink: 0, basis: 62, align: 1})
-        Button lkB = SDL3.createButton({image_path: ui.ico("like.png"),
+        Button lkB = SDL3.createButton({image_path: ui.ico("p_heart.png"),
                                         image_size: 15, w: 28, h: 24, radius: 12,
                                         bg_color: if liked then pl.C_ACC_SOFT else pl.C_TRANS,
                                         hover_color: #FFFFFF80,
@@ -1198,7 +1198,7 @@ extend pl.Player {
                      {grow: 0, shrink: 0, basis: 28, align: 1})
         }
         if mine {
-            Button delB = SDL3.createButton({text: "删除", image_path: ui.ico("del_1.png"),
+            Button delB = SDL3.createButton({text: "删除", image_path: ui.ico("d_trash.png"),
                                              image_size: 14, image_gap: 3, image_pos: "left",
                                              align: "center", w: 58, h: 24, radius: 12,
                                              font_size: 11, text_color: pl.C_TXT_DIM,
@@ -1298,10 +1298,10 @@ extend pl.Player {
 
     // 按 sid 取封面（只查缓存：有没有下载过由 prefetch 决定，缺了先放音符 ✓）
     func sq_cover_of(string sid): string {
-        if sid == "" { return ui.ico("music.png") }
+        if sid == "" { return ui.ico("d_music.png") }
         string p = dirs.join(ui.coverCacheDir(), cover.cache_name(sid, "120"))
         if files.exists(p) { return p }
-        return ui.ico("music.png")
+        return ui.ico("d_music.png")
     }
 
     // 点广场里的一行/一张卡 ⇒ 直接播
@@ -1623,7 +1623,7 @@ extend pl.Player {
                             row.add(rb, {grow: 0, shrink: 0, basis: 56, align: 1})
                         }
                         // 删除这条通知（只删通知，不动评论 ✓）
-                        Button dbtn = SDL3.createButton({image_path: ui.ico("del_1.png"),
+                        Button dbtn = SDL3.createButton({image_path: ui.ico("d_trash.png"),
                                                          image_size: 13, w: 24, h: 24, radius: 12,
                                                          bg_color: pl.C_TRANS, hover_color: #FFF0F0FF,
                                                          padding: 0.0, border: false, shadow: false,
@@ -3028,7 +3028,7 @@ extend pl.Player {
             snd.stop()
             snd.seek(0.0)
         }
-        playBtn.set_image(ui.ico("play.png"))
+        playBtn.set_image(ui.ico("w_play.png"))
         sync_play_ui()
         SDL3.markFrameRedraw()
     }
@@ -3129,6 +3129,36 @@ extend pl.Player {
             // ⚠ 一次性滚动，别用周期性 `addTimer`（那会让滚动条永久被拉到底，切页后一直闪 ✗）
         if sq.shpCmtOpen { win.addTimerOnce(30, func() { sv.set_scroll(0.0, 99999.0) }) }
             print("[probe] shared demo ⇒ curNav=" + _str(curNav) + " 歌曲=" + _str(dn) + " 评论=" + _str(sq.cmts.len()))
+        }
+
+        // [自测] ARIA_SCROLL_PROBE=1：切到「发现」页 → 注入滚轮 → 打印 ScrollView 位移
+        //   用途：验证"滚动推进链"（帧循环/物理内核/tick 改写之后必跑这一条）
+        //   为什么用注入而不是真鼠标：`testWheelAt` 走的是和真实滚轮**同一条**事件路径 ✓
+        if _env("ARIA_SCROLL_PROBE") == "1" {
+            // ⚠ 必须**真实点击**导航按钮，不能直接 `set_nav`：后者跳过了点击链路，
+            //   实测两者结果不同（直接 set_nav 时 content_h 停在 265 ⇒ 没重建 ✗）
+            win.addTimerOnce(2000, func() { set_nav(NavTab.discover) })
+            win.addTimerOnce(5000, func() {
+                // ⚠ 发现页的滚动是它**自己的** ScrollView（`dscSvp[0]`，见 discover.leno），
+                //   不是主内容区那个 `sv` ⇒ 必须读 `page_disc.scroll_y()` ✗
+                var rc = page_disc.svp_rect()
+                print("[probe] 发现页 before: page_sy=" + _str(page_disc.scroll_y())
+                    + " vmax=" + _str(page_disc.svp_vmax())
+                    + " content_h=" + _str(page_disc.svp_content_h())
+                    + " h=" + _str(page_disc.svp_h())
+                    + " 卡片=" + _str(plCards.len()) + "\n")
+                float pcx = rc[0] + rc[2] / 2.0
+                float pcy = rc[1] + rc[3] / 2.0
+                SDL3.testWheelAt(win.getID(), pcx, pcy, -1.0)
+                print("[probe] 已注入一格滚轮（" + _str(_int(pcx)) + "," + _str(_int(pcy)) + "）\n")
+            })
+            win.addTimerOnce(6500, func() {
+                print("[probe] 发现页 after:  page_sy=" + _str(page_disc.scroll_y())
+                    + " 主sv.y=" + _str(sv.get_scroll_y()) + "\n")
+                print(if page_disc.scroll_y() > 1.0 then "[probe] RESULT OK 滚动了 ✓\n"
+                      else "[probe] RESULT BAD 没动 ✗\n")
+                SDL3.requestExit()      // 主动退出 ⇒ stdout 一定 flush（否则被 Kill 会丢日志）
+            })
         }
 
         // [自测] ARIA_PLAYTEST=1：验证"搜索结果播放后 nowSong 是否跟着换"

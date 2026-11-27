@@ -396,7 +396,7 @@ extend pl.Player {
             tblHooks.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
             tblHooks.onLike = func(Song sg2) { toggle_song_like(sg2) }
             tblHooks.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }   // ♥ 登记：取消喜欢时就地换图标 ✓
-            tblHooks.revealIcon = "download.png"
+            tblHooks.revealIcon = "d_download.png"
             tblHooks.revealTip = "下载到本地"
             tblHooks.onReveal = func(Song sg2) { queue_song(sg2) }
             tblHooks.showCover = false     // 不要行首那枚占位音符图（列表更干净 ✓）
@@ -503,17 +503,17 @@ extend pl.Player {
                                              // row < 0 = 右击**空白处**（表格下半截没行的地方）⇒ 只给整页级动作 ✓
                                              //   照 文件管理器 的口径：空白处不给"针对某一行"的项，否则点了也不知道作用于哪行 ✗
                                              if row < 0 {
-                                                 return [ui.mi("下载全部结果", "dlall", "download.png")]
+                                                 return [ui.mi("下载全部结果", "dlall", "d_download.png")]
                                              }
                                              // ★ 2026-11-04：加「添加到歌单」（P0 歌单最需要这个入口）
                                              //   没歌单时点了会 toast 提示先新建，不算死路 ✓
-                                             return [ui.mi("播放", "play", "menu_play.png"),
-                                                     ui.mi("添加到歌单", "topl", "add.png"),
-                                                     ui.mi("下载", "dl", "download.png"),
-                                                     ui.mi("下载全部", "dlall", "add.png"),
-                                                     ui.mi("搜索这首歌", "sw", "search.png"),
-                                                     ui.mi("搜索这位歌手", "sa", "sousuo.png"),
-                                                     ui.mi("复制歌名", "copy", "list.png")]
+                                             return [ui.mi("播放", "play", "d_play.png"),
+                                                     ui.mi("添加到歌单", "topl", "d_add.png"),
+                                                     ui.mi("下载", "dl", "d_download.png"),
+                                                     ui.mi("下载全部", "dlall", "d_add.png"),
+                                                     ui.mi("搜索这首歌", "sw", "d_search.png"),
+                                                     ui.mi("搜索这位歌手", "sa", "d_search.png"),
+                                                     ui.mi("复制歌名", "copy", "d_list.png")]
                                          })
                                          tbSearch.on_context_select(func(int row, string id) {
                                              if id == "dlall" {
@@ -572,7 +572,7 @@ extend pl.Player {
             bool bigCur = is_now_playing(sg)
             ImageView big = SDL3.createImageView({w: 180, h: 180, radius: 16,
                                                   image_path: ui.coverPath(sg.cover),
-                                                  overlay_path: ui.ico(if bigCur then "pause.png" else "play.png"),
+                                                  overlay_path: ui.ico(if bigCur then "w_pause.png" else "w_play.png"),
                                                   overlay_size: 48.0,
                                                   tip: if bigCur then "暂停" else "播放"})
             big.on_click(func() {
@@ -639,7 +639,7 @@ extend pl.Player {
             rhk.isLiked = func(Song sg2): bool { return is_liked(ui.like_key(sg2)) }
             rhk.onLike = func(Song sg2) { toggle_song_like(sg2) }
             rhk.onTrack = func(Song sg2, Button b) { track_row_like(sg2, b) }     // ♥ 登记：取消喜欢时就地换图标 ✓
-            rhk.revealIcon = "download.png"
+            rhk.revealIcon = "d_download.png"
             rhk.revealTip = "下载到本地"
             rhk.onReveal = func(Song sg2) { queue_song(sg2) }
             rhk.showCover = false          // 相关歌曲没有封面 ⇒ 不要那枚占位音符图 ✓
@@ -698,14 +698,14 @@ extend pl.Player {
                 // row < 0 = 右击在**空白处** ⇒ 只给整页级动作（照 文件管理器 的口径 ✓）
                 //   行级动作（播放/下载/搜索这首…）是"针对某一行"的，空白处弹出来就是假动作 ✗
                 if row < 0 {
-                    return [ui.mi("下载全部相关歌曲", "dlall", "download.png")]
+                    return [ui.mi("下载全部相关歌曲", "dlall", "d_download.png")]
                 }
-                return [ui.mi("播放", "play", "menu_play.png"),
-                        ui.mi("下载", "dl", "download.png"),
-                        ui.mi("下载全部", "dlall", "add.png"),
-                        ui.mi("搜索这首歌", "sw", "search.png"),
-                        ui.mi("搜索这位歌手", "sa", "sousuo.png"),
-                        ui.mi("复制歌名", "copy", "list.png")]
+                return [ui.mi("播放", "play", "d_play.png"),
+                        ui.mi("下载", "dl", "d_download.png"),
+                        ui.mi("下载全部", "dlall", "d_add.png"),
+                        ui.mi("搜索这首歌", "sw", "d_search.png"),
+                        ui.mi("搜索这位歌手", "sa", "d_search.png"),
+                        ui.mi("复制歌名", "copy", "d_list.png")]
             })
             rt.on_context_select(func(int row, string id) {
                 string qfmt = if pl.g_preferFmt == "lossless" then "FLAC" else "MP3"
@@ -789,7 +789,7 @@ extend pl.Player {
                 }
             }
             // 行尾再加一颗「删除」：删本地文件（进回收站），与右键菜单「删除本地文件」同一条逻辑 ✓
-            hk.extraIcon = "del_1.png"
+            hk.extraIcon = "d_trash.png"
             hk.extraTip = "删除本地文件"
             hk.onExtra = func(Song sg2) { delete_local_one(sg2) }
             // 序号列（第 0 列）用**两个控件切换**：平时是数字，鼠标停在这行就换成播放图
@@ -872,14 +872,14 @@ extend pl.Player {
                 // row < 0 = 右击**空白处**（行下面那片区域）⇒ 只给整页级动作，别弹"播放/删除这一行"的假动作
                 //   口径照 文件管理器 onContextWillOpen：空白处给新建/刷新那种页面动作 ✓
                 if row < 0 {
-                    return [ui.mi("打开音乐目录", "dir", "menu_open_dir.png"),
-                            ui.mi("全部删除…", "delall", "menu_delete_all.png")]
+                    return [ui.mi("打开音乐目录", "dir", "d_folder.png"),
+                            ui.mi("全部删除…", "delall", "d_trash.png")]
                 }
-                return [ui.mi("播放", "play", "menu_play.png"),
-                        ui.mi("打开所在目录", "dir", "menu_open_dir.png"),
-                        ui.mi("在资源管理器中选中", "reveal", "menu_reveal.png"),
-                        ui.mi("删除本地文件", "del", "menu_delete.png"),
-                        ui.mi("全部删除…", "delall", "menu_delete_all.png")]
+                return [ui.mi("播放", "play", "d_play.png"),
+                        ui.mi("打开所在目录", "dir", "d_folder.png"),
+                        ui.mi("在资源管理器中选中", "reveal", "d_reveal.png"),
+                        ui.mi("删除本地文件", "del", "d_trash.png"),
+                        ui.mi("全部删除…", "delall", "d_trash.png")]
             })
             lt.on_context_select(func(int row, string id) {
                 string dirNow = dl.dir_of(ui.cacheRoot())

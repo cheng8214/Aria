@@ -29,6 +29,11 @@ export const DEFAULT_BASE = "https://s4.v100.vip:5767"
 // 旧的默认值：老配置里如果还是它，load() 时会自动升级到 DEFAULT_BASE
 export const LEGACY_LOCAL_BASE = "http://127.0.0.1:8090"
 
+// ★ 2026-11-27 本地登录开关（临时）：服务端内存条故障、连不上 ⇒ 暂时改为本地登录，
+//   以便进入程序查看各页面布局。本地模式：任意账号+非空密码即可登录，token 本地签发、
+//   不经服务端校验。服务端修好后把本值改回 false 即恢复原来的服务端校验 ✓
+export const bool LOCAL_LOGIN = true
+
 // ==================== 状态 ====================
 export struct Account {
     string base = "https://s4.v100.vip:5767"
@@ -124,6 +129,11 @@ export func verify_remote(): bool {
     if a.token == "" {
         _verified = false
         return false
+    }
+    // ★ 本地登录模式：跳过服务端校验，本地有 token 即放行（服务端故障期间的临时通道）
+    if LOCAL_LOGIN {
+        _verified = true
+        return true
     }
     // 专用短超时（3 秒）：启动时要等它，连不上就别让用户干等 8 秒 ✓
     bool ok = false

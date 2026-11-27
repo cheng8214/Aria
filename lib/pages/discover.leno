@@ -31,9 +31,13 @@ export struct DiscoverCtx {
     int tab = 0                               // 0=精选 / 1=热门歌手（2026-11-01 去掉「新歌速递」）
     Array[Array[string]] cards = []           // [id, 名称, 本地封面, 播放量, 曲目数, 作者]
     bool loading = false                      // 推荐歌单加载中
+    string cardsError = ""                    // 推荐歌单失败原因
+    func():void onRetryCards = null
     // 热门歌手：每行 [歌手名, 本地头像路径]（头像还没下到 ⇒ 第二项为 ""，显示占位图 ✓）
     Array[Array[string]] artists = []
     bool artistLoading = false
+    string artistError = ""
+    func():void onRetryArtists = null
     func(string, string, string):void onOpenPlaylist = null   // (歌单id, 名称, 封面)
     func(int):void onTab = null
     func(string):void onNotice = null          // 底栏提示
@@ -102,8 +106,13 @@ export func build_page(DiscoverCtx c): VBox {
         if c.loading {
             pg0.add(pw.loading_row("正在加载推荐歌单…", cwAll), {grow: 0, shrink: 0, basis: 40, align: 3})
         } else {
-            pg0.add(ui.lbl("还没有推荐 · 检查网络后重进本页", 12, TXT_DIM, false),
-                    {grow: 0, shrink: 0, basis: 30, align: 3})
+            string title = if c.cardsError != "" then "推荐歌单暂时连不上" else "这里还没有推荐歌单"
+            string sub = if c.cardsError != "" then "网络恢复后点重试即可，你的收藏不受影响"
+                         else "过一会儿再来看看，这里会每天更新"
+            pg0.add(pw.empty_state(if c.cardsError != "" then "w_refresh.png" else "w_music.png",
+                                   title, sub, if c.onRetryCards != null then "重试" else "",
+                                   c.onRetryCards, cwAll, 210.0),
+                    {grow: 0, shrink: 0, basis: 210.0, align: 3})
         }
     } else {
         // ★ 虚拟滚动：只铺**空行槽**（每行 1 个控件），真实卡片由 `sync_visible()` 按
@@ -147,8 +156,13 @@ export func build_page(DiscoverCtx c): VBox {
         if c.artistLoading {
             pg1.add(pw.loading_row("正在加载热门歌手…", cwAll), {grow: 0, shrink: 0, basis: 40, align: 3})
         } else {
-            pg1.add(ui.lbl("热门歌手加载失败 · 点「精选」再切回来可重试", 12, TXT_DIM, false),
-                    {grow: 0, shrink: 0, basis: 30, align: 3})
+            string title = if c.artistError != "" then "热门歌手暂时连不上" else "暂时没有热门歌手"
+            string sub = if c.artistError != "" then "网络恢复后点重试即可，不影响你正在听的歌"
+                         else "过一会儿再来看看"
+            pg1.add(pw.empty_state(if c.artistError != "" then "w_refresh.png" else "w_music.png",
+                                   title, sub, if c.onRetryArtists != null then "重试" else "",
+                                   c.onRetryArtists, cwAll, 210.0),
+                    {grow: 0, shrink: 0, basis: 210.0, align: 3})
         }
     } else {
         // 6 列 × N 行：圆形头像（直径 d）+ 名字一行
@@ -168,7 +182,7 @@ export func build_page(DiscoverCtx c): VBox {
                 if idx2 < c.artists.len() {
                     Array[string] a = c.artists[idx2]
                     string nm = if a.len() > 0 then a[0] else ""
-                    string av = if a.len() > 1 and a[1] != "" then a[1] else ui.ico("music.png")
+                    string av = if a.len() > 1 and a[1] != "" then a[1] else ui.ico("d_music.png")
                     // 圆形头像：ImageView + radius = d/2（图片会被合成成正圆 ✓）
                     ImageView ab = SDL3.createImageView({w: d, h: d, radius: d / 2.0, image_path: av,
                                                          bg_color: #EFE3EDFF, tip: nm})
@@ -222,6 +236,27 @@ export func build_page(DiscoverCtx c): VBox {
 Array[ScrollView] dscSvp = []
 
 // 精选页是否已接近底部（Player 在 tick 里轮询；`margin` 建议 120~200）
+// 发现页滚动区自身的矩形（窗口坐标）—— 探针注入滚轮时按它的中心点打，别猜坐标 ✓
+export func svp_rect(): Array[float] {
+    if dscSvp.len() == 0 { return [0.0, 0.0, 0.0, 0.0] }
+    var s = dscSvp[0]
+    return [s.get_x(), s.get_y(), s.get_w(), s.get_h()]
+}
+
+// 发现页滚动区自身的 vmax / content_h（探针诊断用）
+export func svp_vmax(): float {
+    if dscSvp.len() == 0 { return 0.0 }
+    return dscSvp[0].get_max_scroll_y()
+}
+export func svp_content_h(): float {
+    if dscSvp.len() == 0 { return 0.0 }
+    return dscSvp[0].get_content_h()
+}
+export func svp_h(): float {
+    if dscSvp.len() == 0 { return 0.0 }
+    return dscSvp[0].get_h()
+}
+
 export func near_bottom(float margin): bool {
     if dscSvp.len() == 0 { return false }
     return dscSvp[0].near_bottom(margin)
@@ -339,7 +374,7 @@ export func pl_card(Array[string] c, float cw, func(string, string, string):void
     // 高度必须按封面宽算：封面 cw + 间距 6 + 标题 20 + 间距 6 + 副标题 16
     VBox card = SDL3.createVBox({x: 0, y: 0, w: cw, h: cw + 48.0,
                                  pad_x: 0, pad_y: 0, spacing: 6})
-    string cv = if cp != "" then cp else ui.ico("music.png")
+    string cv = if cp != "" then cp else ui.ico("d_music.png")
     AnchorBox cov = SDL3.createAnchorBox({x: 0, y: 0, w: cw, h: cw})
     string pid0 = if c.len() > 0 then c[0] else ""
     // 封面用 Button：点它进歌单详情（ImageView 没有点击回调 ✓）
@@ -388,7 +423,7 @@ export func build_playlist_page(PlaylistCtx c): VBox {
                                  pad_x: c.pad, pad_y: 6, spacing: 8})
     // 头部：左封面 96 + 右（歌单名 / 曲目数 / 播放全部）
     HBox ph = SDL3.createHBox({x: 0, y: 0, w: 900, h: 104, pad_x: 0, pad_y: 0, spacing: 16})
-    string pcv = if c.cover != "" then c.cover else ui.ico("music.png")
+    string pcv = if c.cover != "" then c.cover else ui.ico("d_music.png")
     ph.add(SDL3.createImageView({w: 96, h: 96, radius: 12, image_path: pcv,
                                  bg_color: #EFE3EDFF, tip: c.title}),
            {grow: 0, shrink: 0, basis: 96, align: 1})
@@ -434,7 +469,7 @@ export func build_playlist_page(PlaylistCtx c): VBox {
     hk.isLiked = func(Song sg2): bool { return if c.isLiked != null then c.isLiked(sg2) else false }
     hk.onLike = func(Song sg2) { if c.onLike != null { c.onLike(sg2) } }
     hk.onTrack = func(Song sg2, Button b) { if c.onTrack != null { c.onTrack(sg2, b) } }
-    hk.revealIcon = "download.png"
+    hk.revealIcon = "d_download.png"
     hk.revealTip = "下载到本地"
     hk.onReveal = func(Song sg2) { if c.onReveal != null { c.onReveal(sg2) } }
     hk.showCover = false           // 歌单接口没给每首封面 ⇒ 不要占位音符图 ✓

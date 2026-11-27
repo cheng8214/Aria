@@ -150,7 +150,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
     // 封面 + 叠加播放/暂停钮（24px = 48 源图一半，整数倍不糊）
     ImageView iv = SDL3.createImageView({w: thumb, h: thumb, radius: 10,
                                          image_path: ui.coverPath(sg.cover),
-                                         overlay_path: ui.ico(if isCur then "pause.png" else "play.png"),
+                                         overlay_path: ui.ico(if isCur then "w_pause.png" else "w_play.png"),
                                          overlay_size: 24.0,
                                          tip: if isCur then "暂停" else "播放"})
     if h.onPlay != null {
@@ -206,7 +206,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
     // 图标行：♥ 喜欢 / ＋ 添加（暂未开放，只显示）/ ⬇ 下载（+ 可选删除）
     HBox acts = SDL3.createHBox({x: 0, y: 0, w: _float(tw), h: _float(btn),
                                  pad_x: 0, pad_y: 0, spacing: gap})
-    Button lb = SDL3.createButton({image_path: ui.ico(if likedNow then "sc1.png" else "sc.png"),
+    Button lb = SDL3.createButton({image_path: ui.ico(if likedNow then "p_heart.png" else "d_heart.png"),
                                    image_size: 24, w: btn, h: btn, radius: btn / 2,
                                    bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                    padding: 0.0, border: false, shadow: false,
@@ -217,7 +217,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
     }
     acts.add(lb, {grow: 0, shrink: 0, basis: btn, align: 1})
 
-    Button ab = SDL3.createButton({image_path: ui.ico("add.png"), image_size: 24,
+    Button ab = SDL3.createButton({image_path: ui.ico("d_add.png"), image_size: 24,
                                    w: btn, h: btn, radius: btn / 2,
                                    bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                    padding: 0.0, border: false, shadow: false,
@@ -228,10 +228,10 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
     }
     acts.add(ab, {grow: 0, shrink: 0, basis: btn, align: 1})
 
-    // ★ 2026-11-04：添加到歌单（图标 add_playlist.png；点开弹选择框 ✓）
+    // ★ 2026-11-04：添加到歌单（图标 d_add_playlist.png；点开弹选择框 ✓）
     //   ⚠ 只有调用方设了 onAddPl 才建这颗 —— 否则会出现"点了没反应"的空按钮 ✗
     if h.onAddPl != null {
-        Button pb = SDL3.createButton({image_path: ui.ico("add_playlist.png"), image_size: 24,
+        Button pb = SDL3.createButton({image_path: ui.ico("d_add_playlist.png"), image_size: 24,
                                        w: btn, h: btn, radius: btn / 2,
                                        bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                        padding: 0.0, border: false, shadow: false,
@@ -242,7 +242,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
         acts.add(pb, {grow: 0, shrink: 0, basis: btn, align: 1})
     }
 
-    Button db = SDL3.createButton({image_path: ui.ico("download.png"), image_size: 24,
+    Button db = SDL3.createButton({image_path: ui.ico("d_download.png"), image_size: 24,
                                    w: btn, h: btn, radius: btn / 2,
                                    bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                    padding: 0.0, border: false, shadow: false,
@@ -254,7 +254,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
     acts.add(db, {grow: 0, shrink: 0, basis: btn, align: 1})
 
     if showDel and h.onDelete != null {
-        Button xb = SDL3.createButton({image_path: ui.ico("del_m.png"), image_size: 24,
+        Button xb = SDL3.createButton({image_path: ui.ico("d_trash.png"), image_size: 24,
                                        w: btn, h: btn, radius: btn / 2,
                                        bg_color: C_TRANS, hover_color: #FFFFFFC8,
                                        padding: 0.0, border: false, shadow: false,

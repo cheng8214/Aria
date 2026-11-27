@@ -170,7 +170,7 @@ export var g_recentMax = 60
 export var g_workers = 4
 // 外观：背景图（"" = 内置 bk.jpg）与蒙版不透明度 ✓
 export var g_bgPath = ""
-export var g_veil = 158
+export var g_veil = 185   // ★ 2026-11-27：158→185（73% 白），插画退后、内容浮起（见 settings.VEIL_DEF）
 
 // 封面逻辑在 lib/kuwo_cover.leno（单独模块，别塞进界面文件 ✓）
 
@@ -559,7 +559,7 @@ export struct Player {
     Button playBtn
     Button likeBtn
     // ★ 2026-11-16：底栏那颗「歌词」按钮 —— 现在管的是**桌面歌词**（开 / 关 / 锁定三态），
-    //   要留句柄才能"就地"换图标（lyrics.png ↔ lock.png）；进歌词页的入口只剩左侧头像 ✓
+    //   要留句柄才能"就地"换图标（w_lyrics.png ↔ w_lock.png）；进歌词页的入口只剩左侧头像 ✓
     Button barLyBtn
     bool liked = false
     // 卡片尺寸（窗口宽度一变换就重算）+ 卡片回调（lib/cards.leno 不认识 Player，全由这里注入 ✓）
@@ -583,17 +583,20 @@ export struct Player {
     Channel bangCh                // 榜单回信（与搜索同构：首条 [bid,""]，之后每首一行）
     int bangIdx = 0               // 当前榜单下标（对应 kuwo.bangmenu()）
     bool bangLoading = false
+    string bangError = ""         // 榜单详情失败原因（空 = 没失败；给空态卡片用 ✓）
     Array[Song] bangSongs = []
     Array[Array[string]] bangRows = []
     // 卡片墙：每行 [bid, 榜名, 歌1, 歌2, 歌3]（每首已拼成 "歌名 — 歌手"）
     Channel bangCardsCh
     Array[Array[string]] bangCards = []
     bool bangCardsLoading = false
+    string bangCardsError = ""    // 卡片墙失败原因
     bool bangDetail = false       // true = 正在看某个榜的完整列表（否则是卡片墙）
     // ---- 发现页（curNav = NavTab.discover）：推荐歌单 ----
     Channel plCh                  // 推荐歌单回信（每行 [id,名,封面路径,播放量,曲目数,作者]）
     bool plAsked = false
     bool plLoading = false
+    string plError = ""           // 推荐歌单失败原因
     Array[Array[string]] plCards = []
     int plPage = 0                // 已加载到第几页（滚到底 → +1 继续拉 ✓）
     float plScrollY = 0.0         // 加载更多前的滚动位置（重建后要恢复，否则跳回顶部 ✗）
@@ -614,6 +617,7 @@ export struct Player {
     //   失败后重试的入口是"切回「精选」再点回来"（见 disc_ctx 的 onTab ✓）
     bool artistAsked = false
     bool artistLoading = false
+    string artistError = ""       // 热门歌手失败原因
     // 圆形头像控件登记：头像下到一张就**就地**换图（整页重建会闪 ✗）
     Array[ImageView] artAvatars = []
     Array[string] artKeys = []
@@ -710,7 +714,7 @@ Song nowSong
     Label curTime
     Label totTime
     float g_vol = 68.0            // 当前音量（0~100）—— 旧实现是底栏那条横向 Slider，现在只留值 ✓
-    Button volBtn                 // 音量图标（yl.png 开 / yl1.png 静音）
+    Button volBtn                 // 音量图标（w_volume.png 开 / w_volume_off.png 静音）
     bool muted = false
     float lastVol = 68.0          // 静音前的音量，取消静音时恢复
     bool playing = false

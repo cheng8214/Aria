@@ -131,10 +131,22 @@ export func show(func():void onChanged = null, bool force = false): bool {
     int dw = 420
     // 已登录：卡片 + 「标签/输入框」纵向排列（不要 HBox，见表单段注释）；
     //   28 状态 + 110 卡片 + (16+34) 昵称 + (16+120) 签名 + 36 动作 + 32 底部 + 间距 ≈ 462
-    int dh = if logged then 470 else 424
+    int dh = if logged then 470 else 448
     int tbH = SDL3.DIALOG_TB_H
     var dlg = SDL3.createDialogWindow({title: if logged then "个人资料" else "登录", w: dw, h: tbH + dh})
-    TitleBar tb = SDL3.dialogTitleBar(dlg, if logged then "个人资料" else "登录 Aria")
+    // 白底标题栏：品牌粉留给主按钮，登录窗不该整条粉（2026-11-27 视觉改造 ✓）
+    //   ⚠ 必须显式声明 Dict[string, any]：字面量会被推成 Dict[string, Color]，
+    //     dialogTitleBarEx 里的 `is Dict[string, any]` 判型就过不去 ✗（实测标题栏仍是粉底）
+    Dict[string, any] dlgStyle = {bg_color: #FFFFFFFF, text_color: TXT,
+                                  sep_color: #EADCE3FF, icon_color: ACCENT,
+                                  close_hover_color: #FDE7E7FF}
+    TitleBar tb = SDL3.dialogTitleBarEx(dlg, if logged then "个人资料" else "登录 Aria", dlgStyle)
+    // 主题切换会在建窗后再刷一次颜色 ⇒ 这里把白底再按一遍（set_bg_color 由控件直接改字段 ✓）
+    tb.set_bg_color(#FFFFFFFF)
+    tb.set_text_color(TXT)
+    tb.set_separator_color(#EADCE3FF)
+    tb.set_icon_color(ACCENT)
+    tb.set_close_hover_color(#FDE7E7FF)
     var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 14, spacing: 6})
     dlg.setRootAt(root, 0, tb.get_h())
 
@@ -153,7 +165,9 @@ export func show(func():void onChanged = null, bool force = false): bool {
     Label statusLbl = SDL3.createLabel({text: "", font_size: 11.5, text_color: TXT_MID})
     statusBar.add(statusLbl, {grow: 1, shrink: 1, align: 1})
     root.add(statusBar, {grow: 0, shrink: 0, basis: 28, align: 3})
-    statusLbl.set_text(if logged then "资料会同步到服务端" else "登录后，听歌 / 下载记录会同步到你的账号")
+    statusLbl.set_text(if logged then "资料会同步到服务端"
+                       else if acc.LOCAL_LOGIN then "本地体验：输入任意账号 + 非空密码即可进入"
+                       else "没有账号？切到「注册」页 · 听歌记录会同步到你的账号")
 
     // ★ P1：统计**异步**拉（线程 + Channel）—— 内网穿透下单次请求可能 100~300ms，
     //   同步拉会让"点开账号窗"明显延迟 ✗ 这里先画默认文案，结果到了再改状态条 ✓
@@ -374,6 +388,14 @@ export func show(func():void onChanged = null, bool force = false): bool {
         })
     } else {
         // ==================== 视图 ①：登录 / 注册 / 找回密码 ====================
+        // ★ 2026-11-27 视觉改造：标题层级（"欢迎回来"）+ 下划线页签 + 胶囊主按钮。
+        //   标题放在 root 上（不塞进 TabControl 页内）⇒ 注册 / 找回页共用同一层级 ✓
+        Label hello = SDL3.createLabel({text: "欢迎回来", font_size: 18, text_color: TXT})
+        hello.set_font_style(SDL3.STYLE_BOLD)
+        root.add(hello, {grow: 0, shrink: 0, basis: 26, align: 3})
+        root.add(SDL3.createLabel({text: "登录后同步你的歌单与收藏", font_size: 11.5,
+                                   text_color: TXT_MID}),
+                 {grow: 0, shrink: 0, basis: 20, align: 3})
         int innerW = dw - 40
         int paneH = 350
         TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(innerW), h: _float(paneH),
@@ -399,8 +421,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
                                          placeholder: "请输入密码",
                                          tip: "只用于本次登录请求；本地仅保存 token"})
         tabs.addToPage(0, passEdit, 0, 84)
-        Button loginBtn = SDL3.createButton({text: "立即登录", w: _float(innerW), h: 44,
-                                             font_size: 14, radius: 8,
+        Button loginBtn = SDL3.createButton({text: "登录", w: _float(innerW), h: 42,
+                                             font_size: 13.5, radius: 21,
                                              bg_color: ACCENT, hover_color: #F08CB0FF,
                                              text_color: #FFFFFFFF})
         tabs.addToPage(0, loginBtn, 0, 144)
@@ -437,8 +459,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
                                    pad_x: 14.0, radius: 8,
                                    placeholder: "密保答案（不区分大小写）"})
         tabs.addToPage(1, rA, 0, 192)
-        Button regBtn = SDL3.createButton({text: "立即注册", w: _float(innerW), h: 42,
-                                           font_size: 14, radius: 8,
+        Button regBtn = SDL3.createButton({text: "注册", w: _float(innerW), h: 40,
+                                           font_size: 13.5, radius: 20,
                                            bg_color: ACCENT, hover_color: #F08CB0FF,
                                            text_color: #FFFFFFFF})
         tabs.addToPage(1, regBtn, 0, 244)
@@ -493,10 +515,20 @@ export func show(func():void onChanged = null, bool force = false): bool {
             loginBtn.set_text("登录中…")
             loginBtn.set_enabled(false)
             SDL3.markFrameRedraw()
-            // ★ 2026-11-05：**异步**（同步 HTTP 在公网要 1~3 秒，按钮变灰但界面冻住 ✗）
-            //   结果由 onRender 轮询 authCh 处理（见下面 "login" 分支 ✓）
             authBusy[0] = true
-            th.start(workers.login_op, cur.base, userEdit.get_text(), passEdit.get_text(), authCh)
+            if acc.LOCAL_LOGIN {
+                // ★ 本地登录（服务端故障期间的临时通道）：任意账号 + 非空密码即放行，
+                //   本地签发一个 token，走与服务端完全相同的 authCh 回信收尾分支 ✓
+                //   —— 这样 "记住我 / 写盘 / 关窗 / onChanged 刷新侧栏" 全部复用，不用改第二份
+                string lu = trim_text(userEdit.get_text())
+                Array[string] fake = ["login", "1", "本地登录成功",
+                                      "local-" + lu, "1001", lu, lu, "本地体验账号", "0", "0"]
+                authCh.send(fake)
+            } else {
+                // ★ 2026-11-05：**异步**（同步 HTTP 在公网要 1~3 秒，按钮变灰但界面冻住 ✗）
+                //   结果由 onRender 轮询 authCh 处理（见下面 "login" 分支 ✓）
+                th.start(workers.login_op, cur.base, userEdit.get_text(), passEdit.get_text(), authCh)
+            }
         }
         loginBtn.on_click(func() { do_login() })
         // 回车 = 立即登录（账号 / 密码框都算，表单惯例 ✓）
@@ -695,8 +727,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
                         bool aok = aa[1] == "1"
                         string amsg = aa[2]
                         // 统一还原按钮（不管哪一次操作，还原全部最省事 ✓）
-                        if loginBtnBox.len() > 0 { loginBtnBox[0].set_text("立即登录"); loginBtnBox[0].set_enabled(true) }
-                        if regBtnBox.len() > 0 { regBtnBox[0].set_text("立即注册"); regBtnBox[0].set_enabled(true) }
+                        if loginBtnBox.len() > 0 { loginBtnBox[0].set_text("登录"); loginBtnBox[0].set_enabled(true) }
+                        if regBtnBox.len() > 0 { regBtnBox[0].set_text("注册"); regBtnBox[0].set_enabled(true) }
                         if rsBtnBox.len() > 0 { rsBtnBox[0].set_enabled(true) }
                         if saveBtnBox.len() > 0 { saveBtnBox[0].set_enabled(true) }
                         if aok {

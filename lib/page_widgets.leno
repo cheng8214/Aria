@@ -7,12 +7,14 @@
 import strings
 import "SDL3" as SDL3
 import "../music_data.leno" as data
+import "./ui_kit.leno" as ui
 use data.Song
-use SDL3.(HBox, Spinner, Label, Color, Canvas, Renderer, Widget)
+use SDL3.(HBox, VBox, Button, ImageView, Spinner, Label, Color, Canvas, Renderer, Widget)
 
 // 颜色：与 aria.leno 的 C_TXT / C_TXT_DIM / C_ACCENT 同值
 //   （本轮各模块自带一份，等全部页面搬完再统一收到 theme 模块，避免中途几百处引用一起改 ✗）
-const Color TXT_MID = #6B5B63FF
+const Color TXT = #35262BFF
+const Color TXT_MID = #55454BFF
 const Color TXT_DIM = #77646DFF
 const Color ACCENT = #E76F9BFF
 const Color TRANS = #00000000
@@ -69,6 +71,37 @@ export func loading_row(string text, float w): HBox {
     row.add(SDL3.createLabel({text: text, font_size: 12.5, text_color: TXT_MID}),
             {grow: 0, shrink: 0, align: 1})
     return row
+}
+
+// 统一空态 / 失败态卡片（2026-11-27 视觉改造）
+//   以前各页自己写一行灰字（"暂无数据"/"加载失败"），既没有层次也没有出路 ✓
+//   现在：浅粉圆底图标 + 标题 + 说明 + 可选按钮，全部同一套尺寸与配色。
+//   `icon` 传 images/icons 下的**纯白**图标名（如 w_cloud_off.png），这里用 tint 染品牌粉 ✓
+export func empty_state(string icon, string title, string sub, string btnText,
+                        func():void act, float w, float h): VBox {
+    float boxW = w - 36.0
+    if boxW < 260.0 { boxW = 260.0 }
+    float boxH = h
+    if boxH < 168.0 { boxH = 168.0 }
+    VBox p = SDL3.createVBox({x: 0, y: 0, w: boxW, h: boxH,
+                              pad_x: 28, pad_y: 20, spacing: 7,
+                              bg_color: #FFFFFFF2, bg_radius: 16, clip: true})
+    ImageView ico = SDL3.createImageView({w: 40, h: 40, image_path: ui.ico(icon),
+                                          image_tint: ACCENT, bg_color: #FDF2F7FF,
+                                          radius: 20, tip: ""})
+    p.add(ico, {grow: 0, shrink: 0, basis: 40, align: 1})
+    p.add(ui.lbl(title, 15, TXT, true), {grow: 0, shrink: 0, basis: 24, align: 1})
+    p.add(ui.lbl(sub, 11.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 22, align: 1})
+    if act != null and btnText != "" {
+        Button b = SDL3.createButton({text: btnText, w: 96, h: 30, radius: 15,
+                                      font_size: 12, bg_color: ACCENT,
+                                      hover_color: #F08CB0FF, text_color: #FFFFFFFF,
+                                      tip: btnText})
+        b.on_click(func() { act() })
+        p.add(b, {grow: 0, shrink: 0, basis: 30, align: 1})
+    }
+    p.add(SDL3.createLabel({text: ""}), {grow: 1, shrink: 1, align: 3})
+    return p
 }
 
 // 序号列里那枚**圆形播放钮**（淡紫圆 + 主色三角）

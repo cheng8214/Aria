@@ -107,6 +107,7 @@ extend pl.Player {
         bangDetail = false
         if bangCards.len() == 0 and not bangCardsLoading {
             bangCardsLoading = true
+            bangCardsError = ""
             threads.start(workers.bangcards, pw.rank_bids(), pw.rank_names(), 4, bangCardsCh)
         }
     }
@@ -117,10 +118,12 @@ extend pl.Player {
         if rows.len() == 0 { bangCards = []; return }
         if rows[0].len() > 0 and rows[0][0] == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
+            bangCardsError = why
             toast("榜单加载失败：" + why)
-            SDL3.markFrameRedraw()
+            if curNav == NavTab.rank { rebuild_content() }
             return
         }
+        bangCardsError = ""
         bangCards = rows
         // 顺手把这 6 张榜封面拉下来（走现成的分片 worker，回信就地贴图 ✓）
         Array[string] ids = []
@@ -170,6 +173,7 @@ extend pl.Player {
         if idx < 0 or idx >= menus.len() { return }
         bangIdx = idx
         bangLoading = true
+        bangError = ""
         bangSongs = []
         bangRows = []
         threads.start(workers.bang, menus[idx][0], 100, bangCh)
@@ -237,10 +241,13 @@ extend pl.Player {
         string kind = rows[0][0]
         if kind == "ERR" {
             string why = if rows[0].len() > 1 then rows[0][1] else "?"
+            bangError = why
+            bangLoading = false
             toast("排行榜加载失败：" + why)
-            SDL3.markFrameRedraw()
+            if curNav == NavTab.rank { rebuild_content() } else { SDL3.markFrameRedraw() }
             return
         }
+        bangError = ""
         Array[Song] songs = []
         Array[Array[string]] trs = []
         for 1 : rows.len() - 1 to i {
@@ -270,7 +277,7 @@ extend pl.Player {
         // ① 卡片墙 / 虚拟网格上的 ♥（就地换图，不整页重建 ⇒ 不闪 ✓）
         for cardLikeKeys.len() to i {
             if cardLikeKeys[i] == key {
-                cardLikeBtns[i].set_image(ui.ico(if on then "sc1.png" else "sc.png"))
+                cardLikeBtns[i].set_image(ui.ico(if on then "p_heart.png" else "d_heart.png"))
                 cardLikeBtns[i].set_tip(if on then "取消喜欢" else "喜欢")
             }
         }
@@ -278,7 +285,7 @@ extend pl.Player {
         //    表格页 pageRebuildOnLike = false ⇒ 原来这里什么都不做，点了 ♥ 图标还是红的 ✗
         for rowLikeKeys.len() to i {
             if rowLikeKeys[i] == key {
-                rowLikeBtns[i].set_image(ui.ico(if on then "sc1.png" else "sc.png"))
+                rowLikeBtns[i].set_image(ui.ico(if on then "p_heart.png" else "d_heart.png"))
                 rowLikeBtns[i].set_tip(if on then "取消喜欢" else "喜欢")
             }
         }
@@ -454,26 +461,26 @@ extend pl.Player {
         info.add(nowArtist, {grow: 0, shrink: 0, basis: 18, align: 3})
         left.add(info, {grow: 1, shrink: 1, align: 1})
 
-        // ♥ 用卡片同款心形图标（sc.png 未喜欢 / sc1.png 已喜欢）
+        // ♥ 用卡片同款心形图标（d_heart.png 未喜欢 / p_heart.png 已喜欢）
         // ★ 2026-11-05：整排按钮 24 → 30、图标跟着放大（用户反馈"爱心和歌词太小了"）
         //   ♥ 源图 24px ⇒ 画 22px 仍是缩小的，清晰 ✓
-        likeBtn = img_btn("sc.png", "我喜欢", 30, 22.0)   // 初值随后由 sync_play_ui → sync_like_icon 校正 ✓
+        likeBtn = img_btn("d_heart.png", "我喜欢", 30, 22.0)   // 初值随后由 sync_play_ui → sync_like_icon 校正 ✓
         likeBtn.on_click(func() { toggle_like() })
         left.add(likeBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
-        // 歌词/歌曲页按钮：原来是用文字 "≡" 画出来的，现在换成图标 lyrics.png
+        // 歌词/歌曲页按钮：原来是用文字 "≡" 画出来的，现在换成图标 w_lyrics.png
         //   ⚠ 这张源图只有 16×16，画到 26 会发虚；要更锐利就换一张 48×48 的
-        //     （同目录的 music.png 是 48px 音符，视觉上最接近，但换了图标长相会变 ⇒ 先不动）
+        //     （同目录的 d_music.png 是 48px 音符，视觉上最接近，但换了图标长相会变 ⇒ 先不动）
         // ★ 2026-11-16（用户要求）：这颗按钮**不再**切到歌词页，改成**桌面歌词**开关 ——
         //   进歌词页的入口只留左侧头像（点头像跳歌词页，保持不变 ✓）。
         //   三态：关 → 开小窗；开着 → 关掉；**已锁 → 先解锁**（锁定后小窗整窗鼠标穿透，
         //   收不到任何鼠标事件 ⇒ 唯一能解开它的就是这颗按钮，所以不能直接关掉了事 ✓）
         //   图标 / 提示语跟着状态走：见 desktop_lyric 的 sync_dl_bar_btn()
-        barLyBtn = img_btn("lyrics.png", "显示桌面歌词", 30, 26.0)
+        barLyBtn = wimg_btn("w_lyrics.png", "显示桌面歌词", 28, 18.0)
         barLyBtn.on_click(func() { toggle_desktop_lyric() })
         left.add(barLyBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
         // ★ 2026-11-04：播放条也加「添加到歌单」（用户要求）
         //   ⚠ 源图同样只有 16×16，放大后略糊（同上，换 48px 源图即可 ✓）
-        Button plBtn = img_btn("add_playlist.png", "添加到歌单", 30, 26.0)
+        Button plBtn = wimg_btn("w_add_playlist.png", "添加到歌单", 28, 18.0)
         plBtn.on_click(func() { add_to_playlist(nowSong) })
         left.add(plBtn, {grow: 0, shrink: 0, basis: 30, align: 1})
         bar.add(left, {grow: 0, shrink: 0, basis: 384, align: 1})
@@ -482,19 +489,22 @@ extend pl.Player {
         HBox ctrl = SDL3.createHBox({x: 0, y: 0, w: 260, h: 54, pad_x: 0, pad_y: 0,
                                      spacing: 20, justify: 1})
         // ★ 2026-11-05：这两颗原来**只建了按钮、没绑 on_click** ⇒ 点了完全没反应（用户实测 ✗）
-        Button prevBtn = img_btn("prev.png", "上一首", 32, 16.0)
+        Button prevBtn = wimg_btn("w_prev.png", "上一首", 28, 18.0)
         prevBtn.on_click(func() { play_prev() })
-        ctrl.add(prevBtn, {grow: 0, shrink: 0, basis: 32, align: 1})
-        playBtn = SDL3.createButton({image_path: ui.ico("play.png"), image_size: 30,
+        ctrl.add(prevBtn, {grow: 0, shrink: 0, basis: 28, align: 1})
+        // ★ 2026-11-27（设计稿）：播放键从白底黑图标改成**品牌粉圆 + 白三角**——
+        //   底栏其它按钮都是透明底，只有主操作是实心粉 ⇒ 单焦点，和侧栏选中条同一套视觉语言
+        playBtn = SDL3.createButton({image_path: ui.ico("w_play.png"), image_size: 24,
                                      w: 44, h: 44, radius: 22,
-                                     bg_color: #FFFFFFD8, hover_color: #FFFFFFFF,
+                                     bg_color: pl.C_ACCENT, hover_color: #C95784FF,
+                                     image_tint: #FFFFFFFF,
                                      padding: 0.0, border: false, shadow: false,
                                      tip: "播放 / 暂停"})
         playBtn.on_click(func() { toggle_play() })
         ctrl.add(playBtn, {grow: 0, shrink: 0, basis: 44, align: 1})
-        Button nextBtn = img_btn("next.png", "下一首", 32, 16.0)
+        Button nextBtn = wimg_btn("w_next.png", "下一首", 28, 18.0)
         nextBtn.on_click(func() { play_next() })
-        ctrl.add(nextBtn, {grow: 0, shrink: 0, basis: 32, align: 1})
+        ctrl.add(nextBtn, {grow: 0, shrink: 0, basis: 28, align: 1})
         bar.add(ctrl, {grow: 1, shrink: 1, align: 1})
 
         // ---- 右：时间 + 循环 + 音量 + 列表 ----
@@ -509,22 +519,22 @@ extend pl.Player {
 
         // 循环：单曲 ⇄ 列表
 
-        Button loopBtn = img_btn("loop_all.png", "循环模式", 26, 14.0)
+        Button loopBtn = wimg_btn("w_loop_all.png", "循环模式", 28, 18.0)
         loopBtn.on_click(func() {
             loopOne = not loopOne
-            loopBtn.set_image(if loopOne then ui.ico("loop_one.png") else ui.ico("loop_all.png"))
+            loopBtn.set_image(if loopOne then ui.ico("w_loop_one.png") else ui.ico("w_loop_all.png"))
             SDL3.markFrameRedraw()
         })
-        right.add(loopBtn, {grow: 0, shrink: 0, basis: 26, align: 1})
-        // 音量图标（yl.png 开 / yl1.png 静音）—— 点一下弹**音量浮窗**（滑条 + 静音 ✓）
-        volBtn = img_btn(if muted then "yl1.png" else "yl.png", "音量", 26, 16.0)
+        right.add(loopBtn, {grow: 0, shrink: 0, basis: 28, align: 1})
+        // 音量图标（w_volume.png 开 / w_volume_off.png 静音）—— 点一下弹**音量浮窗**（滑条 + 静音 ✓）
+        volBtn = wimg_btn(if muted then "w_volume_off.png" else "w_volume.png", "音量", 28, 18.0)
         volBtn.on_click(func() { toggle_vol() })
-        right.add(volBtn, {grow: 0, shrink: 0, basis: 26, align: 1})
+        right.add(volBtn, {grow: 0, shrink: 0, basis: 28, align: 1})
         // 底栏不再放横向滑块（旧实现已删）：音量统一从**浮窗**里调 ✓
         // 播放列表（右下角那个 ≡ 图标）：展开/收起右侧浮层 ✓
-        Button queueBtn = img_btn("list.png", "播放列表", 26, 14.0)
+        Button queueBtn = wimg_btn("w_list.png", "播放列表", 28, 18.0)
         queueBtn.on_click(func() { toggle_queue() })
-        right.add(queueBtn, {grow: 0, shrink: 0, basis: 26, align: 1})
+        right.add(queueBtn, {grow: 0, shrink: 0, basis: 28, align: 1})
         bar.add(right, {grow: 0, shrink: 0, basis: 330, align: 1})
 
         sync_play_ui()          // 建完立刻按当前状态刷一次（时间/填充/宽度都对齐 ✓）
@@ -542,11 +552,27 @@ extend pl.Player {
                                   padding: 0.0, border: false, shadow: false, tip: tipText})
     }
 
+    // ★ 2026-11-27（图标统一）：白色单色图标（w_*.png，纯白+透明底）专用封装。
+    //   为什么单独做：setTextureColor 是**调制**（白×色=色），所以白图标能被 tint 染成任意主题色；
+    //   但透明底按钮若不染色，白图标在浅色底栏上会**完全隐形** ✗ ⇒ 这里统一染成暖灰主文字色。
+    //   粉底的播放键不走这里（它要白图标，见 playBtn 创建处）。
+    func wimg_btn(string iconName, string tipText, int sz, float isz): Button {
+        return SDL3.createButton({image_path: ui.ico(iconName), image_size: isz,
+                                  w: _float(sz), h: _float(sz), radius: _float(sz) / 2.0,
+                                  bg_color: pl.C_TRANS, hover_color: #FFFFFFD0,
+                                  image_tint: pl.C_TXT_MID,
+                                  padding: 0.0, border: false, shadow: false, tip: tipText})
+    }
+
     // 歌词页操作行的小圆钮：**白底半透明**（底栏那套是透明底，压在浅色插画上图标会发虚 ✗）
+    //   ★ 2026-11-27：新图标统一成 Tabler 白色线框（w_*.png）⇒ 染暖灰保持线框观感；
+    //     红心（sc1/sc）是彩色语义图标（红=已收藏）⇒ 不能染色，否则语义丢失 ✗
     func lyr_op_btn(string iconName, string tipText, int sz): Button {
-        return SDL3.createButton({image_path: ui.ico(iconName), image_size: _float(sz) * 0.5,
+        Color tint = if strings.has(iconName, "w_") then pl.C_TXT_MID else -1
+        return SDL3.createButton({image_path: ui.ico(iconName), image_size: _float(sz) * 0.46,
                                   w: _float(sz), h: _float(sz), radius: _float(sz) / 2.0,
                                   bg_color: #FFFFFFA6, hover_color: #FFFFFFFF,
+                                  image_tint: tint,
                                   padding: 0.0, border: false, shadow: false, tip: tipText})
     }
 
@@ -602,7 +628,7 @@ extend pl.Player {
             if playing { snd.pause() } else { snd.resume() }
         }
         playing = not playing
-        playBtn.set_image(if playing then ui.ico("pause.png") else ui.ico("play.png"))
+        playBtn.set_image(if playing then ui.ico("w_pause.png") else ui.ico("w_play.png"))
         SDL3.markFrameRedraw()
     }
 
@@ -622,7 +648,7 @@ extend pl.Player {
         //   歌词页那颗 ♥ 也要跟着变，早退就只更新一半 ✗
         bool on = is_liked(ui.like_key(nowSong))
         liked = on
-        string ic = ui.ico(if on then "sc1.png" else "sc.png")
+        string ic = ui.ico(if on then "p_heart.png" else "d_heart.png")
         // 用 w > 0 判断"这枚按钮建过没"：struct 值类型默认不是 null（判 null 会告警 ✓）
         if likeBtn.get_w() > 0.0 { likeBtn.set_image(ic) }
         if lyrLikeBtn.get_w() > 0.0 { lyrLikeBtn.set_image(ic) }

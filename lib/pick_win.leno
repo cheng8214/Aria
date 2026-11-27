@@ -53,7 +53,7 @@ export func pick_list(string title, Array[Array[string]] items, func(int):void o
                                     pad_x: 10, pad_y: 6, spacing: 10,
                                     bg_color: #FFFFFFFF, bg_radius: 10})
         // 封面用 Button（不用 ImageView：它没有自然高，在 HBox 里会把整行压成 0 ✗）
-        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("music.png"),
+        Button cov = SDL3.createButton({image_path: if cp != "" then cp else ui.ico("d_music.png"),
                                         image_size: 40.0, w: 40, h: 40, radius: 8,
                                         bg_color: #F3E4EBFF, padding: 0.0,
                                         border: false, shadow: false})
