@@ -1,0 +1,101 @@
+// lib/cover_util.leno — 下载封面的**压缩**（保持长宽比；长边缩到上限 + JPEG 质量可调）
+// ----------------------------------------------------------------------------
+// 为什么单独一个模块（2026-11-28，用户要求"下载增加专辑图的原图/压缩选项"）：
+//   封面要**嵌进音频标签**里，原图动辄 1000+ px / 几百 KB ⇒ 一次下载几十首就是几十 MB
+//   白白写进 mp3。压缩只需一次"缩图 + 重编码"，之后内嵌与同名 .jpg **用同一份** ✓
+//
+// 做法照 `lib/avatar_util.leno`（同一个已验证的套路：借**隐藏窗口**的渲染器做缩放 +
+//   `readPixelsAt` 取像素 + `saveImageJPG` 落盘）—— 框架没有 surface 级缩放 API。
+//   与 avatar 的区别：头像要**中心裁成正方形**，封面要**保持长宽比**（不裁，否则专辑图缺边 ✗）
+//
+// ⚠ 已经够小的图**不做**（判据：长边 ≤ maxEdge 且 ≤ COVER_SMALL_KB）：
+//   JPEG 重编码是**有损**的，对已经很小的图只会更糊、体积也不会小多少 ✓
+import "SDL3" as SDL3
+import files
+use SDL3.WindowFlag
+
+// 小于这个体积、且长边不超限的封面 ⇒ 认为没必要压
+const int COVER_SMALL_KB = 400
+
+// 把 src 压成 JPEG 写到 outPath。
+//   maxEdge：长边上限（px，内部夹 128..4096）；quality：JPEG 质量（40..100）
+//   返回 true = 真的写出了新文件；false = 不需要压 / 压失败（调用方应保留原图 ✓）
+export func compressTo(string src, int maxEdge, int quality, string outPath): bool {
+    if src == "" or outPath == "" { return false }
+    if not files.exists(src) { return false }
+    if maxEdge < 128 { maxEdge = 128 }
+    if maxEdge > 4096 { maxEdge = 4096 }
+    if quality < 40 { quality = 40 }
+    if quality > 100 { quality = 100 }
+
+    // ① 先探原始尺寸（8×8 隐藏窗只为拿一个渲染器；纹理尺寸与窗口大小无关 ✓）
+    var probe = SDL3.createWindow({title: "cover-probe", w: 8, h: 8, flags: WindowFlag.HIDDEN})
+    if not probe.ok {
+        print("[cover] 探针窗口创建失败：" + SDL3.getError())
+        return false
+    }
+    var pr = SDL3.createRenderer(probe.getHandle())
+    var pt = SDL3.loadImageTexture(pr.handle, src)
+    if pt == null {
+        // 解码失败多为"下载到的不是图片"（网关错误页之类）⇒ 交给调用方保留原图
+        print("[cover] 图片解码失败：" + SDL3.getError())
+        pr.destroy()
+        probe.destroy()
+        return false
+    }
+    var[float, float](tw, th) = pr.getTextureSize(pt)
+    SDL3.destroyTexture(pt)
+    pr.destroy()
+    probe.destroy()
+    if tw < 1.0 or th < 1.0 {
+        print("[cover] 取图片尺寸失败：" + SDL3.getError())
+        return false
+    }
+
+    // ② 已经够小 ⇒ 不压（见文件头说明）
+    int srcEdge = _int(if tw > th then tw else th)
+    int srcKb = files.size(src) / 1024
+    if srcEdge <= maxEdge and srcKb <= COVER_SMALL_KB { return false }
+
+    // ③ 目标尺寸：长边取 min(原长边, maxEdge)，短边按比例（**不裁剪** ✓）
+    int ow = 0
+    int oh = 0
+    int longSide = if srcEdge > maxEdge then maxEdge else srcEdge
+    if tw >= th {
+        ow = longSide
+        oh = _int(_float(longSide) * th / tw)
+    } else {
+        oh = longSide
+        ow = _int(_float(longSide) * tw / th)
+    }
+    if ow < 1 { ow = 1 }
+    if oh < 1 { oh = 1 }
+
+    // ④ 正式渲染 → 取像素 → 存 JPEG
+    var win = SDL3.createWindow({title: "cover-resize", w: ow, h: oh, flags: WindowFlag.HIDDEN})
+    if not win.ok {
+        print("[cover] 缩图窗口创建失败：" + SDL3.getError())
+        return false
+    }
+    var r = SDL3.createRenderer(win.getHandle())
+    var tex = SDL3.loadImageTexture(r.handle, src)
+    bool ok = false
+    if tex != null {
+        // 透明 PNG 缩成 JPG 时透明区会变黑 ⇒ 先铺一层底色（封面基本都是不透明图，无所谓深浅）
+        r.clearColor(#101014FF)
+        r.drawTextureFromTo(tex, 0.0, 0.0, tw, th, 0.0, 0.0, _float(ow), _float(oh))
+        var s = r.readPixelsAt(0, 0, ow, oh)
+        if s != null {
+            ok = SDL3.saveImageJPG(s, outPath, quality)
+            if not ok { print("[cover] 保存 JPEG 失败：" + SDL3.getError()) }
+        } else {
+            print("[cover] 读像素失败：" + SDL3.getError())
+        }
+        SDL3.destroyTexture(tex)
+    } else {
+        print("[cover] 二次解码失败：" + SDL3.getError())
+    }
+    r.destroy()
+    win.destroy()
+    return ok
+}

@@ -26,6 +26,7 @@ import "./page_lyric.leno" as plyr      // 借 request_lyric（同一 struct 的
 import strings
 import "./ui_kit.leno" as ui            // ui.ico()：锁图标的绝对路径（单文件打包后 res_dir ✓）
 import "./settings.leno" as cfgset      // 读「启动就显示桌面歌词」开关（设置 → 常规 ✓）
+import "./menu_model.leno" as mm        // ★ 操作面板的条目**不自己列**，遍历托盘同一份模型 ✓
 use SDL3.(Event, Renderer, Window, WindowFlag, Font, Color, Scancode, BlendMode,
           Button, Label, VBox, HBox, TitleBar, Panel, Timer)
 use cfgset.Settings            // 歌词配色存在 Settings 里（dl_c_sung / dl_c_dim ✓）
@@ -61,6 +62,27 @@ const float DL_BTN_PAD = 4.0
 // 首次摆位时离**可用区底边**（= 任务栏上沿）留几像素：完全贴着看着压住了，留一点呼吸 ✓
 const int DL_GAP = 8
 
+// ==================== 操作面板：由 tray 挂钩（避免 desktop_lyric ↔ tray 循环 import）====================
+// ★ 2026-11-28：未锁定时点一下歌词条（或点右键）弹出**操作面板**。面板里的条目**不自己列** ——
+//   遍历 `menu_model.spec()`（与托盘菜单同一份），文字/勾选/动作回调给 tray 挂上的这三个钩子：
+//   · labelOf(id)   → 动态文字（隐藏/显示窗口、播放/暂停）
+//   · checkedOf(id) → 勾选态（桌面歌词开没开）
+//   · act(id)       → 执行（与托盘菜单点下去**同一条**代码路径 ✓）
+//   ⇒ 加/删菜单项只改 menu_model + tray，面板自动跟上（这正是"两处菜单不一致"的修法 ✓）
+// 三个钩子（模块私有；tray 通过下面这一个函数一次性挂上 —— 导出函数型变量在语法上写不出来）
+func(int):string _menuLabel = null
+func(int):bool _menuChecked = null
+func(int):void _menuAction = null
+
+// 由 tray 调用（它持有动态文字 / 勾选态 / 动作分派；本模块只负责画）
+export func menu_hooks(func(int):string labelOf, func(int):bool checkedOf, func(int):void act) {
+    _menuLabel = labelOf
+    _menuChecked = checkedOf
+    _menuAction = act
+}
+
+export func menu_hooks_ready(): bool { return _menuAction != null }
+
 Window? dlWin = null
 bool dlOn = false
 // ★★ 开窗状态一律用这个 bool 判，**绝不拿 dlWin 去判 null 或读字段**：
@@ -79,6 +101,8 @@ Font? dlF1 = null
 //     窗口严格跟随光标 ✓（delta 不随窗口移动而变，没有反馈循环）
 bool dlDrag = false
 bool dlMoved = false
+// ★ 2026-11-28：这次按下是否落在齿轮/锁上（是 ⇒ 松开时**不**弹操作面板，否则点按钮会顺带弹窗 ✗）
+bool dlPressOnBtn = false
 int dlGx0 = 0                     // 按下时的**屏幕**鼠标坐标
 int dlGy0 = 0
 int dlPosX0 = 0                   // 按下时的窗口位置
@@ -384,6 +408,58 @@ extend pl.Player {
             func(Renderer r) { })
     }
 
+    // ==================== 操作面板（★ 2026-11-28 用户要求）====================
+    // 未锁定时**点一下**歌词条（或点右键）⇒ 弹出这套动作 —— 与托盘菜单**同一份模型**。
+    //   为什么必须同源：用户就是这样发现"两个入口的菜单项对不上"的 ✗
+    //   ⇒ 条目遍历 menu_model.spec()，文字/勾选/动作全部回调 tray 挂的钩子
+    // ⚠ 不用 PopMenu：`show()` 之后**一失焦就自己 hide**（见上面 dl_cfg_show 的注释）——
+    //   从一个无边框置顶小窗弹出，还没画完就没了 ✗ ⇒ 与配色面板一样用 createDialogWindow
+    func dl_menu_show() {
+        if not SDL3.isRunLoopActive() {
+            SDL3.toast("操作面板打不开（主循环还没起来）")
+            return
+        }
+        var sp = mm.spec()
+        int rows = 0
+        for sp to it { if _int(it["kind"]) != mm.MK_SEP { rows = rows + 1 } }
+        if rows <= 0 { return }
+        print("[dl] 操作面板：" + _str(rows) + " 项（与托盘菜单同源，改动见 menu_model.spec）")
+        int dw = 300
+        int dh = rows * 38 + 64
+        var dlg = SDL3.createDialogWindow({title: "桌面歌词 · 操作", w: dw, h: SDL3.DIALOG_TB_H + dh})
+        TitleBar tb = SDL3.dialogTitleBar(dlg, "桌面歌词 · 操作")
+        var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 16, pad_y: 10, spacing: 6})
+        dlg.setRootAt(root, 0, tb.get_h())
+
+        for 0:sp.len()-1 to i {
+            var it = sp[i]
+            if _int(it["kind"]) == mm.MK_SEP { continue }
+            int id = _int(it["id"])
+            // 文字/勾选**不在这里判**：问 tray（它知道窗口显隐、播放状态、歌词开着没 ✓）
+            string lab = if _menuLabel == null then _str(it["label"]) else _menuLabel(id)
+            if _menuChecked != null and _menuChecked(id) { lab = "✓ " + lab }
+            Button b = SDL3.createButton({w: dw - 32, h: 32, text: lab, type: "dark", font_size: 13})
+            b.on_click(func() {
+                if _menuAction != null { _menuAction(id) }
+                dlg.requestClose()
+            })
+            root.add(b, {grow: 0, shrink: 0, align: 0})
+        }
+        Button cls = SDL3.createButton({w: 90, h: 30, text: "关闭", type: "primary", font_size: 13})
+        cls.on_click(func() { dlg.requestClose() })
+        root.add(SDL3.dialogButtonRow([cls], 10), {grow: 0, shrink: 0, align: 3})
+        tb.on_close(func() { dlg.requestClose() })
+
+        SDL3.runModal(dlg,
+            func(Event ev): bool {
+                if ev.isQuit() { return false }
+                if ev.isWindowClose() { return false }
+                if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { return false }
+                return true
+            },
+            func(Renderer r) { })
+    }
+
     // 每拍对一次账：小窗可能被它**自己**关掉（ESC），主界面必须跟上 ✓
     //   ⚠ 只在状态**变了**才动图标 —— set_image 会重建纹理，200ms 一次是白烧 ✓
     func sync_dl_bar_state() {
@@ -564,23 +640,31 @@ extend pl.Player {
             return true
         }
         if ev.isMouseButtonDown() {
-            // ★ 2026-11-16（用户要求）：**右键不再关窗** —— 拖动/调位置时经常顺手按右键，
-            //   一下就把它关了，太容易误触。现在右键什么都不做（事件吞掉，别传下去）。
-            //   关窗只剩两条路：ESC / 主界面那颗「歌词」按钮（和锁定时的解锁入口同一颗 ✓）
+            // ★ 2026-11-28（用户要求）：**未锁定时点一下 = 弹出操作面板**（托盘同一套动作）
+            //   右键也走这条（原来右键是"什么都不做、只吞事件"，见下）；锁定后鼠标事件根本收不到
             if ev.mouseButton() == 3 {
+                if not dlLocked {
+                    dlDrag = false
+                    dlMoved = false
+                    dlPressOnBtn = false
+                    dl_menu_show()
+                }
                 return true
             }
             if ev.mouseButton() == 1 {
+                dlPressOnBtn = false
                 // ★ 两颗小按钮优先：命中就**不进拖动**
                 //   （不先判的话，点按钮的这一下会同时把 dlDrag 打开 ⇒ 窗口跟着光标走 ✗）
                 if not dlLocked and dl_hit_gear() {
                     // 对话框是**模态**的：进来就把拖动位清掉，免得退出对话框后窗口跟着光标跑 ✓
                     dlDrag = false
                     dlMoved = false
+                    dlPressOnBtn = true
                     dl_cfg_show()
                     return true
                 }
                 if not dlLocked and dl_hit_lock() {
+                    dlPressOnBtn = true
                     dl_lock()
                     return true
                 }
@@ -609,9 +693,17 @@ extend pl.Player {
             return true
         }
         if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
+            // ★ 2026-11-28：**点一下**（按下→没拖动→松开）⇒ 弹操作面板；拖动过就只是拖
+            //   判据用已有的 dlMoved（3px 阈值）+ 「这次按下不在小按钮上」
+            bool tap = dlDrag and not dlMoved and not dlPressOnBtn
             dlDrag = false
             dlMoved = false
+            dlPressOnBtn = false
             dl_want_frame()                            // 松手补一帧（拖动期间没主动刷）✓
+            if tap {
+                dl_menu_show()
+                return true
+            }
         }
         // ★ 2026-11-19：暂停时定时器降到 2fps ⇒ 悬停背景不能靠它及时出现
         //   鼠标一动就给一帧（悬停判定在 dl_paint 里用全局鼠标算，立刻生效 ✓）

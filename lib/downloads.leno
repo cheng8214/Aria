@@ -13,6 +13,8 @@ import "kuwo_cover.leno" as cover          // 下载时顺带把封面落成同�
 import "kuwo_lyric.leno" as kuwo_lyric     // 歌词（逐字优先，退回标准 LRC ✓）
 import "Music" as audio                    // 标签读写走 LenoMusic 的 writeTag；时长读它的 decoder ✓
 import "./ui_kit.leno" as ui                // fmtTime（秒 → mm:ss）
+import "./cover_util.leno" as cov           // ★ 封面压缩（设置里的「原图 / 压缩」✓）
+import "./settings.leno" as cfgset          // 读 dl_cover_compress / dl_cover_edge / dl_cover_quality
 import "../music_data.leno" as data
 import dirs
 import files
@@ -257,6 +259,8 @@ export func save_shard(string id, string title, string artist, string root, stri
     //   原来是无条件取 ⇒ 用户关掉"下载封面"照样会落一张 .jpg，设置形同虚设 ✗
     bool wantArt = (tags & 4) != 0 or (tags & 2) != 0
     if wantArt and not files.exists(art) { cover.cover_to(id, art) }     // 封面失败不影响下载 ✓
+    // ★ 2026-11-28：按设置压一下（「原图 / 压缩」）—— 内嵌与同名 .jpg 用的是**同一份**文件 ✓
+    if wantArt and files.exists(art) { art = cover_maybe_compress(art) }
     // 已有（两种扩展名都认）⇒ 直接完成，并把**实际格式**告诉界面 ✓
     if files.exists(base + ".flac") {
         int n = fsize(base + ".flac")
@@ -420,6 +424,38 @@ export func save_shard(string id, string title, string artist, string root, stri
     return true
 }
 
+// ==================== 封面压缩（设置 → 下载 → 封面：原图 / 压缩）====================
+// ★ 2026-11-28（用户要求）：把**同名 .jpg** 按设置压一次，然后内嵌用**同一个文件**。
+//   为什么压完要覆盖原文件而不是另存：内嵌拿的就是这个路径，另存会出现
+//   "音频文件里一张压过的、旁边一张原图"（用户要的是"嵌入到歌曲里的"也一起变小 ✓）
+//   返回：压过的路径（压不了 / 不需要压时**原样返回**，调用方照旧用 ✓）
+func cover_maybe_compress(string art): string {
+    if art == "" or not files.exists(art) { return art }
+    var st = cfgset.load()
+    if not st.dl_cover_compress { return art }
+    // 先备份到 .orig：`compressTo` 直接写回 art，万一解码/保存失败会把原图毁掉 ✗
+    string orig = art + ".orig"
+    try {
+        files.write(orig, files.read(art))
+    } catch e {
+        print("[dl] 封面压缩：暂存原图失败，保持原图：" + _str(e))
+        return art
+    }
+    if cov.compressTo(orig, st.dl_cover_edge, st.dl_cover_quality, art) {
+        try { files.delete(orig) } catch e2 { print("[dl] 封面压缩：清理暂存失败：" + _str(e2)) }
+        return art
+    }
+    // 压不了（图本来就小 / 解码失败）⇒ 把原图放回去
+    try { files.delete(art) } catch e3 { print("[dl] 封面压缩：删旧图失败：" + _str(e3)) }
+    try {
+        files.write(art, files.read(orig))
+        files.delete(orig)
+    } catch e4 {
+        print("[dl] 封面压缩：还原原图失败：" + _str(e4))
+    }
+    return art
+}
+
 // ==================== 小易（ff）下载的「附件收尾」（2026-10-30）====================
 //   为什么需要单独一个函数：酷我那条在 `save_shard` 内部就把歌词/封面/内嵌一起做了，
 //   而小易走 `fetch_url`（只拿音频本体）⇒ 存 .lrc / 存封面 / 内嵌**全部漏掉**，
@@ -451,6 +487,8 @@ export func finish_ff(string file, string title, string artist, int tags,
         try { net.download(picUrl, art) }
         catch e2 { print("[ffdl] 存封面失败：" + _str(e2)) }
     }
+    // ★ 2026-11-28：与酷我那条同一套（设置里的「原图 / 压缩」）
+    if wantArt and files.exists(art) { art = cover_maybe_compress(art) }
     // ③ 内嵌：写进音频本体（MP3 的 ID3v2 / FLAC 的 VORBIS_COMMENT+PICTURE）
     if (tags & 2) != 0 {
         try {

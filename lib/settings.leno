@@ -75,6 +75,12 @@ export struct Settings {
     bool dl_lyric = true     // 下载歌曲时同时存一份同名 .lrc（默认开：几乎没人不要歌词 ✓）
     bool dl_cover = true     // 下载歌曲时同时存一份同名封面 .jpg（默认开：与小酷历来行为一致 ✓）
     bool embed_tag = false   // 把封面/歌词**内嵌**进音频文件（改文件本体，默认关，手动开 ✓）
+    // ★ 2026-11-28（用户要求）：封面图 **原图 / 压缩** 二选一 —— 同时作用于
+    //   ① 同名 .jpg（dl_cover）② 内嵌进音频的那份（embed_tag）⇒ 不会出现"文件里一张、旁边一张"✗
+    //   · 已经比限制更小的图**原样保留**（重编码只会更糊，判据见 lib/cover_util.leno ✓）
+    bool dl_cover_compress = false   // 默认原图（保持老行为，要省空间再开）
+    int dl_cover_edge = 1280         // 压缩时长边上限（px）
+    int dl_cover_quality = 88        // 压缩时 JPEG 质量（40..100）
     // ★ 2026-10-29 持久化：音量 / 静音（原来每次启动都回到 68，滑了半天白调 ✗）
     int vol = 68             // 音量 0..100
     bool muted = false       // 是否静音（记住"静音"这个状态，但**不记住**静音前的音量）
@@ -178,6 +184,9 @@ export func load(): Settings {
         if m.has("dl_lyric") { s.dl_lyric = jsons.get_bool(m, "dl_lyric", s.dl_lyric) }
         if m.has("dl_cover") { s.dl_cover = jsons.get_bool(m, "dl_cover", s.dl_cover) }
         if m.has("embed_tag") { s.embed_tag = jsons.get_bool(m, "embed_tag", s.embed_tag) }
+        if m.has("dl_cover_compress") { s.dl_cover_compress = jsons.get_bool(m, "dl_cover_compress", s.dl_cover_compress) }
+        if m.has("dl_cover_edge") { s.dl_cover_edge = clamp_cover_edge(jsons.get_int(m, "dl_cover_edge", s.dl_cover_edge)) }
+        if m.has("dl_cover_quality") { s.dl_cover_quality = clamp_cover_quality(jsons.get_int(m, "dl_cover_quality", s.dl_cover_quality)) }
         if m.has("vol") { s.vol = clamp_vol(jsons.get_int(m, "vol", s.vol)) }
         if m.has("muted") { s.muted = jsons.get_bool(m, "muted", s.muted) }
         // 老配置文件没有这个键 ⇒ 用结构默认（true = 收进托盘）✓
@@ -187,6 +196,19 @@ export func load(): Settings {
         if m.has("dl_c_dim") { s.dl_c_dim = jsons.get_int(m, "dl_c_dim", s.dl_c_dim) }
     }
     return s
+}
+
+// 封面压缩参数钳位（配置文件可能被手改过）
+export func clamp_cover_edge(int n): int {
+    if n < 128 { return 128 }
+    if n > 4096 { return 4096 }
+    return n
+}
+
+export func clamp_cover_quality(int n): int {
+    if n < 40 { return 40 }
+    if n > 100 { return 100 }
+    return n
 }
 
 // 音量钳位（0..100；存到文件里的值可能是手改过的 ✓）
@@ -215,6 +237,9 @@ export func save(Settings s): bool {
              dl_lyric: s.dl_lyric,
              dl_cover: s.dl_cover,
              embed_tag: s.embed_tag,
+             dl_cover_compress: s.dl_cover_compress,
+             dl_cover_edge: clamp_cover_edge(s.dl_cover_edge),
+             dl_cover_quality: clamp_cover_quality(s.dl_cover_quality),
              vol: clamp_vol(s.vol),
              muted: s.muted,
              close_to_tray: s.close_to_tray,

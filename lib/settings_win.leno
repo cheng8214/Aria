@@ -54,6 +54,8 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     Array[bool] dlLyric = [cur.dl_lyric]
     Array[bool] dlCover = [cur.dl_cover]
     Array[bool] embTag = [cur.embed_tag]
+    // ★ 2026-11-28：封面图「压缩」开关（单选：原图 / 压缩）
+    Array[bool] covZip = [cur.dl_cover_compress]
     // ★ 2026-11-16：点 ✕ 是"收进托盘"还是"退出"（默认收进托盘 —— 不然托盘没意义 ✓）
     Array[bool] closeTray = [cur.close_to_tray]
     // ★ 2026-11-16：启动就显示桌面歌词（默认开）
@@ -256,11 +258,29 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
                                             checked: cur.dl_cover, box: 16, gap: 8, font_size: 12.5})
     ckCover.set_tip("小酷一直是这么做的；关掉后只在「内嵌」需要时才临时取图。列表缩略图会改用内置占位图")
     tabs.addToPage(1, ckCover, 0, 266)
+    // ---- 封面图：原图 / 压缩（★ 2026-11-28 用户要求）----
+    //   作用对象 = **上面的同名 .jpg** 与 **内嵌进音频的那一份**（两处同一份文件，
+    //   否则会出现"文件里一张压过的、旁边一张原图"✗）。参数不占 UI，写死在设置里可改 ✓
+    RadioButton rbCovRaw = SDL3.createRadioButton({text: "封面：原图", group: "cov",
+                                                   checked: not cur.dl_cover_compress,
+                                                   box: 18, gap: 8, font_size: 12.5})
+    RadioButton rbCovZip = SDL3.createRadioButton({text: "封面：压缩", group: "cov",
+                                                   checked: cur.dl_cover_compress,
+                                                   box: 18, gap: 8, font_size: 12.5})
+    rbCovRaw.set_tip("下载到什么就存什么（原图可能 1000+ px / 几百 KB，内嵌进 mp3 会明显变大）")
+    rbCovZip.set_tip("保持长宽比重编码为 JPEG：长边 ≤ " + _str(cur.dl_cover_edge)
+                     + " px、质量 " + _str(cur.dl_cover_quality))
+    tabs.addToPage(1, rbCovRaw, 0, 292)
+    tabs.addToPage(1, rbCovZip, 132, 292)
+    tabs.addToPage(1, SDL3.dialogLabel("压缩：长边 ≤ " + _str(cur.dl_cover_edge) + " px · JPEG 质量 "
+                                       + _str(cur.dl_cover_quality)
+                                       + "；本就很小的图会原样保留（数值在 settings.json 的 dl_cover_edge / dl_cover_quality）", 11), 0, 318)
+
     CheckBox ckEmbed = SDL3.createCheckBox({text: "把封面与歌词内嵌进音频文件",
                                             checked: cur.embed_tag, box: 16, gap: 8, font_size: 12.5})
     ckEmbed.set_tip("MP3 写 ID3v2（APIC 封面 + USLT 歌词）、FLAC 写 VORBIS_COMMENT + PICTURE；其它格式会跳过")
-    tabs.addToPage(1, ckEmbed, 0, 292)
-    tabs.addToPage(1, SDL3.dialogLabel("内嵌会改写音频文件本体（先写临时文件，成功才替换；不支持 m4a/ogg）", 11), 0, 320)
+    tabs.addToPage(1, ckEmbed, 0, 344)
+    tabs.addToPage(1, SDL3.dialogLabel("内嵌会改写音频文件本体（先写临时文件，成功才替换；不支持 m4a/ogg）", 11), 0, 372)
 
     // ==================== 页 2：外观（只留「背景图 + 蒙版不透明度」）====================
     tabs.addToPage(2, SDL3.createLabel({text: "背景图片（留空 = 用应用自带的 images/bk.jpg）", font_size: 13}), 0, 18)
@@ -419,6 +439,21 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
                                else "不再改写音频文件（点「保存」才生效）")
         SDL3.markFrameRedraw()
     })
+    // 封面图：原图 / 压缩（★ 2026-11-28）
+    rbCovRaw.on_change(func(bool on) {
+        if on {
+            covZip[0] = false
+            note.set_text("封面存原图（点「保存」才生效）")
+            SDL3.markFrameRedraw()
+        }
+    })
+    rbCovZip.on_change(func(bool on) {
+        if on {
+            covZip[0] = true
+            note.set_text("封面会压缩成 JPEG（长边 ≤ " + _str(cur.dl_cover_edge) + " px，点「保存」才生效）")
+            SDL3.markFrameRedraw()
+        }
+    })
 
     // 账号页：退出登录（不关设置窗，就地更新状态）
     accOut.on_click(func() {
@@ -450,6 +485,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
         s.dl_lyric = dlLyric[0]
         s.dl_cover = dlCover[0]
         s.embed_tag = embTag[0]
+        s.dl_cover_compress = covZip[0]
         s.close_to_tray = closeTray[0]
         s.lyric_on_start = lyricStart[0]
         // ★ 账号页的服务端地址也一起落盘：它不属于 Settings，只改 account.json 的 base

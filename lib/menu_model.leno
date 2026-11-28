@@ -1,0 +1,83 @@
+// lib/menu_model.leno — **应用级菜单模型**（菜单项的单一事实来源）
+// ----------------------------------------------------------------------------
+// 为什么单独一个模块（2026-11-28）：
+//   同一批动作原先在**三处各写一份** ——
+//     ① `tray.leno` 的 `tray_init` 里逐个 addItem（真正的托盘菜单）
+//     ② `tray.leno` 的「关于」文案里手抄一遍菜单清单
+//     ③ `tray.leno` 文件头注释里又列一遍
+//   而桌面歌词点开后的**操作面板**要列同一批动作 ⇒ 加/删一项必然漏改（这就是
+//   "点开桌面歌词才发现托盘菜单不一致"的根因 ✗）。
+//   现在：顺序 / 条目类型 / 静态文字 / 图标只在这里；**两个消费方**（托盘 PopMenu、
+//   桌面歌词面板）都遍历 `spec()`，动作统一走 `Player.tray_menu_action(id)`。
+//
+// 谁负责什么（避免又长出第二份）：
+//   · 本模块：**纯数据**（无 UI、无 Player 依赖）⇒ 谁都能 import，不会有循环依赖 ✓
+//   · `tray.leno`：动态文字（隐藏/显示窗口、播放/暂停）、动作分派、勾选态、PopMenu 构造
+//   · `desktop_lyric.leno`：只是"视图" —— 遍历 spec() 生成按钮，文字/勾选/动作都回调 tray
+//
+// ⚠ 下标即 ID：`MI_*` 必须与 `spec()` 的顺序**严格一致**（分隔线也占一格），
+//   下面 `spec()` 里每条都带 `id`，`tray_init` 会断言"spec[i].id == i" ⇒ 顺序写错会被自检抓到 ✓
+
+// 条目类型
+export const int MK_ITEM  = 0
+export const int MK_SEP   = 1
+export const int MK_CHECK = 2
+
+// 菜单条目下标（= ID）
+export const int MI_TOGGLE   = 0
+export const int MI_PLAY     = 1
+export const int MI_PREV     = 2
+export const int MI_NEXT     = 3
+//                        4 = 分隔线
+export const int MI_LYRIC    = 5
+//                        6 = 分隔线
+export const int MI_SETTINGS = 7
+export const int MI_ABOUT    = 8
+export const int MI_QUIT     = 9
+
+// 菜单模型：**唯一的条目清单**
+//   kind  = MK_ITEM / MK_SEP / MK_CHECK
+//   id    = 下标（动作分派用）
+//   label = **静态**文字；会变的（隐藏/显示窗口、播放/暂停）由 tray_menu_text() 覆盖
+//   icon  = ui 图标文件名（空串 = 不要图标）
+export func spec(): Array[Dict] {
+    return [
+        {"kind": MK_ITEM,  "id": MI_TOGGLE,   "label": "隐藏窗口",   "icon": ""},
+        {"kind": MK_ITEM,  "id": MI_PLAY,     "label": "播放 / 暂停", "icon": "w_play.png"},
+        {"kind": MK_ITEM,  "id": MI_PREV,     "label": "上一首",     "icon": "w_prev.png"},
+        {"kind": MK_ITEM,  "id": MI_NEXT,     "label": "下一首",     "icon": "w_next.png"},
+        {"kind": MK_SEP,   "id": 4,           "label": "",           "icon": ""},
+        {"kind": MK_CHECK, "id": MI_LYRIC,    "label": "桌面歌词",   "icon": "w_lyrics.png"},
+        {"kind": MK_SEP,   "id": 6,           "label": "",           "icon": ""},
+        {"kind": MK_ITEM,  "id": MI_SETTINGS, "label": "设置…",      "icon": "d_settings.png"},
+        {"kind": MK_ITEM,  "id": MI_ABOUT,    "label": "关于",       "icon": ""},
+        {"kind": MK_ITEM,  "id": MI_QUIT,     "label": "退出",       "icon": ""},
+    ]
+}
+
+// 条目个数（= MI_QUIT + 1；自检用它对齐）
+export func count(): int { return spec().len() }
+
+// 取某一条（越界给空 Dict，调用方判 kind 即可）
+export func item(int id): Dict {
+    var sp = spec()
+    if id < 0 or id >= sp.len() { return {"kind": MK_SEP, "id": -1, "label": "", "icon": ""} }
+    return sp[id]
+}
+
+export func kind_of(int id): int { return _int(item(id)["kind"]) }
+export func static_label(int id): string { return _str(item(id)["label"]) }
+export func icon_of(int id): string { return _str(item(id)["icon"]) }
+export func is_sep(int id): bool { return kind_of(id) == MK_SEP }
+export func is_check(int id): bool { return kind_of(id) == MK_CHECK }
+
+// 菜单动作的**可读清单**（「关于」文案用；由 spec() 生成 ⇒ 加一项自动进文案 ✓）
+//   格式："显示/隐藏 · 播放暂停 · 上一首 · …"（分隔线跳过）
+export func menu_line(): string {
+    Array[string] parts = []
+    for spec() to it {
+        if _int(it["kind"]) == MK_SEP { continue }
+        parts.add(_str(it["label"]))
+    }
+    return parts.join(" · ")
+}

@@ -1,4 +1,4 @@
-// lib/tray.leno — 系统托盘：图标 + **自绘菜单**（★ 2026-11-16，照 LenoTrae 那套跑通的做法 ✓）
+﻿// lib/tray.leno — 系统托盘：图标 + **自绘菜单**（★ 2026-11-16，照 LenoTrae 那套跑通的做法 ✓）
 // ----------------------------------------------------------------------------
 // 为什么不用 SDL 的**原生托盘菜单**（`tray.getMenu()`）：
 //   SDL 的 Windows 后端在托盘窗口的 WndProc 里直接 `TrackPopupMenu`，而它是**模态**消息循环
@@ -9,7 +9,7 @@
 //
 // 交互约定（与 LenoTrae / leno_gui 模拟时钟一致，用户不必记两套 ✓）：
 //   · **左键**点托盘图标 = 显示 / 隐藏主窗口（最常用的动作，一下就到 ✓）
-//   · **右键**点 = 弹菜单（显示/隐藏 · 播放暂停 · 上一首 · 下一首 · 桌面歌词 · 设置 · 关于 · 退出）
+//   · **右键**点 = 弹菜单（条目清单见 `menu_model.spec()` —— 不要在注释里再抄一份 ✗）
 //
 // 平台差异（**如实降级，不假装成功** ✓）：
 //   拦截是 **Windows 专属**（子类化 SDL_TRAY 窗口）⇒ Linux/macOS 上它返回 false，
@@ -36,6 +36,7 @@ import "./player_playback.leno" as pplay      // 播放/暂停、上/下一首�
 import "./desktop_lyric.leno" as dlyr         // 「桌面歌词」勾选项 + 开关（状态只有一份 ✓）
 import "./page_rank.leno" as prank            // 「设置…」= open_settings()（不做第二份 ✓）
 import "./settings.leno" as cfgset            // 读 close_to_tray（"✕ = 收进托盘"的开关 ✓）
+import "./menu_model.leno" as mm              // ★ 菜单条目的**唯一事实来源**（顺序/类型/静态文字/图标）
 use SDL3.(Tray, PopMenu)
 
 // ==================== 状态（全局只有一个托盘 ⇒ 模块级 ✓）====================
@@ -57,18 +58,10 @@ string trayTip = ""            // 已写入的悬停提示（变了才 setToolti
 //   否则 Linux 上点个 ✕：窗口藏了、托盘又点不出来 ⇒ 只能去任务管理器杀进程 ✗✗
 bool trayClickable = false
 
-// 菜单条目下标 —— **与 tray_init 里的 add 顺序严格对应**（中间的分隔线也占一格 ✓）
 const string TRAY_TIP_BASE = "Aria · 音乐库"
-const int MI_TOGGLE   = 0
-const int MI_PLAY     = 1
-const int MI_PREV     = 2
-const int MI_NEXT     = 3
-//                                        4 = 分隔线
-const int MI_LYRIC    = 5
-//                                        6 = 分隔线
-const int MI_SETTINGS = 7
-const int MI_ABOUT    = 8
-const int MI_QUIT     = 9
+// ★ 2026-11-28：菜单下标/条目清单全部搬到 `menu_model.leno`（`mm.MI_*` / `mm.spec()`），
+//   这里**不再**放 MI_* 常量 —— 原先它在本文件里是第二份清单（还有「关于」文案那份），
+//   三处一起漏改正是"点开桌面歌词才发现菜单不一致"的根因 ✗
 
 // 无头自检（ARIA_TRAY=1）：每拍推进一格，逐项点菜单并断言状态真变 ✓
 int sfStep = 0
@@ -113,21 +106,37 @@ extend pl.Player {
             print("[tray] 自绘菜单创建失败 ⇒ 只剩图标（点击无效）")
             return trayOn
         }
-        // 菜单：文字/勾选态在**弹出前**同步（见 tray_sync_menu）⇒ 这里只放初始文案 ✓
-        // ⚠ 动作必须是"**取反**"，不能写死 false：菜单项文字会在「隐藏窗口 / 显示窗口」之间切，
-        //   写死就变成"点两次都只是隐藏"（自检第 12 拍的 FAIL 抓到的就是这个 ✗）
-        trayMenu.addItem("隐藏窗口", "", func() { tray_set_visible(not trayVisible) })   // MI_TOGGLE
-        trayMenu.addItem("播放 / 暂停", ui.ico("w_play.png"), func() { toggle_play() }) // MI_PLAY
-        trayMenu.addItem("上一首", ui.ico("w_prev.png"), func() { play_prev() })        // MI_PREV
-        trayMenu.addItem("下一首", ui.ico("w_next.png"), func() { play_next() })        // MI_NEXT
-        trayMenu.addSeparator()                                                       // 4
-        // 桌面歌词：勾选态 = 小窗现在开着没（点了就开/关，与底栏那颗按钮同一条逻辑 ✓）
-        trayMenu.addCheck("桌面歌词", ui.ico("w_lyrics.png"), false, func() { toggle_desktop_lyric() })  // MI_LYRIC
-        trayMenu.addSeparator()                                                       // 6
-        trayMenu.addItem("设置…", ui.ico("d_settings.png"), func() { open_settings() })   // MI_SETTINGS
-        trayMenu.addItem("关于", "", func() { tray_about() })                          // MI_ABOUT
-        trayMenu.addItem("退出", "", func() { SDL3.requestExit() })                    // MI_QUIT
-        print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单")
+        // 菜单：**按 menu_model.spec() 构造**（唯一事实来源）。
+        //   动作统一走 `tray_menu_action(id)` ⇒ 桌面歌词的操作面板点同一批 id 也走这儿 ✓
+        //   ⚠ 文字/勾选态在**弹出前**同步（见 tray_sync_menu）；这里放的初始值同样来自
+        //      tray_menu_text / tray_menu_checked，不写字面量（`隐藏窗口` 写死就变成
+        //      "点两次都只是隐藏" —— 自检第 12 拍抓到的就是这个 ✗）
+        var spec = mm.spec()
+        for 0:spec.len()-1 to i {
+            var it = spec[i]
+            int id = _int(it["id"])
+            if id != i {
+                // 下标与 id 错位 ⇒ 所有按 id 派发的动作全线错位 ⇒ 宁可当场说出来
+                print("[tray] 菜单模型下标错位：spec[" + _str(i) + "].id=" + _str(id) + "（应为 " + _str(i) + "）")
+            }
+            int kind = _int(it["kind"])
+            if kind == mm.MK_SEP { trayMenu.addSeparator(); continue }
+            string ico = mm.icon_of(id)
+            string ip = if ico == "" then "" else ui.ico(ico)
+            if kind == mm.MK_CHECK {
+                trayMenu.addCheck(tray_menu_text(id), ip, tray_menu_checked(id),
+                                  func() { tray_menu_action(id) })
+            } else {
+                trayMenu.addItem(tray_menu_text(id), ip, func() { tray_menu_action(id) })
+            }
+        }
+        // 桌面歌词的操作面板只需要"看模型 + 问状态 + 回调动作" ⇒ 一次挂上三个钩子，
+        //   它就不会（也不需要）自己再维护一份菜单 ✗
+        dlyr.menu_hooks(func(int id): string { return tray_menu_text(id) },
+                        func(int id): bool { return tray_menu_checked(id) },
+                        func(int id) { tray_menu_action(id) })
+        print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单（桌面歌词面板钩子："
+              + (if dlyr.menu_hooks_ready() then "已挂" else "未挂") + "）")
         return trayOn
     }
 
@@ -176,15 +185,41 @@ extend pl.Player {
         return true
     }
 
+    // ==================== 菜单模型：动态文字 / 勾选态 / 动作（三个唯一实现）====================
+    // 为什么集中在这里：托盘菜单、桌面歌词的操作面板、「关于」文案都问这批函数 ⇒
+    //   加一项菜单只改 menu_model.spec() + 这里的 action，两个入口自动同步 ✓
+    func tray_menu_text(int id): string {
+        if id == mm.MI_TOGGLE { return if trayVisible then "隐藏窗口" else "显示窗口" }
+        if id == mm.MI_PLAY   { return if playing then "暂停" else "播放" }
+        return mm.static_label(id)
+    }
+
+    func tray_menu_checked(int id): bool {
+        if id == mm.MI_LYRIC { return dl_is_on() }
+        return false
+    }
+
+    // 动作分派：**唯一实现**（托盘菜单点击 / 桌面歌词面板点击 / 自检 clickItem 都走它）
+    func tray_menu_action(int id) {
+        if id == mm.MI_TOGGLE        { tray_set_visible(not trayVisible) }
+        else if id == mm.MI_PLAY     { toggle_play() }
+        else if id == mm.MI_PREV     { play_prev() }
+        else if id == mm.MI_NEXT     { play_next() }
+        else if id == mm.MI_LYRIC    { toggle_desktop_lyric() }
+        else if id == mm.MI_SETTINGS { open_settings() }
+        else if id == mm.MI_ABOUT    { tray_about() }
+        else if id == mm.MI_QUIT     { SDL3.requestExit() }
+    }
+
     // ==================== 菜单状态同步 ====================
     // 为什么每次弹出前同步一遍：菜单**不反查**应用状态（框架约定），
     //   而"播放/暂停"的文字、"桌面歌词"的勾选、窗口显隐都随时在变 ⇒ 弹之前对一次账 ✓
     func tray_sync_menu() {
         if not trayMenuOk { return }
-        trayMenu.setText(MI_TOGGLE, if trayVisible then "隐藏窗口" else "显示窗口")
-        trayMenu.setText(MI_PLAY, if playing then "暂停" else "播放")
-        trayMenu.setIcon(MI_PLAY, ui.ico(if playing then "d_pause.png" else "w_play.png"))
-        trayMenu.setChecked(MI_LYRIC, dl_is_on())
+        trayMenu.setText(mm.MI_TOGGLE, tray_menu_text(mm.MI_TOGGLE))
+        trayMenu.setText(mm.MI_PLAY, tray_menu_text(mm.MI_PLAY))
+        trayMenu.setIcon(mm.MI_PLAY, ui.ico(if playing then "d_pause.png" else "w_play.png"))
+        trayMenu.setChecked(mm.MI_LYRIC, dl_is_on())
     }
 
     // ==================== 每拍（200ms）====================
@@ -216,10 +251,12 @@ extend pl.Player {
     }
 
     func tray_about() {
+        // ★ 2026-11-28：菜单清单**不再手抄** —— 由 menu_model.spec() 拼（加一项自动进文案 ✓）
         SDL3.showMessageBox("关于 · Aria",
             "Aria — 音乐库（LenoSDL3）\n\n"
             + "托盘：左键 = 显示/隐藏窗口，右键 = 菜单\n"
-            + "菜单：显示/隐藏 · 播放暂停 · 上一首 · 下一首 · 桌面歌词 · 设置 · 关于 · 退出\n"
+            + "桌面歌词：未锁定时点一下（或点右键）= 同一套操作面板\n"
+            + "菜单：" + mm.menu_line() + "\n"
             + "平台：" + _os() + "（托盘点击拦截：" + (if _os() == "windows" then "可用" else "本平台未实现，界面入口照旧") + "）", 0)
     }
 
@@ -241,6 +278,13 @@ extend pl.Player {
                   "拦截状态符合平台（Windows 且没开 NO_HOOK ⇒ 可用；其它 ⇒ 如实不可用 ✓）")
             sf_ck(not trayMenu.isOpen(), "菜单初始是收起的")
             sf_ck(trayVisible, "主窗口默认可见")
+            // ★ 2026-11-28：菜单模型自洽（顺序错位 ⇒ 所有按 id 派发的动作全错，比崩溃更难查 ✗）
+            var sp = mm.spec()
+            bool idOk = true
+            for 0:sp.len()-1 to i { if _int(sp[i]["id"]) != i { idOk = false } }
+            sf_ck(idOk, "菜单模型：spec[i].id == i（" + _str(sp.len()) + " 条，顺序与下表一致）")
+            sf_ck(sp.len() == mm.MI_QUIT + 1, "菜单模型：条目数 = MI_QUIT+1")
+            sf_ck(mm.menu_line() != "", "「关于」的菜单清单由模型生成（非空）")
             return
         }
         // 第 4 拍：菜单能弹出（PopMenu 非模态 ⇒ 弹出不影响主循环 ✓）
@@ -256,26 +300,26 @@ extend pl.Player {
         //     （2026-11-16 实测踩到：加了"启动即显示"之后这两条断言全红 ✓）
         if sfStep == 6 {
             bool before = dl_is_on()
-            trayMenu.clickItem(MI_LYRIC)
+            trayMenu.clickItem(mm.MI_LYRIC)
             sf_ck(dl_is_on() != before, "菜单「桌面歌词」⇒ 开关翻转（前=" + _str(before) + "）")
             return
         }
         if sfStep == 8 {
             bool before2 = dl_is_on()
             tray_sync_menu()                       // 勾选态应已跟着真实状态走 ✓
-            trayMenu.clickItem(MI_LYRIC)
+            trayMenu.clickItem(mm.MI_LYRIC)
             sf_ck(dl_is_on() != before2, "再点「桌面歌词」⇒ 又翻回来（前=" + _str(before2) + "）")
             return
         }
         // 第 10/12 拍：隐藏 → 显示（窗口真的藏了也不会退出进程 ⇒ 托盘还在跑 ✓）
         if sfStep == 10 {
-            trayMenu.clickItem(MI_TOGGLE)
+            trayMenu.clickItem(mm.MI_TOGGLE)
             sf_ck(not trayVisible, "菜单「隐藏窗口」⇒ trayVisible=false")
             return
         }
         if sfStep == 12 {
             tray_sync_menu()
-            trayMenu.clickItem(MI_TOGGLE)
+            trayMenu.clickItem(mm.MI_TOGGLE)
             sf_ck(trayVisible, "再点（此时文字应是「显示窗口」）⇒ 窗口回来")
             return
         }
