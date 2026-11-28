@@ -130,13 +130,7 @@ extend pl.Player {
                 trayMenu.addItem(tray_menu_text(id), ip, func() { tray_menu_action(id) })
             }
         }
-        // 桌面歌词的操作面板只需要"看模型 + 问状态 + 回调动作" ⇒ 一次挂上三个钩子，
-        //   它就不会（也不需要）自己再维护一份菜单 ✗
-        dlyr.menu_hooks(func(int id): string { return tray_menu_text(id) },
-                        func(int id): bool { return tray_menu_checked(id) },
-                        func(int id) { tray_menu_action(id) })
-        print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单（桌面歌词面板钩子："
-              + (if dlyr.menu_hooks_ready() then "已挂" else "未挂") + "）")
+        print("[tray] 就绪：左键 = 显示/隐藏主窗口，右键 = 菜单")
         return trayOn
     }
 
@@ -224,6 +218,14 @@ extend pl.Player {
 
     // ==================== 每拍（200ms）====================
     func tray_tick() {
+        // ★ 2026-11-28：桌面歌词里**双击**要"把主窗口叫回来" —— 它那边只置标志（它不知道
+        //   trayVisible），这里走**正式路径** tray_set_visible(true) ⇒ 托盘菜单文字不会与实际脱节 ✓
+        //   ⚠ 放在 `if not trayOn` 之前：**没有托盘**的机器上双击歌词同样该能叫回窗口 ✓
+        if dlyr.dlWantMain {
+            dlyr.dlWantMain = false
+            tray_set_visible(true)
+            print("[tray] 桌面歌词双击 ⇒ 主窗口已显示")
+        }
         if not trayOn { return }
         // ① 图标被点：右键 ⇒ 弹菜单；左键 ⇒ 直接切显隐 ✓
         var tp = SDL3.pollTrayClick()
@@ -255,7 +257,7 @@ extend pl.Player {
         SDL3.showMessageBox("关于 · Aria",
             "Aria — 音乐库（LenoSDL3）\n\n"
             + "托盘：左键 = 显示/隐藏窗口，右键 = 菜单\n"
-            + "桌面歌词：未锁定时点一下（或点右键）= 同一套操作面板\n"
+            + "桌面歌词：未锁定时**双击**歌词条 = 把主窗口叫回来（可拖动，右键不动）\n"
             + "菜单：" + mm.menu_line() + "\n"
             + "平台：" + _os() + "（托盘点击拦截：" + (if _os() == "windows" then "可用" else "本平台未实现，界面入口照旧") + "）", 0)
     }
