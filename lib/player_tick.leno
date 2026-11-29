@@ -153,6 +153,7 @@ extend pl.Player {
             float by = volBtn.get_y() - volRoot.get_h() - 8.0
             volRoot.set_pos(bx, by)
             volRoot.set_visible(true)
+            pop_fade_in(volRoot)                     // 淡入（与设置对话框的 80ms 观感对齐 ✓）
             win.set_modal(volRoot, volRoot.get_x(), volRoot.get_y(), volRoot.get_w(), volRoot.get_h())
             // 点外面 ⇒ 自动收起（同播放列表 ✓）
             win.set_click_outside(volRoot.get_x(), volRoot.get_y(), volRoot.get_w(), volRoot.get_h(),
@@ -164,6 +165,23 @@ extend pl.Player {
             win.clear_click_outside()
         }
         SDL3.markFrameRedraw()
+    }
+
+    // 浮层淡入：3 帧（16ms/帧 ⇒ 约 48ms）把控件不透明度从 0 推到 1
+    //   为什么不用"循环定时器 + 自引用"：闭包要先声明后赋值才能引用自己，写起来别扭、
+    //   还容易忘记 stop（每帧空转重绘 ✗）⇒ 嵌套两次 `addTimerOnce` 最简单，也不留常驻定时器 ✓
+    //   透明度走框架的 `set_widget_opacity`（渲染时包一层 setAlphaScale ⇒ 整个子树一起淡 ✓）
+    func pop_fade_in(Widget w) {
+        win.set_widget_opacity(w, 0.0)
+        win.addTimerOnce(16, func() {
+            win.set_widget_opacity(w, 0.35)
+            win.addTimerOnce(16, func() {
+                win.set_widget_opacity(w, 0.75)
+                win.addTimerOnce(16, func() {
+                    win.set_widget_opacity(w, 1.0)
+                })
+            })
+        })
     }
 
     // 浮窗顶部的数字（参考图就是纯数字，不带 %）
@@ -206,6 +224,7 @@ extend pl.Player {
         qRoot.set_visible(qOpen)
         // 防穿透：展开时把浮层登记成"模态"——落在它矩形内的事件只给它 ✓
         if qOpen {
+            pop_fade_in(qRoot)                       // 淡入（与设置对话框的 80ms 观感对齐 ✓）
             win.set_modal(qRoot, qRoot.get_x(), qRoot.get_y(), qRoot.get_w(), qRoot.get_h())
         } else {
             win.clear_modal_of(qRoot)      // 按控件撤（见 close_overlays 的说明 ✓）
