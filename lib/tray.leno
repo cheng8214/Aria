@@ -1,4 +1,4 @@
-﻿// lib/tray.leno — 系统托盘：图标 + **自绘菜单**（★ 2026-11-16，照 LenoTrae 那套跑通的做法 ✓）
+// lib/tray.leno — 系统托盘：图标 + **自绘菜单**（★ 2026-11-16，照 LenoTrae 那套跑通的做法 ✓）
 // ----------------------------------------------------------------------------
 // 为什么不用 SDL 的**原生托盘菜单**（`tray.getMenu()`）：
 //   SDL 的 Windows 后端在托盘窗口的 WndProc 里直接 `TrackPopupMenu`，而它是**模态**消息循环
@@ -212,7 +212,7 @@ extend pl.Player {
         if not trayMenuOk { return }
         trayMenu.setText(mm.MI_TOGGLE, tray_menu_text(mm.MI_TOGGLE))
         trayMenu.setText(mm.MI_PLAY, tray_menu_text(mm.MI_PLAY))
-        trayMenu.setIcon(mm.MI_PLAY, ui.ico(if playing then "d_pause.png" else "w_play.png"))
+        trayMenu.setIcon(mm.MI_PLAY, ui.ico(if playing then "d_pause.png" else "d_play.png"))
         trayMenu.setChecked(mm.MI_LYRIC, dl_is_on())
     }
 
