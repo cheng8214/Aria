@@ -216,9 +216,12 @@ extend pl.Player {
         // 滚动条：宽度 6 + 半透明（默认 12 的实心条在小面板里又粗又抢眼 ✗）
         ScrollView qsv = SDL3.createScrollView({x: 0, y: 0, w: 244, h: 396, smooth: true,
                                                 bg_color: pl.C_TRANS, border: false,
-                                                bar_w: 6.0,
-                                                bar_color: #C9A9B880,
-                                                bar_hover_color: #B98FA0B0})
+                                                bar_w: 8.0,
+                                                // ★ 2026-11-29（用户："滚动条里面都看不到了"）：
+                                                //   原来 alpha 只有 0x80（50%）+ 浅粉灰，压在 #FFFFFFF7 的面板上
+                                                //   几乎与底色同色 ⇒ 完全看不见 ✗ ⇒ 提高到 90% 并把颜色加深一档
+                                                bar_color: #B98FA0E6,
+                                                bar_hover_color: #9A7585FF})
         qList = SDL3.createVBox({x: 0, y: 0, w: 244, h: 396, pad_x: 0, pad_y: 0, spacing: 2})
         qsv.set_content(qList)
         qPanel.add(qsv, {grow: 1, shrink: 1, align: 3})

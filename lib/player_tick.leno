@@ -2040,6 +2040,12 @@ extend pl.Player {
         }
         // ⓪b 悬停注入（ARIA_HOVERAT=N）：鼠标停在表格第 1 行上，验证**行级 tip**（大小/格式/路径）
         //   提示气泡有延迟（默认 500ms）⇒ 截图要在这之后再拍 ✓
+        // [自测] ARIA_QUEUE=1：第 12 拍把推荐列表塞进队列并打开播放列表浮层（验滚动条可见性 ✓）
+        if steps == 12 and _env("ARIA_QUEUE") != null {
+            if queue.len() == 0 { for recSongs to one { queue.add(one) } }
+            if not qOpen { toggle_queue() }
+            print("[q] 队列=" + _str(queue.len()) + " 浮层=" + _str(qOpen))
+        }
         // ⓪f 桌面歌词探针（ARIA_DESKTOP_LYRIC=1）：第 8 拍自动打开（验窗能建、不崩 ✓）
         // ★ 2026-11-17：**截图探针要自己请求一帧** —— `ARIA_SHOT` 走的是渲染叠加层，
         //   而界面现在"没变化就不出帧"（定时器 autoRedraw 已关）⇒ 不主动请求的话，
