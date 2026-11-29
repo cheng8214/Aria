@@ -595,7 +595,7 @@ extend pl.Player {
     //   未登录 ⇒ 登录表单；已登录 ⇒ 账号信息 + 退出登录（判断在 login_win.show 内部 ✓）
     //   关窗后再刷一次侧栏：登录成功时窗口里会回调 onChanged，这里兜底"被 Esc 关掉"的情况
     func open_login() {
-        loginwin.show(func() { refresh_account_ui() })
+        loginwin.show(win, func() { refresh_account_ui() })
         refresh_account_ui()
     }
 
@@ -1117,7 +1117,11 @@ extend pl.Player {
         //   侧栏顶部还是「立即登录」+ 默认音符头像（用户截图），
         //   直到点一次头像（open_notices 里顺手 refresh_account_ui）才变 ✗
         //   退出登录同理：回调里也刷一次，避免残留上一位用户的名字 ✓
-        loginwin.show(func() { refresh_account_ui() }, true)
+        // ★ 2026-11-29：登录改成**窗口内浮层**（OverlayDialog）⇒ 主窗口必须先可见
+        //   （浮层画在客户区里；从托盘 / 启动最早期调用时窗口可能还没 show ✓）
+        win.show()
+        win.raise()
+        loginwin.show(win, func() { refresh_account_ui() }, true)
     }
 
     // 自动更新：检查回信与下载回信（★ 2026-11-07）

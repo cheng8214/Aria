@@ -1,4 +1,4 @@
-// login_win.leno — 独立账号窗：登录 / 注册（含密保）/ 找回密码 / 个人资料
+// login_win.leno — 账号浮层：登录 / 注册（含密保）/ 找回密码 / 个人资料
 // ----------------------------------------------------------------------------
 // 为什么不放在设置里（2026-11-03 用户反馈）：
 //   「登录」是高频、有明确目的的动作，塞进设置第 4 页要多点两下 ✗
@@ -8,11 +8,17 @@
 //   · 注册必填**密保**（问题 + 答案）⇒ 忘记密码可以自助找回
 //   · 登录后点侧栏头像进**个人资料**：昵称 / 签名 / 头像可改，id 只读展示（服务端分配）
 //
-// 结构（同一个窗口，按登录态二选一）：
+// 结构（同一个浮层，按登录态二选一）：
 //   ① 未登录 ⇒ 页签「登录」/「注册」，另有「找回密码」面板（点忘记密码? 切换）
 //   ② 已登录 ⇒ 圆形头像 + 昵称 + @username + ID + 签名 + 编辑区
 //
-// 骨架照 settings_win.leno：createDialogWindow → dialogTitleBar → setRootAt → runModal
+// ★ 2026-11-29：与 settings_win 同步，从「独立对话框窗口」改成**窗口内浮层**（OverlayDialog）
+//   差异处理（照设置那版的三点 + 本表单特有的两点）：
+//     · 没有 runModal / 自己的 render 回调 ⇒ 异步回信改由**主窗口 timer** 轮询（见 _loginTickCb）
+//     · 文件对话框的父窗口从 dlg 换成 parent（浮层不是 Window）
+//     · ✕ / ESC / 点遮罩统一走 dlg.on_close(...)；force 模式仍 = 直接退出程序
+//     · Enter / TAB 需要**窗口级兜底**，浮层没有 Window.onEvent ⇒ 用框架新增的 dlg.on_key(..)
+//     · force 模式点遮罩不关闭 ⇒ dismiss_on_scrim = false
 import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
 import "./account.leno" as acc
@@ -37,7 +43,7 @@ func _alog(string s) {
         return
     }
 }
-use SDL3.(Event, Renderer, TitleBar, Label, Button, Edit, HBox, VBox, AnchorBox, ImageView,
+use SDL3.(Event, Window, OverlayDialog, Timer, Label, Button, Edit, HBox, VBox, AnchorBox, ImageView,
           Scancode, TabControl, CheckBox, Color)
 
 // 与 aria.leno / settings_win.leno 同一套色（账号窗独立成模块，先本地定义）
@@ -119,9 +125,22 @@ func make_avatar(acc.Account a, string imgPath, float d): Button {
 //   这里用模块级标志挡住，窗口关掉时才复位 ✓
 var _loginOpen = false
 
-// 返回 bool（★ 2026-11-08）：true = 阻塞跑完了模态循环；false = 主循环已在跑，只注册了窗口
-export func show(func():void onChanged = null, bool force = false): bool {
-    if _loginOpen { return false }
+// 浮层没有自己的 render 回调 ⇒ 异步回信改由**主窗口 timer** 轮询（照 settings_win 的 gTickCb）
+//   ⚠ 每次 show() 换掉回调、关闭时 stop —— 否则连开几次会累积一堆 timer ✗
+Timer? _loginTimer = null
+func():void _loginTickCb = null
+func _stop_tick() {
+    _loginTickCb = null
+    var t = _loginTimer
+    if t != null {
+        t.stop()
+        _loginTimer = null
+    }
+}
+
+// parent：主窗口（浮层画在它的客户区里，不建第二个 OS 窗口 ✓）
+export func show(Window parent, func():void onChanged = null, bool force = false) {
+    if _loginOpen { return }
     _loginOpen = true
     acc.Account cur = acc.current()          // 内存态优先（"记住我"没勾时只活在本次运行 ✓）
     bool logged = acc.is_logged_in(cur)
@@ -131,27 +150,21 @@ export func show(func():void onChanged = null, bool force = false): bool {
     int dw = 420
     // 已登录：卡片 + 「标签/输入框」纵向排列（不要 HBox，见表单段注释）；
     //   28 状态 + 110 卡片 + (16+34) 昵称 + (16+120) 签名 + 36 动作 + 32 底部 + 间距 ≈ 462
-    int dh = if logged then 470 else 448
-    int tbH = SDL3.DIALOG_TB_H
-    var dlg = SDL3.createDialogWindow({title: if logged then "个人资料" else "登录", w: dw, h: tbH + dh})
-    // 白底标题栏：品牌粉留给主按钮，登录窗不该整条粉（2026-11-27 视觉改造 ✓）
-    //   ⚠ 必须显式声明 Dict[string, any]：字面量会被推成 Dict[string, Color]，
-    //     dialogTitleBarEx 里的 `is Dict[string, any]` 判型就过不去 ✗（实测标题栏仍是粉底）
-    Dict[string, any] dlgStyle = {bg_color: #FFFFFFFF, text_color: TXT,
-                                  sep_color: #EADCE3FF, icon_color: ACCENT,
-                                  close_hover_color: #FDE7E7FF}
-    TitleBar tb = SDL3.dialogTitleBarEx(dlg, if logged then "个人资料" else "登录 Aria", dlgStyle)
-    // 主题切换会在建窗后再刷一次颜色 ⇒ 这里把白底再按一遍（set_bg_color 由控件直接改字段 ✓）
-    tb.set_bg_color(#FFFFFFFF)
-    tb.set_text_color(TXT)
-    tb.set_separator_color(#EADCE3FF)
-    tb.set_icon_color(ACCENT)
-    tb.set_close_hover_color(#FDE7E7FF)
-    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 20, pad_y: 14, spacing: 6})
-    dlg.setRootAt(root, 0, tb.get_h())
+    int dh = if logged then 510 else 488
+    // ★ 2026-11-29：dh 比旧独立窗口 +40 —— 浮层的标题行画在卡片里（40），
+    //   内容区才是原来那块 dh；不补这 40 的话「注册」页 5 个输入框 + 按钮会被裁掉 ✗
+    // 居中卡片（420 宽）。遮罩给 140 与设置浮层区分：登录是"必须处理"的动作，背景压暗更明确 ✓
+    OverlayDialog dlg = SDL3.createOverlayDialog({w: dw, h: dh,
+                                                 title: if logged then "个人资料" else "登录 Aria",
+                                                 title_size: 14, scrim: 140,
+                                                // force = 必须登录：点遮罩不关（X / ESC 仍退出程序 ✓）
+                                                 dismiss_on_scrim: not force})
+    // 浮层的 body 区 = 面板高 - 标题行(40)；旧独立窗口的内容高 dh 直接沿用 ✓
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh - 40, pad_x: 20, pad_y: 14, spacing: 6})
+    dlg.set_body(root)
+    parent.addOverlayDialog(dlg)
 
     // 闭包里改局部变量可能按值捕获 ⇒ 用单元素数组（本仓库既有套路 ✓）
-    Array[bool] closing = [false]
     Array[string] avatarPath = [curAvatar]     // 当前头像本地路径（"" = 用首字）
     Array[acc.Account] meBox = [cur]
     // Tab 键的三条焦点链（顺序 = 界面摆放顺序；见 tab_move ✓）
@@ -166,7 +179,6 @@ export func show(func():void onChanged = null, bool force = false): bool {
     statusBar.add(statusLbl, {grow: 1, shrink: 1, align: 1})
     root.add(statusBar, {grow: 0, shrink: 0, basis: 28, align: 3})
     statusLbl.set_text(if logged then "资料会同步到服务端"
-                       else if acc.LOCAL_LOGIN then "本地体验：输入任意账号 + 非空密码即可进入"
                        else "没有账号？切到「注册」页 · 听歌记录会同步到你的账号")
 
     // ★ P1：统计**异步**拉（线程 + Channel）—— 内网穿透下单次请求可能 100~300ms，
@@ -318,7 +330,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
             th.start(workers.profile_op, meBox[0], nickEdit.get_text(), bioEdit.get_text(), authCh)
         })
         avHit.on_click(func() {
-            fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
+            // ★ 浮层不是 Window ⇒ 文件对话框的父窗口用主窗口（settings_win 同一处改动 ✓）
+            fdlg.showOpenFileDialog(parent, func(Array[string] paths, int filter) {
                 if paths == null or paths.len() == 0 { return }
                 // 选完文件先进**裁剪窗**（拖 / 滚轮缩放 / 圆框所见即所得），裁好才上传 ✓
                 // ★ 2026-11-05 第三轮（用户实测"点使用这张卡 2 秒"）：
@@ -374,17 +387,17 @@ export func show(func():void onChanged = null, bool force = false): bool {
             statusBar.set_bg_color(OK_BG)
             statusLbl.set_text_color(OK_TX)
             statusLbl.set_text("已退出登录")
-            // 退出登录后由 on_tick 的 enforce_login() 重新弹强制登录窗
-            //   （show() 内部有 _loginOpen 防重入，不会反复建窗 ✓）
+            // 退出登录后由 on_tick 的 enforce_login() 重新弹强制登录浮层
+            //   （show() 内部有 _loginOpen 防重入，不会反复建浮层 ✓）
             _loginOpen = false
-            closing[0] = true
+            _stop_tick()
             SDL3.markFrameRedraw()
-            dlg.requestClose()
+            dlg.hide()
         })
         clsBtn.on_click(func() {
             _loginOpen = false
-            closing[0] = true
-            dlg.requestClose()
+            _stop_tick()
+            dlg.hide()
         })
     } else {
         // ==================== 视图 ①：登录 / 注册 / 找回密码 ====================
@@ -516,19 +529,9 @@ export func show(func():void onChanged = null, bool force = false): bool {
             loginBtn.set_enabled(false)
             SDL3.markFrameRedraw()
             authBusy[0] = true
-            if acc.LOCAL_LOGIN {
-                // ★ 本地登录（服务端故障期间的临时通道）：任意账号 + 非空密码即放行，
-                //   本地签发一个 token，走与服务端完全相同的 authCh 回信收尾分支 ✓
-                //   —— 这样 "记住我 / 写盘 / 关窗 / onChanged 刷新侧栏" 全部复用，不用改第二份
-                string lu = trim_text(userEdit.get_text())
-                Array[string] fake = ["login", "1", "本地登录成功",
-                                      "local-" + lu, "1001", lu, lu, "本地体验账号", "0", "0"]
-                authCh.send(fake)
-            } else {
-                // ★ 2026-11-05：**异步**（同步 HTTP 在公网要 1~3 秒，按钮变灰但界面冻住 ✗）
-                //   结果由 onRender 轮询 authCh 处理（见下面 "login" 分支 ✓）
-                th.start(workers.login_op, cur.base, userEdit.get_text(), passEdit.get_text(), authCh)
-            }
+            // ★ 2026-11-05：**异步**（同步 HTTP 在公网要 1~3 秒，按钮变灰但界面冻住 ✗）
+            //   结果由 onRender 轮询 authCh 处理（见下面 "login" 分支 ✓）
+            th.start(workers.login_op, cur.base, userEdit.get_text(), passEdit.get_text(), authCh)
         }
         loginBtn.on_click(func() { do_login() })
         // 回车 = 立即登录（账号 / 密码框都算，表单惯例 ✓）
@@ -639,66 +642,40 @@ export func show(func():void onChanged = null, bool force = false): bool {
         })
     }
 
-    tb.on_close(func() {
-        // ★ 2026-11-08：`tb.on_close` 只在**用户**点标题栏 X 时触发（程序 requestClose 不走它 ✓）
+    // ✕ / ESC / 点遮罩 ⇒ 浮层唯一的关闭出口（force 模式仍 = 直接退出程序 ✓）
+    dlg.on_close(func() {
         _loginOpen = false
+        _stop_tick()
         if force {
-            closing[0] = true
-            SDL3.requestExit()      // 强制登录时点 X = 退出程序（真正退出，SDL3.quit 只关子系统 ✗）
-            return
+            SDL3.requestExit()      // 强制登录时关掉 = 退出程序（真正退出，SDL3.quit 只关子系统 ✗）
         }
-        closing[0] = true
-        dlg.requestClose()
     })
 
-    // ⚠ 窗口静止时主循环不重绘 ⇒ onRender 不跑 ⇒ 异步回信永远消费不到（界面停在"登录中…"✗）
-    //   ⇒ 有在途任务时每 150ms 主动要一帧（没事时完全不动，不耗 CPU ✓）
-    dlg.addTimer(150, func() {
-        if authBusy[0] or avBusy[0] or not stDone[0] { SDL3.markFrameRedraw() }
-    })
-
-    // blocked：true = 本次真的把模态循环跑完了（窗口关掉才返回）
-    //          false = 主循环已在跑，只注册了窗口 —— 关窗要靠 _loginOpen 标志判断 ✓
-    bool blocked = SDL3.runModal(dlg,
-        func(Event ev): bool {
-            if ev.isQuit() { return false }
-            if ev.isWindowClose() {
-                // ★ 2026-11-08：只有「用户点 X」才可能是退程序；程序自己 requestClose() 只是关对话框 ✓
-                //   （框架新增的 Event.isUserClose()，requestClose 会先登记来源）
-                if ev.isUserClose() and force { SDL3.requestExit() }
-                _loginOpen = false
-                closing[0] = true
-                return false
-            }
-            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
-                // ESC 一定是用户按的（程序 requestClose 不会发键盘事件）⇒ 强制模式直接退程序
-                if force { SDL3.requestExit() }
-                _loginOpen = false
-                closing[0] = true
-                return false
-            }
-            // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
-            //   （窗口的焦点链在 focusIdx<0 时会把 TAB 放行下来，见 sdl_window 的 _focusKey ✓）
-            if ev.isKeyDown() and ev.scancode() == Scancode.TAB {
-                bool back = (ev.keyMod() & 3) != 0
-                if any_focused(tabReset) { tab_move(tabReset, back) }
-                else if any_focused(tabReg) { tab_move(tabReg, back) }
-                else { tab_move(tabLogin, back) }
-                return true
-            }
-            // ★ 2026-11-10：回车提交走**窗口级兜底**（用户实测"输完密码回车没反应"✗）
-            //   Edit.on_enter 依赖"事件派到控件 + 控件自己 focused"这一整条链，多窗口焦点链、
-            //   小键盘回车（KP_ENTER）、IME 组合态都可能让它断。窗口 onEvent 先于控件广播收到
-            //   按键（sdl_window 的事件循环）⇒ 焦点在任一输入框时按当前可见表单分发一次 ✓
-            //   do_* 里的 authBusy 防重入会挡住随后 Edit.on_enter 的第二次调用 ✓
-            if not logged and ev.isKeyDown() and (ev.scancode() == Scancode.RETURN or ev.scancode() == Scancode.KP_ENTER) and any_focused(enterOk) {
-                if enterSubmitBox.len() > 0 { enterSubmitBox[0]() }
-                return true
-            }
-            if closing[0] { return false }
+    // 浮层没有 Window.onEvent ⇒ TAB / 回车走框架 2026-11-29 新增的 dlg.on_key(..)
+    dlg.on_key(func(Event ev): bool {
+        // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
+        //   （鼠标点进 Edit 后窗口 focusIdx 仍是 -1，框架会把 TAB 放行给 Edit ⇒ 必须应用接手 ✓）
+        if ev.isKeyDown() and ev.scancode() == Scancode.TAB {
+            bool back = (ev.keyMod() & 3) != 0
+            if any_focused(tabReset) { tab_move(tabReset, back) }
+            else if any_focused(tabReg) { tab_move(tabReg, back) }
+            else { tab_move(tabLogin, back) }
             return true
-        },
-        func(Renderer r) {
+        }
+        // ★ 2026-11-10：回车提交走**窗口级兜底**（用户实测"输完密码回车没反应"✗）
+        //   Edit.on_enter 依赖"事件派到控件 + 控件自己 focused"这一整条链，
+        //   小键盘回车（KP_ENTER）、IME 组合态都可能让它断 ⇒ 焦点在任一输入框时
+        //   按当前可见表单分发一次；do_* 里的 authBusy 防重入挡住 Edit.on_enter 的第二次 ✓
+        if not logged and ev.isKeyDown() and (ev.scancode() == Scancode.RETURN or ev.scancode() == Scancode.KP_ENTER) and any_focused(enterOk) {
+            if enterSubmitBox.len() > 0 { enterSubmitBox[0]() }
+            return true
+        }
+        return false
+    })
+
+    // ⚠ 界面静止时主循环不重绘 ⇒ 不轮询 ⇒ 异步回信永远消费不到（界面停在"登录中…"✗）
+    //   浮层没有自己的 render 回调 ⇒ 主窗口 timer 每 150ms 轮询一次（没事时完全不动 ✓）
+    func poll_channels() {
             // 统计回信（每帧非阻塞收一次）：到了就把状态条改成"已听 N 首 · 下载 M 首"
             if not stDone[0] {
                 var m = stCh.try_receive()
@@ -767,8 +744,8 @@ export func show(func():void onChanged = null, bool force = false): bool {
                                 statusLbl.set_text((if kind == "register" then "注册成功：" else "登录成功：") + a3.nickname)
                                 if onChanged != null { onChanged() }
                                 _loginOpen = false
-            closing[0] = true
-                                dlg.requestClose()
+                                _stop_tick()
+                                dlg.hide()
                             }
                         } else {
                             statusBar.set_bg_color(ERR_BG)
@@ -827,10 +804,16 @@ export func show(func():void onChanged = null, bool force = false): bool {
                     }
                 }
             }
-            SDL3.dialogFramePaint(r, dw, tbH + dh)
-        })
+    }
+
+    // 轮询器：timer 只做"看一眼 + 有在途任务时保持帧"（空闲时 timer 空转，几乎零开销 ✓）
+    _loginTickCb = func() {
+        poll_channels()
+        if authBusy[0] or avBusy[0] or not stDone[0] { SDL3.markFrameRedraw() }
+    }
+    _loginTimer = parent.addTimer(150, func() { if _loginTickCb != null { _loginTickCb() } })
+
+    dlg.show()
     SDL3.markFrameRedraw()
-    // 返回 runModal 的结果：true = 真的阻塞跑完了；false = 主循环已在跑，只注册了窗口
-    return blocked
 }
 
