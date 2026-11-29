@@ -1,13 +1,21 @@
 // settings_win.leno — 设置对话框（**只画界面**；存哪儿、怎么钳位一律问 settings.leno ✓）
 // ----------------------------------------------------------------------------
-// 骨架照 LenoMusic `dl_settings_win.leno`：
-//   createDialogWindow → dialogTitleBar → setRootAt(root, 0, tb.get_h()) → runModal
-//   ⚠ runModal 在主循环已跑时**立即返回** ⇒ 收尾动作必须写在按钮回调里（别写成 if 判断 ✗）
+// ★ 2026-11-29：从「独立对话框窗口」改成**窗口内浮层**（LenoSDL3 的 OverlayDialog）
+//   为什么换：
+//     · 开第二个 OS 窗口的代价：Alt-Tab 多一条、从托盘点「设置…」时主窗口是隐藏的
+//       还要先 show 出来、Android 上根本拿不到第二个顶层窗口
+//     · 浮层让「外观」页拖蒙版时能**同时看到主窗口**（遮罩只给 60，四周留出 240px）
+//   形态选择：**居中卡片 720×600**，不是铺满 —— 铺满就把要预览的主界面全盖住了 ✗
+//     （720×600 在 1200×800 下左右各露 240px、上下各 100px，够看变化）
+//   由此带来的三点差异（都已处理）：
+//     · 没有 `runModal` ⇒ 更新检查的回信改由**主窗口 timer** 轮询（见 gTickCb）
+//     · 文件对话框的父窗口从 `dlg` 换成 `parent`（浮层不是 Window）
+//     · ✕ / ESC / 点遮罩统一走 `dlg.on_close(...)`（取消语义 = 恢复蒙版预览）
 //
-// 改成 **TabControl 分页**，并加「外观」页可换肤
+// TabControl 分页（不变）
 //   · 常规：并行线程数 / 缓存目录
 //   · 下载：优先格式（互斥 RadioButton）
-//   · 外观：皮肤（粉 / 浅色 / 深色）
+//   · 外观：背景图 + 蒙版
 //   Tab 内子控件用**绝对坐标**（相对内容区左上角），这是 TabControl 的约定 ✓
 import "SDL3" as SDL3
 import "sdl_filedialog" as fdlg
@@ -18,32 +26,49 @@ import threads as th
 import Sys
 import "./ui_kit.leno" as ui
 import strings
-use SDL3.(Event, Renderer, Window, TitleBar, Label, Button, SpinBox, Edit, HBox, VBox, Slider,
-          Scancode, RadioButton, TabControl, CheckBox, LinkButton)
+use SDL3.(Window, OverlayDialog, Label, Button, SpinBox, Edit, HBox, VBox,
+          Slider, RadioButton, TabControl, CheckBox, LinkButton, Timer)
 use cfg.Settings
 
-// 打开设置窗口。onSaved 在"保存成功且已写盘"后回调（调用方据此重读配置 ✓）
+// 更新检查 / 更新下载的**回信轮询器**
+//   独立窗口那版是靠 `runModal` 的 render 回调收信的；浮层没有自己的渲染回调
+//   ⇒ 挂一个主窗口 timer（120ms）轮询 Channel。只有 `vBusy` 时才真正干活 ✓
+//   ⚠ 每次 `show()` 换掉 `gTickCb`，关闭时 stop 掉 —— 否则连开几次会累积一堆 timer ✗
+Timer? gTick = null
+func():void gTickCb = null
+bool gOpen = false            // 防重入（齿轮连点不该叠出两个浮层）
+
+func stop_tick() {
+    gTickCb = null
+    var t = gTick
+    if t != null {
+        t.stop()
+        gTick = null
+    }
+}
+
+// 打开设置浮层。onSaved 在"保存成功且已写盘"后回调（调用方据此重读配置 ✓）
 // tabIcons：三项页签图标（与「常规/下载/外观」对应；"" = 该页不显示图标）
-// ★ 2026-10-31 加两个可选回调（"拖动就能看到窗口变化"）：
-//   onVeil(v)   拖动蒙版滑块时**每一帧**回调 ⇒ 主窗口实时跟着变（预览，不写盘）
-//   onVeilEnd() 取消 / 点 × 关闭时回调 ⇒ 主窗口恢复成磁盘里已保存的值
+// onVeil(v)   拖动蒙版滑块时**每一帧**回调 ⇒ 主窗口实时跟着变（预览，不写盘）
+// onVeilEnd() 取消 / 点 ✕ / ESC / 点遮罩时回调 ⇒ 主窗口恢复成磁盘里已保存的值
 //   （保存走 onSaved，那边本来就会 apply_settings，不需要额外处理 ✓）
-export func show(string defaultCache, Array[string] tabIcons, func(Settings):void onSaved,
+export func show(Window parent, string defaultCache, Array[string] tabIcons,
+                 func(Settings):void onSaved,
                  func(int):void onVeil = null, func():void onVeilEnd = null) {
-    int dw = 620
+    if gOpen { return }        // 已经开着 ⇒ 不叠第二个
+    gOpen = true
+    int dw = 720
     // ★ 2026-10-30：450 → 500 —— 「下载」页多了一行封面开关，
     //   原来 Tab 高 320（内容区仅 320-34=286）连 304 那行提示都被裁掉了 ✗
-    int dh = 560
-    int tbH = SDL3.DIALOG_TB_H
-    var dlg = SDL3.createDialogWindow({title: "设置", w: dw, h: tbH + dh})
-    // 标题栏配色**跟随主题**（bgHeader / txt / accent，见 sdl_titlebar.applyTheme ✓），
-    //   应用侧不再硬编码颜色 —— 想换皮肤只改 appTheme()
-    TitleBar tb = SDL3.dialogTitleBar(dlg, "设置")
-    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 12, spacing: 8})
-    dlg.setRootAt(root, 0, tb.get_h())
+    int dh = 600               // 卡片总高（自绘标题行 40 + 内容区 560，与原独立窗口的内容区一致）
+    // 遮罩很淡（60）⇒ 外观页拖蒙版时能看见主窗口实时变；点遮罩 = 取消 ✓
+    OverlayDialog dlg = SDL3.createOverlayDialog({w: dw, h: dh, title: "设置",
+                                                 title_size: 14, scrim: 60})
+    var root = SDL3.createVBox({x: 0, y: 0, w: dw, h: dh - 40, pad_x: 18, pad_y: 12, spacing: 8})
+    dlg.set_body(root)
+    parent.addOverlayDialog(dlg)
 
     Settings cur = cfg.load()
-    bool closing = false
     int cw = dw - 36                       // 内容区宽度（Tab 内部坐标上限）
 
     // 闭包里改局部变量可能按值捕获 ⇒ 用单元素数组（引用语义 ✓）
@@ -159,11 +184,52 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
         th.start(ver.download_update, base, vUrl[0], vSize[0], vCh, "")
     })
 
-    // ⚠ 模态窗静止时不重绘 ⇒ render 不跑 ⇒ 回信收不到（登录窗踩过）
-    //   有在途任务才要帧，空闲时完全不动作 ✓
-    dlg.addTimer(150, func() {
-        if vBusy[0] { SDL3.markFrameRedraw() }
-    })
+    // ⚠ 浮层静止时不重绘 ⇒ 收不到回信（原来靠 `runModal` 的 render 回调，现在没那层了）
+    //   用主窗口 timer 轮询；只有有在途任务时才请求帧，空闲时只判一个 bool ✓
+    gTickCb = func() {
+        if not vBusy[0] { return }
+        SDL3.markFrameRedraw()
+        var m = vCh.try_receive()
+        if m == null { return }
+        var a = m as Array
+        if a != null and a.len() >= 2 {
+            string tag = _str(a[0])
+            if tag == "upd" {
+                vBusy[0] = false
+                if _str(a[1]) == "1" {
+                    string uv = _str(a[2])
+                    string notes = if a.len() > 4 then _str(a[4]) else ""
+                    vUrl[0] = if a.len() > 5 then _str(a[5]) else ""
+                    vSize[0] = _int(_str(a[3]))
+                    updLbl.set_text("发现新版本 " + uv + "（" + strings.fmt_size(vSize[0]) + "）")
+                    notesLbl.set_text(if notes != "" then notes else "（该版本没有提供更新日志）")
+                    goBtn.set_visible(true)
+                    goBtn.set_enabled(true)
+                } else {
+                    string err = if a.len() > 6 then _str(a[6]) else ""
+                    if err == "" or err == "empty version" {
+                        updLbl.set_text("已经是最新版本 (" + ver.APP_VERSION + ")")
+                    } else {
+                        updLbl.set_text("检查失败：" + err)
+                    }
+                }
+            } else if tag == "dl" {
+                vBusy[0] = false
+                if _str(a[1]) == "1" {
+                    updLbl.set_text("更新完成，正在重启…")
+                    SDL3.markFrameRedraw()
+                    SDL3.quit()          // 退出后 update.bat 完成替换 ✓
+                } else {
+                    updLbl.set_text("更新失败：" + _str(a[2]))
+                    goBtn.set_enabled(true)
+                }
+            }
+        }
+        SDL3.markFrameRedraw()
+    }
+    if gTick == null {
+        gTick = parent.addTimer(120, func() { if gTickCb != null { gTickCb() } })
+    }
 
     // ==================== 页 0：常规 ====================
     tabs.addToPage(0, SDL3.createLabel({text: "并行下载线程数（封面分片 / 多首并行）", font_size: 13}), 0, 20)
@@ -327,7 +393,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     tabs.addToPage(3, SDL3.dialogLabel("凭据文件：" + acc.path(), 11), 0, 174)
 
     // ==================== 底部：提示 + 按钮 ====================
-    Label note = SDL3.dialogLabel("线程数 / 格式 / 皮肤对**下一次**生效（正在下的那批不动）", 11)
+    Label note = SDL3.dialogLabel("线程数 / 格式 / 皮肤对下一次生效（正在下的那批不动）", 11)
     root.add(note, {grow: 0, shrink: 0, basis: 22, align: 0})
     root.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
 
@@ -366,7 +432,8 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     })
 
     pickBtn.on_click(func() {
-        fdlg.showOpenFolderDialog(dlg, func(Array[string] paths, int filter) {
+        // ★ 2026-11-29：浮层不是 Window ⇒ 系统对话框的父窗口用**主窗口**（parent）
+        fdlg.showOpenFolderDialog(parent, func(Array[string] paths, int filter) {
             if paths != null and paths.len() > 0 {
                 cacheEdit.set_text(paths[0])
                 cacheInfo.set_text("当前占用：" + strings.fmt_size(cfg.dir_size(paths[0])))
@@ -391,7 +458,7 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     })
     // 外观：选背景图 / 恢复默认 / 拖蒙版
     bgPick.on_click(func() {
-        fdlg.showOpenFileDialog(dlg, func(Array[string] paths, int filter) {
+        fdlg.showOpenFileDialog(parent, func(Array[string] paths, int filter) {
             if paths != null and paths.len() > 0 {
                 bgEdit.set_text(paths[0])
                 note.set_text("背景图已选：" + paths[0] + "（点「保存」才生效）")
@@ -465,10 +532,8 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
     })
 
     cancelBtn.on_click(func() {
-        closing = true
-        // 取消 ⇒ 把蒙版恢复成磁盘里已保存的值（预览只是"试穿"，不写盘 ✓）
-        if onVeilEnd != null { onVeilEnd() }
-        dlg.requestClose()
+        // 取消 = 与 ✕ / ESC / 点遮罩同一条路（`on_close` 里恢复蒙版预览 + 停轮询）
+        dlg.close()
     })
     okBtn.on_click(func() {
         // ⚠ 从**当前配置起手**再改（读-改-写），别 new 一个空的，否则其它字段被抹成默认 ✗
@@ -497,76 +562,28 @@ export func show(string defaultCache, Array[string] tabIcons, func(Settings):voi
             acc.save(aStore)
         }
         if cfg.save(s) {
-            closing = true
+            // 保存 ⇒ 直接 hide（**不能**走 close()：那会把刚写盘的蒙版又恢复成旧值 ✗）
+            stop_tick()
+            gOpen = false          // 保存这条路不经过 on_close，防重入标记要在这里放行 ✓
             onSaved(s)
-            dlg.requestClose()
+            dlg.hide()
         } else {
             note.set_text("保存失败（目录不可写？）：" + cfg.store_path())
             SDL3.markFrameRedraw()
         }
     })
-    tb.on_close(func() {
-        closing = true
-        // 点 × 等同于取消 ⇒ 蒙版也要恢复 ✓
+
+    // ✕ / ESC / 点遮罩 ⇒ 全部走这里（等价于"取消"：蒙版恢复 + 停轮询 + 允许下次打开）
+    dlg.on_close(func() {
+        stop_tick()
         if onVeilEnd != null { onVeilEnd() }
-        dlg.requestClose()
+        gOpen = false
     })
 
     // 构造时 RadioButton 的初值会回调一次 on_change ⇒ 把提示语复位
-    note.set_text("线程数 / 格式 / 皮肤对**下一次**生效（正在下的那批不动）")
+    note.set_text("线程数 / 格式 / 皮肤对下一次生效（正在下的那批不动）")
 
-    SDL3.runModal(dlg,
-        func(Event ev): bool {
-            if ev.isQuit() { return false }
-            if ev.isWindowClose() { closing = true; return false }
-            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE { closing = true; return false }
-            if closing { return false }
-            return true
-        },
-        func(Renderer r) {
-            // ★ 2026-11-07：更新检查 / 下载的回信（模态窗里只能在这里收）
-            if vBusy[0] {
-                var m = vCh.try_receive()
-                if m != null {
-                    var a = m as Array
-                    if a != null and a.len() >= 2 {
-                        string tag = _str(a[0])
-                        if tag == "upd" {
-                            vBusy[0] = false
-                            if _str(a[1]) == "1" {
-                                string uv = _str(a[2])
-                                string notes = if a.len() > 4 then _str(a[4]) else ""
-                                vUrl[0] = if a.len() > 5 then _str(a[5]) else ""
-                                vSize[0] = _int(_str(a[3]))
-                                updLbl.set_text("发现新版本 " + uv + "（" + strings.fmt_size(vSize[0]) + "）")
-                                notesLbl.set_text(if notes != "" then notes else "（该版本没有提供更新日志）")
-                                goBtn.set_visible(true)
-                                goBtn.set_enabled(true)
-                            } else {
-                                string err = if a.len() > 6 then _str(a[6]) else ""
-                                if err == "" or err == "empty version" {
-                                    updLbl.set_text("已经是最新版本 (" + ver.APP_VERSION + ")")
-                                } else {
-                                    updLbl.set_text("检查失败：" + err)
-                                }
-                            }
-                        } else if tag == "dl" {
-                            vBusy[0] = false
-                            if _str(a[1]) == "1" {
-                                updLbl.set_text("更新完成，正在重启…")
-                                SDL3.markFrameRedraw()
-                                SDL3.quit()          // 退出后 update.bat 完成替换 ✓
-                            } else {
-                                updLbl.set_text("更新失败：" + _str(a[2]))
-                                goBtn.set_enabled(true)
-                            }
-                        }
-                    }
-                    SDL3.markFrameRedraw()
-                }
-            }
-            SDL3.dialogFramePaint(r, dw, tbH + dh)
-        })
+    dlg.show()
     SDL3.markFrameRedraw()
 }
 
