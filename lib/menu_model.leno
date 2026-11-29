@@ -42,16 +42,16 @@ export const int MI_QUIT     = 9
 //   icon  = ui 图标文件名（空串 = 不要图标）
 export func spec(): Array[Dict] {
     return [
-        {"kind": MK_ITEM,  "id": MI_TOGGLE,   "label": "隐藏窗口",   "icon": ""},
+        {"kind": MK_ITEM,  "id": MI_TOGGLE,   "label": "隐藏窗口",   "icon": "d_hide.png"},
         {"kind": MK_ITEM,  "id": MI_PLAY,     "label": "播放 / 暂停", "icon": "d_play.png"},
         {"kind": MK_ITEM,  "id": MI_PREV,     "label": "上一首",     "icon": "d_prev.png"},
         {"kind": MK_ITEM,  "id": MI_NEXT,     "label": "下一首",     "icon": "d_next.png"},
         {"kind": MK_SEP,   "id": 4,           "label": "",           "icon": ""},
-        {"kind": MK_CHECK, "id": MI_LYRIC,    "label": "桌面歌词",   "icon": "d_lyrics.png"},
+        {"kind": MK_CHECK, "id": MI_LYRIC,    "label": "桌面歌词",   "icon": "d_lrc.png"},
         {"kind": MK_SEP,   "id": 6,           "label": "",           "icon": ""},
         {"kind": MK_ITEM,  "id": MI_SETTINGS, "label": "设置…",      "icon": "d_settings.png"},
-        {"kind": MK_ITEM,  "id": MI_ABOUT,    "label": "关于",       "icon": ""},
-        {"kind": MK_ITEM,  "id": MI_QUIT,     "label": "退出",       "icon": ""},
+        {"kind": MK_ITEM,  "id": MI_ABOUT,    "label": "关于",       "icon": "d_info.png"},
+        {"kind": MK_ITEM,  "id": MI_QUIT,     "label": "退出",       "icon": "d_quit.png"},
     ]
 }
 
