@@ -691,8 +691,9 @@ extend pl.Player {
             sg.dur = kuwo.formatduration(_int(r[3]))
             sg.ext = r[4].to_lower()
             sg.sid = r[6]
-            int n = 1 + ((rec.len() + nw.len()) % 16)
-            sg.cover = if n < 10 then "cover0" + _str(n) + ".png" else "cover" + _str(n) + ".png"
+            // ★ 2026-11-29：内置 `cover01..16.png` 已删除 ⇒ 统一用 `bk.jpg` 占位
+            //   （真封面由线程下好后在下面覆盖 ✓）
+            sg.cover = "bk.jpg"
             if r.len() >= 8 and r[7] != "" { sg.cover = r[7] }   // 线程里下好的真封面 ✓
             sg.tag = if r[4].to_lower() == "flac" then "无损" else ""
             if mode == 1 { rec.add(sg) } else { nw.add(sg) }

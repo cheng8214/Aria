@@ -32,7 +32,7 @@ export func fake_lyric(int lines, int secPerLine, int wordMs): string {
     return out
 }
 
-// 造 n 首"测试歌曲"（封面用内置 cover01..16.png，不联网）
+// 造 n 首"测试歌曲"（封面统一用 bk.jpg 占位，不联网）
 export func stress_songs(int n): Array[Song] {
     Array[Song] out = []
     for 0 : n - 1 to i {

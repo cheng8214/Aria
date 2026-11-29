@@ -2869,7 +2869,7 @@ extend pl.Player {
         s.sid = "228908"
         s.title = "晴天"
         s.artist = "周杰伦"
-        s.cover = "cover05.png"
+        s.cover = "bk.jpg"
         nowSong = s
         nowSid = s.sid
         nowTitle.set_text(s.title)

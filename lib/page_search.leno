@@ -949,9 +949,10 @@ extend pl.Player {
             sg.sid = r[6]
             sg.album = r[2]                 // 专辑（卡片副标题 / 歌曲页都要 ✓）
             sg.dur = kuwo.formatduration(_int(r[3]))
-            // 内置封面（酷我搜索不带图）—— ⚠ 必须带 .png，`ui.img()` 只拼目录不补扩展名 ✗
-            int n = 1 + (got.len() % 16)
-            if n < 10 { sg.cover = "cover0" + _str(n) + ".png" } else { sg.cover = "cover" + _str(n) + ".png" }
+            // ★ 2026-11-29：内置 `cover01..16.png` 已删除 ⇒ 无封面时统一用 `bk.jpg`
+            //   （现成资源里唯一够大的图：900×506，裁成方形当封面不糊 ✓）
+            //   `ui.coverPath("")` 那条兜底仍然有效（会落到 `icons/d_music.png` 占位图标）✓
+            sg.cover = "bk.jpg"
             // 封面缓存里已经有这张 ⇒ 直接挂真图（搜索页/歌曲页都不必再等线程 ✓）
             if r[6] != "" {
                 string cf = dirs.join(ui.coverCacheDir(), r[6] + ".jpg")
