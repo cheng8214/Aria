@@ -1,4 +1,4 @@
-﻿// lib/player_core.leno — Player 的窗口骨架与导航（extend）
+// lib/player_core.leno — Player 的窗口骨架与导航（extend）
 //
 // ⚠ 文件名与内容不完全对应：这里**不是**“模型/状态”，而是——
 //     · 入口与背景：run / paint_bg
@@ -27,8 +27,8 @@ import "./player_tick.leno" as ptick
 import "./page_download.leno" as pdl
 use pl.LibraryData
 import "SDL3" as SDL3
-import "sdl_core" as sc            // 只为 ARIA_RESIZE 探针（直接调 SDL_SetWindowSize 复现 resize ✓）
-use sc.sdl3                        // clib 句柄类型（调 SDL_* 必须 use）
+import "sdl_core" as sdcore            // 只为 ARIA_RESIZE 探针（直接调 SDL_SetWindowSize 复现 resize ✓）
+use sdcore.sdl3                        // clib 句柄类型（调 SDL_* 必须 use）
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
           HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
           VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
@@ -375,7 +375,7 @@ extend pl.Player {
             int rh = _int(wh[1])
             int at = if ps.len() >= 2 then _int(ps[1]) else 20
             win.addTimerOnce(at * 200, func() {
-                sc.lib().SDL_SetWindowSize(win.getHandle(), rw, rh)
+                sdcore.lib().SDL_SetWindowSize(win.getHandle(), rw, rh)
                 print("[resize] → " + _str(rw) + "x" + _str(rh) + " 实际=" +
                       _str(_int(win.getSize().w)) + "x" + _str(_int(win.getSize().h)))
             })

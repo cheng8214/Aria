@@ -432,25 +432,25 @@ export var avatar_err = ""
 export func upload_avatar(Account a, string path): int {
     avatar_err = ""
     if a.token == "" { avatar_err = "请先登录"; return 0 }
-    string bytes = ""
+    string raw = ""
     try {
-        bytes = files.read(path)
+        raw = files.read(path)
     } catch e {
         avatar_err = "读不到裁剪结果：" + _str(e)
         print("[account] 读头像文件失败：" + _str(e))
         return 0
     }
-    if bytes.byte_len() < 64 {
-        avatar_err = "图片内容为空（" + _str(bytes.byte_len()) + " 字节）"
+    if raw.byte_len() < 64 {
+        avatar_err = "图片内容为空（" + _str(raw.byte_len()) + " 字节）"
         return 0
     }
-    if bytes.byte_len() > 450000 {
-        avatar_err = "图片太大（" + _str(bytes.byte_len() / 1024) + " KB，上限 450 KB）"
-        print("[account] 头像太大（" + _str(bytes.byte_len()) + " 字节 > 450KB）")
+    if raw.byte_len() > 450000 {
+        avatar_err = "图片太大（" + _str(raw.byte_len() / 1024) + " KB，上限 450 KB）"
+        print("[account] 头像太大（" + _str(raw.byte_len()) + " 字节 > 450KB）")
         return -1
     }
     // ⚠ to_base64 / from_base64 都是**字节串**口径（不是 Array[int]）⇒ 直接传，别再 to_bytes
-    string b64 = strings.to_base64(bytes)
+    string b64 = strings.to_base64(raw)
     Response r = do_post(a.base, "/api/avatar", jsons.encode({data: b64}), a.token)
     if not r.ok() {
         avatar_err = err_text(r)          // 服务端原话（"只支持 PNG / JPG" 之类）
