@@ -35,7 +35,9 @@ use data.Song
 // ⚠ **磁盘格式没变**：`save_jobs` / `load_jobs` 本来写的就是**对象数组**（带字段名，
 //   见 save_jobs 上方那段注释），所以转换只发生在读写两个边界上，
 //   旧的 `downloads.json` 原样能读，不需要迁移。
-enum JobState {
+// ★ 2026-11-29：`export` —— Leno 0.3.0 起跨模块引用非导出类型是**编译错误**。
+//   `Array[dl.Job] dlJobs`（player.leno）与 `dl.JobState.running`（player_core 等）都要跨模块用 ✓
+export enum JobState {
     queued = 0      // 排队
     done = 1        // 已完成
     failed = 2      // 失败
@@ -43,7 +45,7 @@ enum JobState {
     running = 5     // 下载中
 }
 
-struct Job {
+export struct Job {
     string id = ""
     string title = ""
     string artist = ""

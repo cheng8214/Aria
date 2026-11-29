@@ -11,7 +11,9 @@
 //
 // ⚠ 新增特殊页时**先在这里加成员**，别再到业务代码里写裸数字。
 
-enum NavPage {
+// ★ 2026-11-29：`export` —— Leno 0.3.0 起跨模块引用非导出类型是**编译错误**
+//   （模块默认文件私有；player.leno / player_core.leno 都要 `use nav.(NavPage, NavTab)`）
+export enum NavPage {
     search = -1            // 搜索结果（侧栏搜索 / 顶部搜索框）
     downloads = -2         // 下载列表
     artist = -3            // 歌手详情（点卡片上的歌手名进来）
@@ -23,7 +25,7 @@ enum NavPage {
     sharedPlaylist = -12   // 某一张分享歌单的详情
 }
 
-enum NavTab {
+export enum NavTab {
     home = 0       // 首页
     liked = 1      // 我喜欢
     recent = 2     // 最近播放
