@@ -407,7 +407,11 @@ extend pl.Player {
         if barLyBtn.get_w() <= 0.0 { return }
         int st = if not dl_is_on() then 0 else if dl_is_locked() then 2 else 1
         dlUiState = st
-        barLyBtn.set_image(ui.ico(if st == 2 then "w_lock.png" else "w_lyrics.png"))
+        // ★ 2026-11-29（用户："这里怎么还有旧的"）：底栏这颗也是「桌面歌词」开关，
+        //   图标跟着换成 **LRC**（与托盘菜单同一套语义）；锁定态用深色锁。
+        //   为什么用 `d_*` 而不是 `w_*`：开着时按钮底色是主题粉（`C_ACC_SOFT`）
+        //   ⇒ 白色线稿几乎看不见 ✗
+        barLyBtn.set_image(ui.ico(if st == 2 then "d_lock.png" else "d_lrc.png"))
         barLyBtn.set_tip(if st == 0 then "显示桌面歌词"
                          else if st == 1 then "关闭桌面歌词"
                          else "桌面歌词已锁定 · 点一下解锁（鼠标已穿透）")

@@ -2703,7 +2703,9 @@ extend pl.Player {
         //     这里再弹一次会把它的提示盖掉（两个 toast 挤在同一位置 ✗）
         //   ★ 2026-11-19（用户："词按钮太突出、和其他不一致"）：改成**图标按钮**，
         //     和 ♥ / 下载 / 播放列表 完全同一款（白底黑字在四个图标里独一份，视觉重量失衡 ✗）
-        Button dlBtn = lyr_op_btn("w_lyrics.png", "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）", 36)
+        //   ⚠ 用 `d_lrc.png`（深色 LRC）：按钮底色是半透明白（#FFFFFFA6），白色线稿看不见 ✗
+        //      而且 `w_lyrics.png` 已随旧图标一起删除 ⇒ 引用它会加载失败
+        Button dlBtn = lyr_op_btn("d_lrc.png", "桌面歌词：开 / 关（小窗可拖动、可上锁穿透）", 36)
         dlBtn.on_click(func() { toggle_desktop_lyric() })
         ops.add(dlBtn, {grow: 0, shrink: 0, basis: 36, align: 1})
         // 操作行**留在左列底部**（原来在频谱下面，频谱搬走后仍贴列底 ⇒ 位置观感不变 ✓）
