@@ -1927,6 +1927,10 @@ extend pl.Player {
         //   （= 视图宽 − 滚动条宽）。原来写 `content_w() + PAD*2` 正好等于**视图宽**，
         //   竖滚动条一出现、视口就窄了 12px ⇒ 内容永远比视口宽一条滚动条 ⇒ 底部挂着横条 ✗
         //   （只超 12px，横条拇指几乎满宽，看着像"莫名其妙的横条"）
+        //   宽度以框架 `fit_w` 算出来的为准（`get_content_w()` = 视图宽 − 滚动条宽）：
+        //   它是**唯一正确口径**，别自己按窗口宽推算（会多/少一条滚动条，出横条 ✗）
+        //   ⚠ 时序：这个值要等**布局跑完**才更新 ⇒ 调用方必须在"布局已生效"之后再调
+        //     这个函数（见 on_tick 的 resize 分支：等 `sv.get_w()` 到位才重建 ✓）
         float cw = sv.get_content_w()
         if cw <= 0.0 { cw = _float(cardSize.content_w() + pl.PAD * 2) }
         content.set_size(cw, ch)
@@ -2002,14 +2006,31 @@ extend pl.Player {
         //   放在每拍最前面：拖动时最多每 200ms 重建一次，不会卡；松手后最后一拍一定对齐 ✓
         if resizePending {
             int ww = _int(win.getSize().w)
-            resizePending = false                  // 无论是否重建都复位，避免标记悬着 ✓
             if ww > 0 and ww != lastBuildW {
-                rebuild_content()
-                SDL3.markFrameRedraw()
-            } else if lyrOpen {
-                // ★ 2026-11-19：只改**高度**时不会走 rebuild ⇒ 歌词浮层还按旧高度摆
-                //   ⇒ 底部露出一条白（用户实测"放大再还原后错位"✗）⇒ 按新尺寸重建浮层 ✓
-                lyr_refresh()
+                // ★★ 2026-11-29（用户实测"全屏后内容只占左上角、右边一大片背景"）：
+                //   窗口刚变尺寸时，**ScrollView 自己还没被布局到新宽**（布局在渲染阶段跑，
+                //   on_tick 在它之前）⇒ 这里直接 rebuild 的话：
+                //     · `sv.get_content_w()` 还是旧宽 ⇒ content 定窄
+                //     · 卡片列数/卡片宽是按新窗口宽算的 ⇒ 两者不一致，右边空一大片 ✗
+                //   而 `lastBuildW` 一旦更新，就再也不会重建 ⇒ 永远错位。
+                //   ⇒ **等布局把 sv 撑到新宽再重建**（通常晚 1~2 拍）；等太久（10 拍）就强制重建兜底 ✓
+                resizeWait = resizeWait + 1
+                int wantSv = ww - pl.SIDE_W
+                bool laidOut = _int(sv.get_w()) >= wantSv - 2
+                if laidOut or resizeWait > 10 {
+                    resizeWait = 0
+                    resizePending = false
+                    rebuild_content()
+                    SDL3.markFrameRedraw()
+                }
+            } else {
+                resizeWait = 0
+                resizePending = false              // 宽度没变 ⇒ 无需重建，避免标记悬着 ✓
+                if lyrOpen {
+                    // ★ 2026-11-19：只改**高度**时不会走 rebuild ⇒ 歌词浮层还按旧高度摆
+                    //   ⇒ 底部露出一条白（用户实测"放大再还原后错位"✗）⇒ 按新尺寸重建浮层 ✓
+                    lyr_refresh()
+                }
             }
         }
         // ⓪0b 搜索建议：输入停下约 400ms 才发一次请求（同一个词不重复发 ✓）
@@ -2047,6 +2068,37 @@ extend pl.Player {
         if steps == 8 and _env("ARIA_DESKTOP_LYRIC") != null and not dl_is_on() {
             toggle_desktop_lyric()
             print("[dl] 探针：已请求打开桌面歌词 on=" + _str(dl_is_on()))
+        }
+        // ⓪g 设置浮层探针（ARIA_SETTINGS）：
+        //   "1" = 第 8 拍打开（验浮层能开、布局不崩 ✓）
+        //   "2" = 再走「ESC 关 → 第 16 拍重开」：验 gOpen 复位 + timer 停掉后能再开
+        //   ★ 2026-11-29：设置从独立窗口改成窗口内浮层（OverlayDialog）后用的就是这条
+        var seEnv = _env("ARIA_SETTINGS")
+        if seEnv != null {
+            string sev = _str(seEnv)
+            if steps == 8 and (sev == "1" or sev == "2" or sev == "4") {
+                open_settings()
+                print("[settings] 探针：已请求打开设置浮层")
+            }
+            // "4" = 再点「外观」页（验滑块/输入框在新宽度下不挤 ✓）
+            if steps == 12 and sev == "4" {
+                SDL3.testClickAt(win.getID(), 456.0, 168.0)
+                print("[settings] 探针：切到「外观」页")
+            }
+            // "5" = 走**真实点击路径**：点顶栏齿轮（不是直接调 open_settings）——
+            //   验"手动点击能不能开"（程序调用能开 ≠ 点击能开 ✓）
+            if steps == 12 and sev == "5" {
+                SDL3.testClickAt(win.getID(), 1160.0, 56.0)
+                print("[settings] 探针：已点击顶栏齿轮")
+            }
+            if steps == 12 and sev == "2" {
+                SDL3.testKeyDown(win.getID(), 41)     // 41 = Scancode.ESCAPE
+                print("[settings] 探针：已注入 ESC（应关闭浮层）")
+            }
+            if steps == 16 and sev == "2" {
+                open_settings()                       // 再开：gOpen 若没复位这里会被拦住 ✗
+                print("[settings] 探针：再次打开设置浮层")
+            }
         }
         // ⓪f-2 关闭探针（ARIA_DESKTOP_LYRIC=2）：第 18 拍再点一次，验证关窗路径不崩 ✓
         if steps == 18 and _str(_env("ARIA_DESKTOP_LYRIC")) == "2" and dl_is_on() {
