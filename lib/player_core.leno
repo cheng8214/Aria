@@ -27,6 +27,8 @@ import "./player_tick.leno" as ptick
 import "./page_download.leno" as pdl
 use pl.LibraryData
 import "SDL3" as SDL3
+import "sdl_core" as sc            // 只为 ARIA_RESIZE 探针（直接调 SDL_SetWindowSize 复现 resize ✓）
+use sc.sdl3                        // clib 句柄类型（调 SDL_* 必须 use）
 use SDL3.(Event, Renderer, Window, TitleBar, Button, Label, Edit, Card, ImageView, Table,
           HBox, VBox, AnchorBox, ScrollView, ProgressBar, Slider, Color, Theme, ComboBox,
           VirtualGrid, Canvas, Font, Widget, TabControl, Panel)
@@ -363,6 +365,22 @@ extend pl.Player {
     win.set_layout_cb(func(int lw, int lh) {
         if lw > 0 and lw != lastBuildW { resizePending = true }
     })
+    // [自测] ARIA_RESIZE="1600x900@25"：第 25 拍把窗口改成该尺寸 —— 无头里复现 resize 相关布局问题 ✓
+    var rz = _env("ARIA_RESIZE")
+    if rz != null {
+        var ps = _str(rz).split("@")
+        var wh = ps[0].split("x")
+        if wh.len() >= 2 {
+            int rw = _int(wh[0])
+            int rh = _int(wh[1])
+            int at = if ps.len() >= 2 then _int(ps[1]) else 20
+            win.addTimerOnce(at * 200, func() {
+                sc.lib().SDL_SetWindowSize(win.getHandle(), rw, rh)
+                print("[resize] → " + _str(rw) + "x" + _str(rh) + " 实际=" +
+                      _str(_int(win.getSize().w)) + "x" + _str(_int(win.getSize().h)))
+            })
+        }
+    }
     win.run(func(Event ev): bool { return on_event(ev) },
                 func(Renderer r) { paint_bg(r) })
         save_user_state()         // ★ 退出前落盘：音量 / 队列 / 当前曲目 / 进度
