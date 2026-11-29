@@ -1,4 +1,4 @@
-﻿// lib/player_tick.leno — Player 的运行时方法与杂项（extend）
+// lib/player_tick.leno — Player 的运行时方法与杂项（extend）
 //
 // ⚠ 文件名与内容**不完全对应**（历史原因：当初按体量切分，不是按职责）。本文件实际包含：
 //     · 播放队列：add_to_queue / queue_clear / queue_remove / toggle_queue / build_queue_rows
@@ -159,7 +159,8 @@ extend pl.Player {
                                   func() { toggle_vol() })
         } else {
             volRoot.set_visible(false)
-            win.clear_modal()
+            // ★ 按**控件**撤模态：无参 clear_modal() 清的是**栈顶**，若此时设置浮层在上面会被误撤 ✗
+            win.clear_modal_of(volRoot)
             win.clear_click_outside()
         }
         SDL3.markFrameRedraw()
@@ -181,7 +182,9 @@ extend pl.Player {
             volOpen = false
             volRoot.set_visible(false)
         }
-        win.clear_modal()
+        // ★ 2026-11-29：按控件撤（无参版清栈顶 —— 对话框在上面时会被误撤 ⇒ 还在显示却点得动 ✗）
+        win.clear_modal_of(qRoot)
+        win.clear_modal_of(volRoot)
         win.clear_click_outside()      // 收起时一并撤掉"点外面"回调（否则下次点击会误触发 ✓）
         SDL3.markFrameRedraw()
     }
@@ -205,7 +208,7 @@ extend pl.Player {
         if qOpen {
             win.set_modal(qRoot, qRoot.get_x(), qRoot.get_y(), qRoot.get_w(), qRoot.get_h())
         } else {
-            win.clear_modal()
+            win.clear_modal_of(qRoot)      // 按控件撤（见 close_overlays 的说明 ✓）
         }
         SDL3.markFrameRedraw()
     }
@@ -2041,10 +2044,18 @@ extend pl.Player {
         // ⓪b 悬停注入（ARIA_HOVERAT=N）：鼠标停在表格第 1 行上，验证**行级 tip**（大小/格式/路径）
         //   提示气泡有延迟（默认 500ms）⇒ 截图要在这之后再拍 ✓
         // [自测] ARIA_QUEUE=1：第 12 拍把推荐列表塞进队列并打开播放列表浮层（验滚动条可见性 ✓）
+        //        ARIA_QUEUE=2：再多走两步 —— 第 20 拍注入 ESC、第 24 拍报状态（验 ESC 关浮层 ✓）
         if steps == 12 and _env("ARIA_QUEUE") != null {
             if queue.len() == 0 { for recSongs to one { queue.add(one) } }
             if not qOpen { toggle_queue() }
             print("[q] 队列=" + _str(queue.len()) + " 浮层=" + _str(qOpen))
+        }
+        if steps == 20 and _str(_env("ARIA_QUEUE")) == "2" and qOpen {
+            SDL3.testKeyDown(win.getID(), 41)          // 41 = Scancode.ESCAPE
+            print("[q] 已注入 ESC")
+        }
+        if steps == 24 and _str(_env("ARIA_QUEUE")) == "2" {
+            print("[q] ESC 之后 浮层=" + _str(qOpen) + "（期望 false ✓）")
         }
         // ⓪f 桌面歌词探针（ARIA_DESKTOP_LYRIC=1）：第 8 拍自动打开（验窗能建、不崩 ✓）
         // ★ 2026-11-17：**截图探针要自己请求一帧** —— `ARIA_SHOT` 走的是渲染叠加层，
@@ -3074,6 +3085,15 @@ extend pl.Player {
 
     // ==================== 事件 ====================
     func on_event(Event ev): bool {
+        // ★ 2026-11-29：**ESC 关浮层**（与设置对话框保持一致 ✓）
+        //   两个 popover 原来只支持"点外面 / 再点按钮"关闭，键盘用户没法收 ——
+        //   对话框能 ESC 关、浮层不能，属于体验不一致。
+        //   ⚠ 对话框开着时框架只把键事件发给**模态栈顶**那个控件 ⇒ 这里根本收不到 ESC，
+        //     不会出现"一次 ESC 把对话框和浮层一起关掉" ✓
+        if ev.isKeyDown() and ev.scancode() == SDL3.Scancode.ESCAPE {
+            if qOpen { toggle_queue(); return true }
+            if volOpen { toggle_vol(); return true }
+        }
         // 窗口缩放 ⇒ 标记一下，交给 on_tick 在尺寸稳定后重建（拖动时每拍最多一次 ✓）
         //   ⚠ 原来这里只处理**卡片页**（`hasTable == false` 且列数变了）：
         //     表格/歌曲页的宽和列宽都是**按当时窗口宽算死的**，resize 后没人重算 ⇒
