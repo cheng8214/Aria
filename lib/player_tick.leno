@@ -2005,33 +2005,14 @@ extend pl.Player {
         // ⓪0 窗口缩放：宽度真变了才重建（表格宽/列宽都是按宽度算死的，必须重建才归位 ✓）
         //   放在每拍最前面：拖动时最多每 200ms 重建一次，不会卡；松手后最后一拍一定对齐 ✓
         if resizePending {
-            int ww = _int(win.getSize().w)
-            if ww > 0 and ww != lastBuildW {
-                // ★★ 2026-11-29（用户实测"全屏后内容只占左上角、右边一大片背景"）：
-                //   窗口刚变尺寸时，**ScrollView 自己还没被布局到新宽**（布局在渲染阶段跑，
-                //   on_tick 在它之前）⇒ 这里直接 rebuild 的话：
-                //     · `sv.get_content_w()` 还是旧宽 ⇒ content 定窄
-                //     · 卡片列数/卡片宽是按新窗口宽算的 ⇒ 两者不一致，右边空一大片 ✗
-                //   而 `lastBuildW` 一旦更新，就再也不会重建 ⇒ 永远错位。
-                //   ⇒ **等布局把 sv 撑到新宽再重建**（通常晚 1~2 拍）；等太久（10 拍）就强制重建兜底 ✓
-                resizeWait = resizeWait + 1
-                int wantSv = ww - pl.SIDE_W
-                bool laidOut = _int(sv.get_w()) >= wantSv - 2
-                if laidOut or resizeWait > 10 {
-                    resizeWait = 0
-                    resizePending = false
-                    rebuild_content()
-                    SDL3.markFrameRedraw()
-                }
-            } else {
-                resizeWait = 0
-                resizePending = false              // 宽度没变 ⇒ 无需重建，避免标记悬着 ✓
-                if lyrOpen {
-                    // ★ 2026-11-19：只改**高度**时不会走 rebuild ⇒ 歌词浮层还按旧高度摆
-                    //   ⇒ 底部露出一条白（用户实测"放大再还原后错位"✗）⇒ 按新尺寸重建浮层 ✓
-                    lyr_refresh()
-                }
-            }
+            // ★★ 2026-11-29（用户实测"全屏后内容只占左上角、右边一大片背景"）：
+            //   这个标记现在由**框架的布局完成回调**置位（见 run() 里的 set_layout_cb）——
+            //   也就是说，走到这里时布局**已经**按新尺寸排过 ⇒ `sv.get_content_w()`
+            //   一定是新宽（以前在自己 tick 里直接重建，读到的是上一帧的旧宽 ✗）
+            resizePending = false
+            // 歌词浮层开着时，rebuild_content 内部只刷浮层、底层页面不动（见其开头分支 ✓）
+            rebuild_content()
+            SDL3.markFrameRedraw()
         }
         // ⓪0b 搜索建议：输入停下约 400ms 才发一次请求（同一个词不重复发 ✓）
         if sugAt > 0 and steps >= sugAt {

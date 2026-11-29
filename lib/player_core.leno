@@ -356,6 +356,13 @@ extend pl.Player {
     //   900ms = 主窗口 + 登录窗（未登录时）先出现，歌词窗别抢在最前面 ✓
     win.addTimerOnce(900, func() { dl_auto_open() })
 
+    // ★ 2026-11-29：注册**布局完成回调**（框架新增，见 sdl_window 的 set_layout_cb）——
+    //   窗口尺寸变化、且布局已按新尺寸排完之后才通知；这里只置标记，
+    //   下一拍 `rebuild_content()` 时 `sv.get_content_w()` 一定已是新宽 ✓
+    //   （以前是在自己 tick 里"猜"布局到没到：读 `sv.get_w()` 等好几拍，属于跟时序赛跑 ✗）
+    win.set_layout_cb(func(int lw, int lh) {
+        if lw > 0 and lw != lastBuildW { resizePending = true }
+    })
     win.run(func(Event ev): bool { return on_event(ev) },
                 func(Renderer r) { paint_bg(r) })
         save_user_state()         // ★ 退出前落盘：音量 / 队列 / 当前曲目 / 进度

@@ -1,4 +1,4 @@
-// lib/player.leno — Aria 主界面（Player）的状态与行为
+﻿// lib/player.leno — Aria 主界面（Player）的状态与行为
 //
 // 2026-11-02：从 aria.leno 原样搬出（6212 行的 struct Player 占据 ~6000 行）。
 //   搬出后 aria.leno 只剩注释头 + import + main，后续按职责把方法继续拆到
@@ -325,9 +325,6 @@ export struct Player {
     // 窗口缩放处理：resize 事件只置标记，on_tick 里比宽度、真变了才重建
     int lastBuildW = 0                 // 上次重建时的窗口宽（见 rebuild_content ✓）
     bool resizePending = false
-    // ★ 2026-11-29：resize 后要**等布局把 ScrollView 撑到新宽**再重建（否则读到旧视口宽 ⇒ 内容定窄）
-    //   这个计数是兜底：布局迟迟不生效（或被别的逻辑挡住）时最多等 10 拍就强制重建 ✓
-    int resizeWait = 0
     // ----- 「搜索结果」入口 + 上次搜索的快照（切页后还能点回来 ✓）-----
     Button searchBtn
     // ----- 侧栏顶部「账号」入口（★ 2026-11-03）-----
