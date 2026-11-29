@@ -8,6 +8,7 @@
 import "SDL3" as SDL3
 import "../music_data.leno" as data
 import dirs
+import files
 import Sys
 import strings
 use SDL3.(Label, Theme, Color, LinkButton)
@@ -30,7 +31,14 @@ export func ico(string name): string {
 export func coverPath(string c): string {
     if c == "" { return ico("d_music.png") }
     if strings.has(c, "/") or strings.has(c, "\\") { return c }
-    return img(c)
+    // ★ 2026-11-29（用户实测"卡片上一块白框，不是该用音乐图标吗"）：
+    //   内置文件名**可能已经不存在**了 —— 例：`images/cover01..16.png` 删掉了，
+    //   而本地 `library.json` / 歌单快照里还存着旧文件名 ⇒ 拼出来的路径指向不存在的文件
+    //   ⇒ ImageView 加载失败、只剩底色 ⇒ 卡片上就是一块白框 ✗
+    //   ⇒ 文件不在就退回**占位图标**（音符），与"没有封面"的语义一致 ✓
+    string p = img(c)
+    if not files.exists(p) { return ico("d_music.png") }
+    return p
 }
 
 // 右击菜单项（照 文件管理器的 ctxItem：菜单项带图标 ✓）
