@@ -2977,9 +2977,20 @@ extend pl.Player {
                 int wAt = _int(w0[0])
                 if steps == wAt {
                     wheelSteps.remove(0)
-                    SDL3.testWheelAt(win.getID(), 620.0, 420.0, _float(w0[1]))
-                    print("[wheel] 第 " + _str(wAt) + " 拍注入滚轮 dy=" + w0[1] +
-                          "（当前 " + _str(netSongs.len()) + " 行）")
+                    // 注入坐标：默认是搜索结果表的位置；ARIA_WHEELXY="x,y" 可指定
+                    //   （验"嵌套滚动区"时必须能指到列表上，如广场的热门下载 ✓）
+                    float wxx = 620.0, wyy = 420.0
+                    var wxy = _env("ARIA_WHEELXY")
+                    if wxy != null {
+                        var wxyParts = strings.split(_str(wxy), ",")
+                        if wxyParts.len() >= 2 {
+                            wxx = _float(_str(wxyParts[0]))
+                            wyy = _float(_str(wxyParts[1]))
+                        }
+                    }
+                    SDL3.testWheelAt(win.getID(), wxx, wyy, _float(w0[1]))
+                    print("[wheel] 第 " + _str(wAt) + " 拍在 (" + _str(_int(wxx)) + "," + _str(_int(wyy)) +
+                          ") 注入滚轮 dy=" + w0[1] + "（当前 " + _str(netSongs.len()) + " 行）")
                 }
             }
         }
