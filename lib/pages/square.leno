@@ -67,7 +67,6 @@ export struct SquareCtx {
 const float CARD_W_SHARED = 132.0      // 分享歌单卡片的定宽（104 封面 + 文字边距）
 
 const int HOT_PER = 3                  // 实时热播右侧一屏几张
-const int DOWN_ROWS = 5                // 热门下载每列几条（两列共 10）
 
 // 整页
 export func build_page(SquareCtx c): VBox {
@@ -263,11 +262,11 @@ func down_panel(SquareCtx c, float w): VBox {
         return p
     }
 
-    float colW = (w - 36.0 - 18.0) / 2.0
-    HBox cols = SDL3.createHBox({x: 0, y: 0, w: w - 36.0, h: 210, pad_x: 0, pad_y: 0, spacing: 18})
-    cols.add(down_col(rows, 0, colW, c), {grow: 0, shrink: 0, basis: colW, align: 0})
-    cols.add(down_col(rows, DOWN_ROWS, colW, c), {grow: 0, shrink: 0, basis: colW, align: 0})
-    p.add(cols, {grow: 0, shrink: 0, basis: 210, align: 3})
+    // ★ 2026-12-01：改成**单列铺满**（原来两列各占半宽）。
+    //   服务端只回 5 条时右列全空；而且行宽仅 (half-54)/2 ≈ 188 ⇒ 标题只剩 ~98px、
+    //   下载次数挤在行中间（用户截图「见过你1（…）」）。
+    //   单列 + ScrollView：行宽铺满面板，次数固定在右边缘；超过 5 条照常滚动 ✓
+    p.add(down_col(rows, w - 36.0, c), {grow: 0, shrink: 0, basis: 210, align: 3})
     return p
 }
 
@@ -278,17 +277,15 @@ func down_panel(SquareCtx c, float w): VBox {
 //   ⇒ 换成框架里行控件**本来就该用的** Card：自带 hover_color / 圆角 / 整卡点击
 //     （`content_click_through: true` 让点击穿透内容到卡片自身），外面套 ScrollView 获得滚动 ✓
 
-func down_col(Array[Array[string]] rows, int off, float w, SquareCtx c): ScrollView {
+func down_col(Array[Array[string]] rows, float w, SquareCtx c): ScrollView {
     // 内容留 10px 给滚动条（bar_w 6 + 余量），否则最右那列数字会被压在条下面 ✗
     float iw = w - 10.0
     ScrollView sv = SDL3.createScrollView({x: 0, y: 0, w: w, h: 210, smooth: true,
                                            bg_color: TRANS, border: false, bar_w: 6.0,
                                            bar_color: #C9A9B880, bar_hover_color: #B98FA0B0})
     VBox col = SDL3.createVBox({x: 0, y: 0, w: iw, h: 30, pad_x: 0, pad_y: 0, spacing: 2})
-    for 0 : DOWN_ROWS - 1 to k {
-        int ri = off + k
-        if ri >= rows.len() { break }
-        col.add(down_row(rows[ri], ri, iw, c), {grow: 0, shrink: 0, basis: 38, align: 3})
+    for 0 : rows.len() - 1 to k {
+        col.add(down_row(rows[k], k, iw, c), {grow: 0, shrink: 0, basis: 38, align: 3})
     }
     sv.set_content(col)
     return sv
@@ -314,8 +311,11 @@ func down_row(Array[string] row, int ri, float w, SquareCtx c): Card {
     txt.add(ui.lblFit(row_artist(row), 9.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 12, align: 3})
     r.add(txt, {grow: 1, shrink: 1, align: 1})
     Label cnt = ui.lbl(row_n(row), 10.5, TXT_DIM, false)
-    cnt.set_align(2)                        // 次数右对齐（Card 的 align 只管交叉轴 ⇒ 文字对齐要单独设 ✓）
-    r.add(cnt, {grow: 0, shrink: 0, basis: 40, align: 1})
+    // ⚠ 别用「basis: 40 + cnt.set_align(2)」：Label 的 RIGHT 是把 `x` 当**右锚点**
+    //   （见 sdl_label.render），而布局给的是槽位**左端** ⇒ 数字画在 40px 槽的左侧，
+    //   右边平白多出 30+px 空白（用户截图「次数后面还有这么多空的」）。
+    //   让数字按自然宽、靠 txt 的 grow 吃掉剩余空间 ⇒ 它自然贴到行的右边缘 ✓
+    r.add(cnt, {grow: 0, shrink: 0, align: 1})
     card.set_content(r)
     Array[string] r0 = row
     func(Array[string]):void pr = c.onPlayRow
