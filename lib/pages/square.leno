@@ -148,8 +148,9 @@ func hot_panel(SquareCtx c, float w): VBox {
     // 文字区：歌名 / 歌手 / 两个小胶囊 / 播放按钮
     VBox meta = SDL3.createVBox({x: 0, y: 0, w: 240, h: 160, pad_x: 0, pad_y: 6, spacing: 6})
     meta.add(ui.lbl("正在热播", 11, ACCENT, false), {grow: 0, shrink: 0, basis: 18, align: 0})
-    meta.add(ui.lblFit(row_title(lead), 21, TXT, true), {grow: 0, shrink: 0, basis: 32, align: 0})
-    meta.add(ui.lblFit(row_artist(lead), 12, TXT_MID, false), {grow: 0, shrink: 0, basis: 20, align: 0})
+    // ★ align: 3（撑满 240）才能让 lblFit 的 truncate 真的按框裁 —— align: 0 时 _w=0，长标题会画出卡片 ✗
+    meta.add(ui.lblFit(row_title(lead), 21, TXT, true), {grow: 0, shrink: 0, basis: 32, align: 3})
+    meta.add(ui.lblFit(row_artist(lead), 12, TXT_MID, false), {grow: 0, shrink: 0, basis: 20, align: 3})
     HBox chips = SDL3.createHBox({x: 0, y: 0, w: 240, h: 22, pad_x: 0, pad_y: 0, spacing: 6})
     chips.add(chip("播放 " + row_n(lead) + " 次", 78.0), {grow: 0, shrink: 0, basis: 78, align: 1})
     chips.add(chip("音源 " + row_source(lead), 78.0), {grow: 0, shrink: 0, basis: 78, align: 1})
@@ -305,8 +306,12 @@ func down_row(Array[string] row, int ri, float w, SquareCtx c): Card {
     Label num = ui.lbl(if ri + 1 < 10 then "0" + _str(ri + 1) else _str(ri + 1), 11.5, nc, ri < 3)
     r.add(num, {grow: 0, shrink: 0, basis: 22, align: 1})
     VBox txt = SDL3.createVBox({x: 0, y: 0, w: w - 90.0, h: 26, pad_x: 0, pad_y: 0, spacing: 0})
-    txt.add(ui.lblFit(row_title(row), 12, TXT, false), {grow: 0, shrink: 0, basis: 14, align: 0})
-    txt.add(ui.lblFit(row_artist(row), 9.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 12, align: 0})
+    // ★ 2026-12-01 修「下载次数和歌名重叠」：
+    //   VBox 里 `align: 0` 不撑宽（见 sdl_layout 的 align==3 / grow 才 cw=innerW），
+    //   Label 的 _w 一直是 0 ⇒ `truncate: 1` 的硬边界不生效、整段标题画到框外，
+    //   直接盖住右边的次数（用户截图：「见过你1（…）」）。改成 align: 3 撑满 98px 再截断 ✓
+    txt.add(ui.lblFit(row_title(row), 12, TXT, false), {grow: 0, shrink: 0, basis: 14, align: 3})
+    txt.add(ui.lblFit(row_artist(row), 9.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 12, align: 3})
     r.add(txt, {grow: 1, shrink: 1, align: 1})
     Label cnt = ui.lbl(row_n(row), 10.5, TXT_DIM, false)
     cnt.set_align(2)                        // 次数右对齐（Card 的 align 只管交叉轴 ⇒ 文字对齐要单独设 ✓）
