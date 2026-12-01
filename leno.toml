@@ -5,7 +5,7 @@
 #   都在用）—— 那些包缺版本校验 ⇒ 换台机器跑旧运行时会等到具体调用点才报「没有方法」。
 [package]
 name = "Aria"
-version = "0.1.0"
+version = "0.1.7"
 
 [requires]
 # 窗口 / 控件 / 文件对话框（Table.source_row 等新接口自 0.1.1 起）

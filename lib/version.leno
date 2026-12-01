@@ -25,7 +25,7 @@ use net.HttpClient
 use net.Response
 
 // 当前版本（每次发版改这里；服务端 client/version.json 里的 version 与它比较）
-export const string APP_VERSION = "0.1.6"
+export const string APP_VERSION = "0.1.7"
 
 // 版本比较：a > b → 1，a < b → -1，相等 → 0
 //   "0.1.10" > "0.1.9" 也能正确判断（按段转数字比，不是字符串比 ✓）
