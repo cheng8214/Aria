@@ -11,7 +11,7 @@
 // ⚠ token 明文落盘 —— 桌面端没接系统钥匙串，这是**已知取舍**。
 //   要更稳妥可以接 DPAPI（Windows）/ libsecret（Linux），留作后续 ✓
 //
-// 服务端：server/server.leno（LenoHTTP + SQLite），接口见那边的注释
+// 服务端：独立仓库 lenoAriaServer（LenoHTTP + SQLite），接口见那边的注释
 import jsons
 import files
 import dirs

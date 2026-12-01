@@ -16,7 +16,7 @@ LenoWeb      = ">=1.0.0"
 LenoSys      = ">=0.1.0"
 # 登录摘要 / 随机（auth、token）
 LenoCrypto   = ">=1.1.0"
-# 本地 HTTP 服务（server/ 下的接口）
+# 本地 HTTP 服务（服务端已拆到独立仓库 lenoAriaServer）
 LenoHTTP     = ">=0.2.9"
 # 播放核心（Music 包的 audio / Sound）
 LenoMusic    = ">=2.0.0"
