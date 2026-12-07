@@ -752,6 +752,8 @@ Song nowSong
     int click3At = 0
     string click3Raw = ""
     int lyricAt = 0           // >0 ⇒ 第 N 拍切到歌词页（只切页，不碰播放 ✓）
+    // ARIA_TABAT=N：第 N 拍注入一次 Tab（验"空焦点时 Tab 落到搜索框" ✓ 2026-12-07）
+    int tabAt = 0
     // ARIA_WHEEL="at:dy,..."：第 N 拍在结果表上注入滚轮（验"滚到底自动续页"✓）
     Array[string] wheelSteps = []
 

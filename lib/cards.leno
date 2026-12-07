@@ -239,6 +239,7 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
         // 闭包按**值**捕获 `sg`（实验证实：函数返回后很久再触发，读到的仍是这一首）
         Song s4c = sg
         pb.on_click(func() { h.onAddPl(s4c) })
+        pb.set_focusable(false)      // 同上：卡片图标钮不进焦点链
         acts.add(pb, {grow: 0, shrink: 0, basis: btn, align: 1})
     }
 
@@ -261,11 +262,20 @@ export func wide_card(Song sg, int cw, bool showDel, CardSize cs, CardHooks h,
                                        tip: delTip})
         Song s6 = sg
         xb.on_click(func() { h.onDelete(s6) })
+        xb.set_focusable(false)      // 同上：卡片图标钮不进焦点链
         acts.add(xb, {grow: 0, shrink: 0, basis: btn, align: 1})
     }
 
     tv.add(acts, {grow: 0, shrink: 0, basis: btn, align: 3})
     row.add(tv, {grow: 1, shrink: 1, align: 1})
+
+    // ★ 2026-12-07：卡片上的图标钮**不进焦点链**。
+    //   为什么：Aria 首页光卡片就 ~22 张 × 4 颗 = 上百个停靠点，且顺序是"注册顺序"不是视觉顺序；
+    //   纯键盘用户按 Tab 会一路走过这些"只能用鼠标点"的小图标 ⇒ 链等于废的。
+    //   真正的键盘入口由 `on_event` 接：空焦点时 Tab 落到搜索框（见 player_tick 的 on_event ✓）
+    lb.set_focusable(false)
+    ab.set_focusable(false)
+    db.set_focusable(false)
 
     // 登记（由调用方决定记不记）
     if h.onTrack != null { h.onTrack(sg, lb, iv) }

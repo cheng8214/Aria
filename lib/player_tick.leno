@@ -2227,6 +2227,17 @@ extend pl.Player {
             }
         }
 
+        // ARIA_TABAT=N：第 N 拍注入一次 Tab —— 验"空焦点时 Tab 落到搜索框"（2026-12-07）
+        //   断言口径：焦点链是否**真的**拿到了搜索框（`win.has_focus()` 会同时查"还在不在链里"）
+        if tabAt > 0 and steps == tabAt {
+            tabAt = 0
+            print("[tab] 注入前 has_focus=" + _str(win.has_focus()))
+            SDL3.testKeyDown(win.getID(), SDL3.Scancode.TAB)
+            win.addTimerOnce(150, func() {
+                print("[tab] 注入后 has_focus=" + _str(win.has_focus()) +
+                      " search.is_focused=" + _str(search.is_focused()))
+            })
+        }
         // ARIA_CLICK3=x,y + ARIA_CLICK3_AT=N：第三段点击
         if click3At > 0 and steps == click3At {
             click3At = 0
@@ -3115,6 +3126,15 @@ extend pl.Player {
 
     // ==================== 事件 ====================
     func on_event(Event ev): bool {
+        // ★ 2026-12-07：**Tab 起步落到搜索框**（纯键盘用户的入口）。
+        //   框架语义（2026-11-04 定的）：空焦点时 Tab **不消费**、放行给应用自己处理
+        //   ⇒ 这里接手，把焦点交给搜索框，而不是让框架丢给"注册顺序第一颗"控件。
+        //   为什么不改成框架的"Tab 落链首"：Aria 首页光卡片图标钮就上百颗，链首毫无意义 ✓
+        //   （卡片上的 ♥/＋/＋歌单/⬇ 已 `set_focusable(false)`，见 lib/cards.leno）
+        if ev.isKeyDown() and ev.scancode() == SDL3.Scancode.TAB and not win.has_focus() {
+            win.focus_widget(search)
+            return true
+        }
         // ★ 2026-11-29：**ESC 关浮层**（与设置对话框保持一致 ✓）
         //   两个 popover 原来只支持"点外面 / 再点按钮"关闭，键盘用户没法收 ——
         //   对话框能 ESC 关、浮层不能，属于体验不一致。
@@ -3387,6 +3407,8 @@ extend pl.Player {
         if c3 != null { click3Raw = _str(c3) }
         var c3a = _env("ARIA_CLICK3_AT")
         if c3a != null { click3At = _int(_str(c3a)) }
+        var ta = _env("ARIA_TABAT")
+        if ta != null { tabAt = _int(_str(ta)) }
         var ss = _env("ARIA_SONGSTRESS")
         if ss != null { songStressLeft = _int(_str(ss)) }
         var st = _env("ARIA_STRESS")
