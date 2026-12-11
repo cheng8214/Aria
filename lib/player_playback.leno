@@ -140,14 +140,18 @@ extend pl.Player {
         Song sg = new Song()
         sg.sid = sid
         if sep >= 0 {
-            sg.title = strings.byte_slice(disp, 0, sep - 1)
+            sg.title = data.clean_text(strings.byte_slice(disp, 0, sep - 1))
             // ★ 2026-10-31 修：`sep` 是 `byte_find` 给的**字节**位置，右端点必须用
             //   `byte_len()`；原来写 `disp.len()`（**字符数**）⇒ "晴天 — 周杰伦" 的字符数 7
             //   远小于字节数 18 ⇒ 歌手名被截掉大半（只在显示上，播放靠 sid 所以没人发现 ✗）
             //   口径说明见 docs/语言与框架问题 L4：len()=字符、byte_len()=字节 ✓
-            sg.artist = strings.byte_slice(disp, sep + 3, disp.byte_len() - 1)
+            // ★ 2026-12-11 修（用户实测：歌手名前冒出一个怪字符）：分隔符 " — " 是 **5 字节**
+            //   （空格 1 + 破折号 U+2014 编码 E2 80 94 共 3 + 空格 1）。原来写 `sep + 3`，
+            //   正好落在破折号**第三个字节 0x94** 上 ⇒ 歌手名以半个 UTF-8 序列开头，
+            //   字体渲染成 "�" 那个豆腐块（截图里就是它）✗ ⇒ 必须 `sep + 5`。
+            sg.artist = data.clean_text(strings.byte_slice(disp, sep + 5, disp.byte_len() - 1))
         } else {
-            sg.title = disp
+            sg.title = data.clean_text(disp)
         }
         play_song(sg)
     }

@@ -266,10 +266,24 @@ export func rank_card(Array[string] c, int idx, func(int):void onOpen, func(stri
     if lead != "" and onTrackCover != null { onTrackCover(cb, lead) }
     // 封面中央叠播放标记：半透明黑圆 + 白色三角
     //   ⚠ 只用 w_play.png 的白色三角看不清（浅色封面上直接消失）⇒ 必须垫黑底 ✓
+    //   ★ 2026-12-11（用户实测：点这个三角"没作用"）：它原来只是**装饰** ——
+    //     盖在封面 Button 上面的 Canvas/ImageView 会吃掉点击 ⇒ 点在三角上既不进榜也不播放 ✗
+    //     既然画的是播放键，就让它真的播：**点它 = 播放该榜第一首**（点封面其它地方仍进完整榜单）✓
+    string topSid = ""
+    string topTxt = ""
+    if c.len() > 3 {
+        var pcs0 = st.split(c[3], "\u001F")
+        if pcs0.len() > 1 { topSid = pcs0[0]; topTxt = pcs0[1] }
+    }
     AnchorBox cwrap = SDL3.createAnchorBox({x: 0, y: 0, w: 100, h: 100})
     cwrap.add(cb, {left: 0, top: 0, w: 100, h: 100})
     Canvas pbg = SDL3.createCanvas({x: 0, y: 0, w: 44, h: 44, pad: 0,
                                     bg_color: TRANS, border: false})
+    pbg.on_click(func(float cx2, float cy2, int btn2) {
+        if btn2 != 1 { return }
+        if topSid != "" and onPlayItem != null { onPlayItem(topSid, topTxt) }
+        else if onOpen != null { onOpen(ci) }
+    })
     pbg.on_draw(func(Renderer rr, float ox, float oy, float cw2, float ch2) {
         float d = 44.0
         if d > cw2 { d = cw2 }
@@ -280,9 +294,13 @@ export func rank_card(Array[string] c, int idx, func(int):void onOpen, func(stri
         rr.fillRoundedRect(bx0, by0, d, d, d / 2.0)
     })
     cwrap.add(pbg, {left: 28, top: 28, w: 44, h: 44})
-    cwrap.add(SDL3.createImageView({w: 26, h: 26, image_path: ui.ico("w_play.png"),
-                                    bg_color: TRANS, tip: "看完整榜单"}),
-              {left: 37, top: 37, w: 26, h: 26})
+    ImageView tri = SDL3.createImageView({w: 26, h: 26, image_path: ui.ico("w_play.png"),
+                                          bg_color: TRANS, tip: "播放榜首"})
+    tri.on_click(func() {
+        if topSid != "" and onPlayItem != null { onPlayItem(topSid, topTxt) }
+        else if onOpen != null { onOpen(ci) }
+    })
+    cwrap.add(tri, {left: 37, top: 37, w: 26, h: 26})
     body.add(cwrap, {grow: 0, shrink: 0, basis: 100, align: 1})
 
     VBox songs = SDL3.createVBox({x: 0, y: 0, w: 300, h: 100, pad_x: 0, pad_y: 0, spacing: 4})
