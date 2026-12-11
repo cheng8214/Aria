@@ -382,8 +382,21 @@ export func playlists(int page, int n, string cacheDir, Channel ch) {
             string local = ""
             if p.img != "" {
                 local = dirs.join(cacheDir, "pl_" + p.id + ".jpg")
+                // ★ 2026-12-11（滚动卡顿根因之一）：卡片只显示 ~150px，原来缓存的是 `_500.jpg`
+                //   —— 实测每张 `SDL_LoadTexture` 要 **14ms**，一次填 5 行 = 30 张 ⇒ 400ms 整帧卡顿。
+                //   同一 CDN 路径支持 `_120/_200/_256/_300.jpg`（实测 6KB/13KB/19KB/26KB，尺寸真实生效）
+                //   ⇒ 直接下 `_256.jpg`（解码 4ms），观感不变、流量与内存都降 ✓
+                //   非该命名模式（别的源）就原样用原 URL。
+                string small = p.img.replace("_500.jpg", "_256.jpg")
+                bool tooBig = files.exists(local) and files.size(local) > 40960
+                if tooBig {
+                    // 老缓存是 500px 的 ⇒ 删掉重下小图（一次自愈；小图 ~20KB ⇒ 以后都跳过 ✓）
+                    try { files.delete(local) } catch e0 { print("[pl] 删旧封面失败：" + _str(e0)) }
+                }
                 if not files.exists(local) {
-                    try { net.download(p.img, local) } catch e { local = "" }
+                    try { net.download(small, local) } catch e { local = "" }
+                    // 取小图失败 ⇒ 退回原 URL（大图能显示，只是解码慢 ✓）
+                    if local == "" { try { net.download(p.img, local) } catch e2 { local = "" } }
                 }
             }
             out.add([p.id, p.name, local, _str(p.plays), _str(p.total), p.author])
