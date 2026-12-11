@@ -414,8 +414,8 @@ export func save_shard(string id, string title, string artist, string root, stri
         try {
             string lyrTxt = ""
             try { lyrTxt = kuwo_lyric.fetchlyric(id) } catch e2 { print("[dl] 取歌词失败：" + _str(e2)) }
-            string err = audio.writeTag(f, title, artist, art, lyrTxt)
-            if err != "" { print("[dl] 内嵌跳过：" + err) }
+            // ★ 2026-12-11：封面先过 `art_for_embed`（超体积就嵌临时压缩件，见该函数注释）
+            embed_tags(f, title, artist, art, lyrTxt)
         } catch e {
             print("[dl] 内嵌失败：" + _str(e))
         }
@@ -458,6 +458,70 @@ func cover_maybe_compress(string art): string {
     return art
 }
 
+// ==================== 内嵌标签（封面体积封顶）2026-12-11 ====================
+// 起因（用户实测报障）：开了「封面：原图」+「把封面与歌词内嵌进音频文件」后，下载的歌**无法播放**，
+//   Windows 报 `0xC00D36C4`（"不支持的字节流类型 / 文件已损坏"）。
+//   根因**不在音频**：小易/酷我的"高清封面"实测是 1920~2000px 的 **PNG**（5MB 上下，
+//   还有存成 `.jpg` 的），内嵌后 FLAC 的**元数据区超过 4 MiB**，Windows Media Foundation
+//   的 FLAC 解码器直接拒绝整首文件（WMP / 电影和电视 / 资源管理器预览全打不开）。
+//   实测：同一首 flac 只换元数据 —— 3.98MB 封面能播、4.26MB 打不开；
+//   音频原样、只加 5MB PADDING 也打不开（⇒ 卡的是元数据区总长，不是图片尺寸/格式）。
+//   详见 LenoMusic/lib/music_tag.leno 的 MAX_META 注释。
+//
+// 处理原则：
+//   ① **同名 .jpg 不动**（「原图」就是原图，界面/桌面歌词用它）✓
+//   ② 只有**内嵌的那一份**超线时才临时缩一版（1600px/88 → 1280px/80 → 1024px/72），
+//      嵌完立刻删；压不出来就这次不带封面 —— 宁可少张图，也不能写出打不开的文件 ✗
+const int EMBED_ART_MAX = 1500000      // 内嵌封面字节上限（远低于 4MB 元数据线）
+
+// 返回**可用于内嵌**的封面路径：够小 ⇒ 原样返回；超线 ⇒ 临时压缩件（调用方负责删）；极少数压不出来 ⇒ ""
+func art_for_embed(string art): string {
+    if art == "" or not files.exists(art) { return "" }
+    if files.size(art) <= EMBED_ART_MAX { return art }
+    string tmp = art + ".embed.jpg"
+    Array[int] edges = [1600, 1280, 1024]
+    Array[int] quals = [88, 80, 72]
+    int i = 0
+    while i < edges.len() {
+        try {
+            if cov.compressTo(art, edges[i], quals[i], tmp) {
+                if files.exists(tmp) {
+                    if files.size(tmp) <= EMBED_ART_MAX { return tmp }
+                }
+            }
+        } catch e {
+            print("[dl] 内嵌封面压缩异常：" + _str(e))
+        }
+        try {
+            if files.exists(tmp) { files.delete(tmp) }
+        } catch e2 {
+            print("[dl] 清理临时封面失败：" + _str(e2))
+        }
+        i = i + 1
+    }
+    print("[dl] 封面过大且压缩失败，这次内嵌不带封面：" + art)
+    return ""
+}
+
+// 写标签（标题/歌手/封面/歌词）。⚠ 与下载结果无关：失败只记一行日志 ✓
+//   `tag` 只是日志前缀（酷我用 [dl]、小易用 [ffdl]）
+func embed_tags(string file, string title, string artist, string art, string lyr, string tag = "[dl]") {
+    string embArt = art_for_embed(art)
+    string err = ""
+    bool threw = false
+    try {
+        err = audio.writeTag(file, title, artist, embArt, lyr)
+    } catch e {
+        threw = true
+        print(tag + " 内嵌失败：" + _str(e))
+    }
+    if not threw and err != "" { print(tag + " 内嵌跳过：" + err) }
+    // 临时压缩件用完即删（embArt == art 时那是用户的同名 .jpg，绝不能删 ✗）
+    if embArt != "" and embArt != art {
+        try { files.delete(embArt) } catch e2 { print(tag + " 清理临时封面失败：" + _str(e2)) }
+    }
+}
+
 // ==================== 小易（ff）下载的「附件收尾」（2026-10-30）====================
 //   为什么需要单独一个函数：酷我那条在 `save_shard` 内部就把歌词/封面/内嵌一起做了，
 //   而小易走 `fetch_url`（只拿音频本体）⇒ 存 .lrc / 存封面 / 内嵌**全部漏掉**，
@@ -493,13 +557,9 @@ export func finish_ff(string file, string title, string artist, int tags,
     if wantArt and files.exists(art) { art = cover_maybe_compress(art) }
     // ③ 内嵌：写进音频本体（MP3 的 ID3v2 / FLAC 的 VORBIS_COMMENT+PICTURE）
     if (tags & 2) != 0 {
-        try {
-            string lt = if (tags & 1) != 0 then lrcText else ""
-            string err = audio.writeTag(file, title, artist, art, lt)
-            if err != "" { print("[ffdl] 内嵌跳过：" + err) }
-        } catch e3 {
-            print("[ffdl] 内嵌失败：" + _str(e3))
-        }
+        string lt = if (tags & 1) != 0 then lrcText else ""
+        // ★ 2026-12-11：同酷我那条 —— 封面超体积时嵌临时压缩件（小易的"高清封面"常是 5MB PNG）
+        embed_tags(file, title, artist, art, lt, "[ffdl]")
     }
 }
 

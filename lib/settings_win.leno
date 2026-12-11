@@ -325,15 +325,16 @@ export func show(Window parent, string defaultCache, Array[string] tabIcons,
     ckCover.set_tip("小酷一直是这么做的；关掉后只在「内嵌」需要时才临时取图。列表缩略图会改用内置占位图")
     tabs.addToPage(1, ckCover, 0, 266)
     // ---- 封面图：原图 / 压缩（★ 2026-11-28 用户要求）----
-    //   作用对象 = **上面的同名 .jpg** 与 **内嵌进音频的那一份**（两处同一份文件，
-    //   否则会出现"文件里一张压过的、旁边一张原图"✗）。参数不占 UI，写死在设置里可改 ✓
+    //   作用对象 = **上面的同名 .jpg**（列表 / 桌面歌词用的那张）。参数不占 UI，写死在设置里可改 ✓
+    //   ★ 2026-12-11：「原图」只管同名 .jpg；**内嵌的那一份**超过安全体积时会临时缩一版
+    //     （FLAC 元数据区 > 4MiB 会让 Windows 播放器整首打不开，见 downloads.leno 的 EMBED_ART_MAX）
     RadioButton rbCovRaw = SDL3.createRadioButton({text: "封面：原图", group: "cov",
                                                    checked: not cur.dl_cover_compress,
                                                    box: 18, gap: 8, font_size: 12.5})
     RadioButton rbCovZip = SDL3.createRadioButton({text: "封面：压缩", group: "cov",
                                                    checked: cur.dl_cover_compress,
                                                    box: 18, gap: 8, font_size: 12.5})
-    rbCovRaw.set_tip("下载到什么就存什么（原图可能 1000+ px / 几百 KB，内嵌进 mp3 会明显变大）")
+    rbCovRaw.set_tip("下载到什么就存什么（原图可能 1000+ px / 几百 KB）；内嵌时若体积过大，会临时缩一版（旁边 .jpg 仍留原图）")
     rbCovZip.set_tip("保持长宽比重编码为 JPEG：长边 ≤ " + _str(cur.dl_cover_edge)
                      + " px、质量 " + _str(cur.dl_cover_quality))
     tabs.addToPage(1, rbCovRaw, 0, 292)
@@ -347,6 +348,8 @@ export func show(Window parent, string defaultCache, Array[string] tabIcons,
     ckEmbed.set_tip("MP3 写 ID3v2（APIC 封面 + USLT 歌词）、FLAC 写 VORBIS_COMMENT + PICTURE；其它格式会跳过")
     tabs.addToPage(1, ckEmbed, 0, 344)
     tabs.addToPage(1, SDL3.dialogLabel("内嵌会改写音频文件本体（先写临时文件，成功才替换；不支持 m4a/ogg）", 11), 0, 372)
+    // ★ 2026-12-11：说明"内嵌封面有体积上限"—— 用户会遇到"原图 5MB 的 PNG"这种情况
+    tabs.addToPage(1, SDL3.dialogLabel("内嵌封面超 1.5MB 会自动缩一版；FLAC 元数据超 4MB 播放器打不开", 11), 0, 392)
 
     // ==================== 页 2：外观（只留「背景图 + 蒙版不透明度」）====================
     tabs.addToPage(2, SDL3.createLabel({text: "背景图片（留空 = 用应用自带的 images/bk.jpg）", font_size: 13}), 0, 18)
