@@ -75,9 +75,10 @@ export struct Settings {
     bool dl_lyric = true     // 下载歌曲时同时存一份同名 .lrc（默认开：几乎没人不要歌词 ✓）
     bool dl_cover = true     // 下载歌曲时同时存一份同名封面 .jpg（默认开：与小酷历来行为一致 ✓）
     bool embed_tag = false   // 把封面/歌词**内嵌**进音频文件（改文件本体，默认关，手动开 ✓）
-    // ★ 2026-11-28（用户要求）：封面图 **原图 / 压缩** 二选一 —— 同时作用于
-    //   ① 同名 .jpg（dl_cover）② 内嵌进音频的那份（embed_tag）⇒ 不会出现"文件里一张、旁边一张"✗
+    // ★ 2026-11-28（用户要求）：封面图 **原图 / 压缩** 二选一 —— 作用于**同名 .jpg**（dl_cover）
     //   · 已经比限制更小的图**原样保留**（重编码只会更糊，判据见 lib/cover_util.leno ✓）
+    //   ★ 2026-12-11：**内嵌的那一份不再复用同名 .jpg**（它只有 120px/约 5KB，嵌进音频太糊）：
+    //     酷我另取 1000px 大图到临时文件、嵌完即删；且只有勾了 `dl_cover` 才落同名 .jpg
     bool dl_cover_compress = false   // 默认原图（保持老行为，要省空间再开）
     int dl_cover_edge = 1280         // 压缩时长边上限（px）
     int dl_cover_quality = 88        // 压缩时 JPEG 质量（40..100）

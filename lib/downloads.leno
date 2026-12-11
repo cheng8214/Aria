@@ -257,12 +257,14 @@ export func save_shard(string id, string title, string artist, string root, stri
     //   ⇒ 列表显示 MP3、磁盘上是 flac（或反过来）的错乱
     string base = dirs.join(d, safe_name(artist + " - " + title))
     string art = art_of(root, title, artist)
-    // ★ 2026-10-30：封面也**受设置控制**（tags & 4 = 存封面，tags & 2 = 内嵌需要封面当素材）。
-    //   原来是无条件取 ⇒ 用户关掉"下载封面"照样会落一张 .jpg，设置形同虚设 ✗
-    bool wantArt = (tags & 4) != 0 or (tags & 2) != 0
-    if wantArt and not files.exists(art) { cover.cover_to(id, art) }     // 封面失败不影响下载 ✓
-    // ★ 2026-11-28：按设置压一下（「原图 / 压缩」）—— 内嵌与同名 .jpg 用的是**同一份**文件 ✓
-    if wantArt and files.exists(art) { art = cover_maybe_compress(art) }
+    // ★ 2026-10-30 / ★ 2026-12-11（用户实测）：**同名 .jpg 只在勾了「下载封面」时落盘**（tags&4）。
+    //   之前把 tags&2（内嵌要素材）也算进来 ⇒ 用户关了"下载封面"，下完旁边照样多一张 .jpg，
+    //   设置形同虚设 ✗。现在内嵌素材单独取一张 1000px 大图到临时文件（见 embed_tags 的 hdId），
+    //   嵌完就删 —— 既尊重开关，也避免把 120px 的 5KB 小图嵌进音频（太糊 ✗）。
+    bool wantArtFile = (tags & 4) != 0
+    if wantArtFile and not files.exists(art) { cover.cover_to(id, art) }   // 120px 够列表用 ✓
+    // ★ 2026-11-28：按设置压一下（「原图 / 压缩」）—— 作用于这张同名 .jpg ✓
+    if wantArtFile and files.exists(art) { art = cover_maybe_compress(art) }
     // 已有（两种扩展名都认）⇒ 直接完成，并把**实际格式**告诉界面 ✓
     if files.exists(base + ".flac") {
         int n = fsize(base + ".flac")
@@ -414,8 +416,8 @@ export func save_shard(string id, string title, string artist, string root, stri
         try {
             string lyrTxt = ""
             try { lyrTxt = kuwo_lyric.fetchlyric(id) } catch e2 { print("[dl] 取歌词失败：" + _str(e2)) }
-            // ★ 2026-12-11：封面先过 `art_for_embed`（超体积就嵌临时压缩件，见该函数注释）
-            embed_tags(f, title, artist, art, lyrTxt)
+            // ★ 2026-12-11：内嵌用**单独取的 1000px 大图**（hdId），并过 `art_for_embed` 封顶
+            embed_tags(f, title, artist, art, lyrTxt, "[dl]", id)
         } catch e {
             print("[dl] 内嵌失败：" + _str(e))
         }
@@ -505,8 +507,18 @@ func art_for_embed(string art): string {
 
 // 写标签（标题/歌手/封面/歌词）。⚠ 与下载结果无关：失败只记一行日志 ✓
 //   `tag` 只是日志前缀（酷我用 [dl]、小易用 [ffdl]）
-func embed_tags(string file, string title, string artist, string art, string lyr, string tag = "[dl]") {
-    string embArt = art_for_embed(art)
+//   `hdId` = 音源 id（仅酷我）：非空就**现取一张 1000px 大图**当内嵌素材 ——
+//     同名 .jpg 只有 120px / 约 5KB，嵌进音频在外部播放器里糊成一团（用户实测反馈 ✗）。
+//     大图落临时文件（`<同名>.jpg.hd.jpg`），嵌完即删；取不到才退回同名 .jpg ✓
+func embed_tags(string file, string title, string artist, string art, string lyr,
+                string tag = "[dl]", string hdId = "") {
+    string hd = ""
+    if hdId != "" {
+        string cand = art + ".hd.jpg"
+        if cover.cover_to_size(hdId, cand, 1000) { hd = cand }
+    }
+    string src = if hd != "" then hd else art
+    string embArt = art_for_embed(src)
     string err = ""
     bool threw = false
     try {
@@ -516,8 +528,12 @@ func embed_tags(string file, string title, string artist, string art, string lyr
         print(tag + " 内嵌失败：" + _str(e))
     }
     if not threw and err != "" { print(tag + " 内嵌跳过：" + err) }
-    // 临时压缩件用完即删（embArt == art 时那是用户的同名 .jpg，绝不能删 ✗）
-    if embArt != "" and embArt != art {
+    // 清理临时件：hd 素材 + `art_for_embed` 压出来的临时图
+    //   （embArt == src 时说明用的就是调用方给的图 —— 同名 .jpg 绝不能删 ✗）
+    if hd != "" {
+        try { files.delete(hd) } catch e2 { print(tag + " 清理内嵌封面失败：" + _str(e2)) }
+    }
+    if embArt != "" and embArt != src {
         try { files.delete(embArt) } catch e2 { print(tag + " 清理临时封面失败：" + _str(e2)) }
     }
 }
@@ -546,20 +562,34 @@ export func finish_ff(string file, string title, string artist, int tags,
         try { files.write(base + ".lrc", lrcText) }
         catch e1 { print("[ffdl] 写歌词失败：" + _str(e1)) }
     }
-    // ② 封面：内嵌也要用它当素材，所以 (tags&2) 也算
+    // ② 封面：**只在勾了「下载封面」时落同名 .jpg**（★ 2026-12-11：原来 tags&2 也算，
+    //    用户关了封面下载，内嵌素材下完却留在旁边，设置看着没生效 ✗）
     string art = base + ".jpg"
-    bool wantArt = (tags & 4) != 0 or (tags & 2) != 0
-    if wantArt and picUrl != "" and not files.exists(art) {
+    bool wantArtFile = (tags & 4) != 0
+    if wantArtFile and picUrl != "" and not files.exists(art) {
         try { net.download(picUrl, art) }
         catch e2 { print("[ffdl] 存封面失败：" + _str(e2)) }
     }
     // ★ 2026-11-28：与酷我那条同一套（设置里的「原图 / 压缩」）
-    if wantArt and files.exists(art) { art = cover_maybe_compress(art) }
+    if wantArtFile and files.exists(art) { art = cover_maybe_compress(art) }
     // ③ 内嵌：写进音频本体（MP3 的 ID3v2 / FLAC 的 VORBIS_COMMENT+PICTURE）
     if (tags & 2) != 0 {
         string lt = if (tags & 1) != 0 then lrcText else ""
-        // ★ 2026-12-11：同酷我那条 —— 封面超体积时嵌临时压缩件（小易的"高清封面"常是 5MB PNG）
-        embed_tags(file, title, artist, art, lt, "[ffdl]")
+        // 小易给的 picUrl 本身就是 1500~2000px 原图：
+        //   落了同名 .jpg 就用它（与「原图/压缩」设置一致）；没落 ⇒ 单下一份临时素材，嵌完删
+        string src = art
+        string hd = ""
+        if not wantArtFile and picUrl != "" {
+            hd = art + ".hd.jpg"
+            try { net.download(picUrl, hd) }
+            catch e3 { print("[ffdl] 取内嵌封面失败：" + _str(e3)) }
+            if files.exists(hd) { src = hd }
+        }
+        // ★ 2026-12-11：封面超体积时嵌临时压缩件（小易的"高清封面"常是 5MB PNG）
+        embed_tags(file, title, artist, src, lt, "[ffdl]")
+        if hd != "" {
+            try { files.delete(hd) } catch e4 { print("[ffdl] 清理内嵌封面失败：" + _str(e4)) }
+        }
     }
 }
 

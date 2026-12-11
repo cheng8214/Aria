@@ -73,12 +73,21 @@ func pic_url(string html): string {
 // 缓存有效性下限：真实封面 ≥ 几 KB；1 字节那种是**下载失败落下的空文件**
 //   ⚠ 实测踩过：`files.exists()` 为真就当成"已缓存"返回 ⇒ 1 字节的坏文件永远修不好，
 //     界面一直显示占位图 ✗
+//   ★ 2026-12-11：再加 JPEG/PNG 魔数判断 —— 404 错误页正文也可能 >2KB，
+//     只看体积会把一段 HTML 当成封面嵌进音频（用户报了"内嵌封面不对"）✗
 const int MIN_JPG = 2048      // 1×1 假图 / 极小的半截图都在 1KB 上下 ⇒ 门槛提到 2KB ✓
 
 func usable(string f): bool {
     if not files.exists(f) { return false }
     try {
-        return files.read(f).len() >= MIN_JPG
+        File fh = files.open(f, "rb")
+        int n = fh.len()
+        string head = fh.read(4)
+        fh.close()
+        if n < MIN_JPG or head.byte_len() < 3 { return false }
+        string jpg = strings.from_bytes([0xFF, 0xD8, 0xFF])
+        string png = strings.from_bytes([0x89, 0x50, 0x4E])
+        return head.byte_slice(0, 2) == jpg or head.byte_slice(0, 2) == png
     } catch e {
         return false
     }
@@ -116,8 +125,16 @@ export func cover_of(string id, string cacheDir): string {
 
 // 取封面并**存到指定位**（给"下载到本地"用：封面要跟着 mp3 一起落到下载目录，
 //   文件名与 mp3 同名 ⇒ 「本地音乐」列表能按文件名找到它 ✓）
-//   已有可用文件直接返回 true（不重复请求）
+//   已有可用文件直接返回 true。默认 120px（列表缩略图够用、解码内存最省 ✓）
 export func cover_to(string id, string destFile): bool {
+    return cover_to_size(id, destFile, 120)
+}
+
+// ★ 2026-12-11：按**边长**取封面（酷我 CDN 同一路径支持 /120/ /500/ /1000/，实测生效：
+//   同一首歌 120=5KB、500=56KB、1000=193KB）。内嵌进音频要用 1000px ——
+//   120px 的 5KB 小图嵌进去在外部播放器里糊成一团（用户实测反馈 ✗）。
+//   逐级回退 1000 → 500 → 120：个别老图没有大尺寸时不至于没封面
+export func cover_to_size(string id, string destFile, int size): bool {
     if id == "" or destFile == "" { return false }
     if usable(destFile) { return true }
     if files.exists(destFile) {
@@ -125,13 +142,28 @@ export func cover_to(string id, string destFile): bool {
     }
     try {
         var c = net.createClient()
-        string u = pic_of(c, id)
+        string u = pic_of_at(c, id, _str(size))
         if u != "" { net.download(u, destFile) }
         c.close()
     } catch e {
-        return false
+        print("[cover] 取 " + _str(size) + "px 封面失败：" + _str(e))
     }
-    return usable(destFile)
+    if usable(destFile) { return true }
+    if size > 500 { return cover_to_size(id, destFile, 500) }
+    if size > 120 { return cover_to_size(id, destFile, 120) }
+    try { files.delete(destFile) } catch e { print("[cover] 删无效文件失败：" + _str(e)) }
+    return false
+}
+
+// wapi 给的 `pic` 是 /500/，`pic_of` 会改回 /120/；这里再按目标边长换尺寸段
+//   （路径里没有 /120/ 段 ⇒ 维持原样，不硬猜 URL 规则 ✓）
+func pic_of_at(HttpClient c, string id, string size): string {
+    string u = pic_of(c, id)
+    if u == "" { return "" }
+    if size == "120" { return u }
+    string v = u.replace("/120/", "/" + size + "/")
+    if v == u { return u }
+    return v
 }
 
 // 500px 大图（**当前界面没用到**；留给以后的详情页/全屏播放）
