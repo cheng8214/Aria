@@ -600,12 +600,8 @@ export struct Player {
     Array[Array[string]] plCards = []
     int plPage = 0                // 已加载到第几页（滚到底 → +1 继续拉 ✓）
     float plScrollY = 0.0         // 加载更多前的滚动位置（重建后要恢复，否则跳回顶部 ✗）
-    // 精选页虚拟滚动的"上次重排依据"：滚动位置 + 视口布局版本（框架 ScrollView.get_layout_epoch）
-    //   ★ 2026-11-01：窗口放大后视口变高 ⇒ 可见行数变多，必须按新视口补填下面几行，
-    //     否则下半屏是空行槽（用户实测"放大后下面一大片空白"✗）。
-    //     两个都没变才跳过重排（省掉每拍 O(行数) 的遍历；重建后置 -1 逼它重排一次 ✓）
-    int dscEpoch = -1
-    float dscLastSy = -1.0
+    // 精选页虚拟滚动的重排已改由 ScrollView 每帧预渲染回调驱动（见 discover.leno 的 sync_current）
+    //   ★ 2026-12-18：原 Player tick 里的 dscEpoch/dscLastSy 两个字段已删除（不再需要）
     // 发现页当前 Tab（0=精选 / 1=热门歌手；2026-11-01 去掉「新歌速递」）
     //   ⚠ 必须存字段：点卡片 ♥ / 播放会 rebuild_content()，Tab 会重建回第 0 页 ✗
     int discTab = 0

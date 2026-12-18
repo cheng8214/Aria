@@ -1933,9 +1933,7 @@ extend pl.Player {
         }
         // 记下这次是按多宽的窗口排的版 —— resize 后拿它比较，尺寸不同才重建 ✓
         lastBuildW = _int(win.getSize().w)
-        // 整页重建 ⇒ 滚动区/行槽都是新的 ⇒ 下一拍 tick 必须重排一次（否则按旧依据跳过 ✗）
-        dscEpoch = -1
-        dscLastSy = -1.0
+        // 整页重建 ⇒ 滚动区/行槽都是新的 ⇒ discover.scroll_wrap 会重置自己的同步状态 ✓
         cardSize.winW = lastBuildW                  // 卡片尺寸按新窗口宽重算（lib/cards.leno）
         content.dispose()
         content.clear()
@@ -3016,19 +3014,9 @@ extend pl.Player {
             rebuild_content()            // 立刻显示"正在加载热门歌手…"
         }
 
-        // 发现页「精选」：① 虚拟滚动（只保留可见区附近的卡片）
-        //                 ② 滚到接近底部 ⇒ 自动加载下一页（无限滚 ✓）
+        // 发现页「精选」：虚拟滚动的行填/收已交给 ScrollView.set_pre_render 每帧做
+        //   （per-frame，见 discover.leno 的 sync_current ✓）；这里只管底部加载行显隐 + 续页。
         if curNav == NavTab.discover and discTab == 0 and plCards.len() > 0 {
-            float sy = page_disc.scroll_y()
-            // 只有在「滚动位置」或「视口布局」真变了时才重排：
-            //   视口版本号覆盖"窗口放大/缩小、最大化还原"这类**滚动位置没变但可见行数变了**的
-            //   情况（漏了它 → 放大后下面一直是空行槽，用户实测 ✗）
-            int ep = page_disc.layout_epoch()
-            if ep != dscEpoch or sy != dscLastSy {
-                dscEpoch = ep
-                dscLastSy = sy
-                page_disc.sync_visible(sy)           // 换页/滚动的行填收（没变化时是空转 ✓）
-            }
             // 底部「加载中…」行跟着 plLoading 显隐（常驻一行 ⇒ 不用重建整页、滚动不跳 ✓）
             page_disc.set_loading_visible(plLoading)
             if not plLoading and page_disc.near_bottom(200.0) {

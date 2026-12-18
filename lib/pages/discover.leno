@@ -22,6 +22,12 @@ const Color TXT_MID = #6B5B63FF
 const Color ACCENT = #E76F9BFF
 const Color LINE = #E8D5DEFF
 const Color TRANS = #00000000
+// ★ 2026-12-18：精选卡片墙的行间距与上下内边距（与 build_page 的 pg0 布局一致）
+//   ⚠ 虚拟滚动的行号计算必须**按同一口径**：每行占位 = rowH + GRID_GAP、首行顶在 LIST_PAD_Y
+//     （VBox 在每行后追加 spacing）。此前只除 rowH、忽略 spacing/pad ⇒ 越往下漂移越大，
+//     滚几页后填的行与真正可见行错开、整屏空白（用户实测截图 ✓）。
+const float GRID_GAP = 12.0
+const float LIST_PAD_Y = 6.0
 
 // ==================== 发现页 ====================
 export struct DiscoverCtx {
@@ -100,7 +106,7 @@ export func build_page(DiscoverCtx c): VBox {
     float cwAll = _float(c.cardSize.content_w() - _int(c.pad) * 2)
 
     // ① 精选：推荐歌单（6 列，超出可滚）
-    VBox pg0 = SDL3.createVBox({x: 0, y: 0, w: cwAll, h: 420, pad_x: 0, pad_y: 6, spacing: 12})
+    VBox pg0 = SDL3.createVBox({x: 0, y: 0, w: cwAll, h: 420, pad_x: 0, pad_y: LIST_PAD_Y, spacing: GRID_GAP})
     vLoadRow = []                      // 重建 ⇒ 旧的底部"加载中"行已销毁，先断引用 ✓
     if c.cards.len() == 0 {
         if c.loading {
@@ -298,6 +304,9 @@ float vRowH = 200.0
 int vCols = 6
 float vCwp = 150.0
 float vCwAll = 800.0
+// 虚拟滚动每帧预渲染同步的上一状态（见 sync_current / scroll_wrap 的 set_pre_render ✓）
+float vLastSy = -1.0
+int vLastEp = -1
 func(string, string, string):void vOnOpen = null
 
 // 重建一行：填真卡片
@@ -336,10 +345,16 @@ export func sync_visible(float scrollY) {
         if hh > vh { vh = hh }
     }
     // 视口高 + 上下各留 1 行余量（滚动时不至于看到空白 ✓）
-    int first = _int((scrollY - 160.0) / vRowH)
-    int last = _int((scrollY + vh + 160.0) / vRowH)
+    // ★ 2026-12-18：行坐标 = LIST_PAD_Y + r*(vRowH + GRID_GAP) —— 与 pg0 的 VBox 排布一致
+    //   （旧公式只按 r*vRowH 算，滚动越深漂移越大；到第 45 行已偏出 ~570px ⇒ 满屏空白 ✗）
+    float pitch = vRowH + GRID_GAP
+    int first = _int((scrollY - LIST_PAD_Y - 160.0 - vRowH) / pitch)
+    int last = _int((scrollY - LIST_PAD_Y + vh + 160.0) / pitch)
     if first < 0 { first = 0 }
     if last >= n { last = n - 1 }
+    // 底部/越界兜底：绝不出现 first > last（那会把**所有**行都回收成空槽 ⇒ 整屏空白 ✗）
+    if first >= n { first = n - 1 }
+    if last < first { last = first }
     for 0 : n - 1 to r {
         bool need = r >= first and r <= last
         if need and vRowState[r] < 0 {
@@ -351,6 +366,20 @@ export func sync_visible(float scrollY) {
     }
 }
 
+// 每帧 sync 后同步当前可见行（由 ScrollView.set_pre_render 在**渲染内容之前**调 ✓）
+//   ⚠ 不能只靠 200ms 的 Player tick：平滑滚动/拖滚动条是每帧改 scroll_y 的，
+//     两拍之间会滚过好几行 ⇒ 新进入视口的行还没填就是空白（用户拖几下满屏空白 ✓）。
+func sync_current() {
+    if dscSvp.len() == 0 { return }
+    var s = dscSvp[0]
+    float sy = s.get_scroll_y()
+    int ep = s.get_layout_epoch()
+    if ep == vLastEp and sy == vLastSy { return }
+    vLastEp = ep
+    vLastSy = sy
+    sync_visible(sy)
+}
+
 // Tab 页内容**不会自己滚** ⇒ 每页外面套一层固定高的 ScrollView
 //   `isMain`：精选页要额外登记滚动区（供"加载更多"判断 ✓）
 func scroll_wrap(VBox inner, float w, bool isMain): VBox {
@@ -360,7 +389,12 @@ func scroll_wrap(VBox inner, float w, bool isMain): VBox {
                                            bar_color: #E9CBD6FF})
     sv.set_content(inner)
     wrap.add(sv, {grow: 1, shrink: 1, align: 3})
-    if isMain { dscSvp = [sv] }     // 登记精选页的滚动区（加载更多靠它判断）
+    if isMain {
+        dscSvp = [sv]                 // 登记精选页的滚动区（加载更多靠它判断）
+        vLastSy = -1.0
+        vLastEp = -1
+        sv.set_pre_render(func() { sync_current() })
+    }
     return wrap
 }
 
