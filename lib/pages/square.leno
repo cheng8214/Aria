@@ -569,13 +569,20 @@ func feed_row(Array[string] f, SquareCtx c, float w): Card {
     if ta != null { ta(iv, uid + "_" + aver) }
     r.add(wrap, {grow: 0, shrink: 0, basis: d, align: 1})
 
-    r.add(ui.lbl(nm, 12, TXT, true), {grow: 0, shrink: 0, basis: 90, align: 1})
+    // 昵称也走截断：太长时到 90px 槽宽为止，不压到后面的「正在播放」上 ✓
+    Label nick = ui.lblFit(nm, 12, TXT, true)
+    r.add(nick, {grow: 0, shrink: 0, basis: 90, align: 1})
     string verb = if kind == "download" then "刚刚下载" else "正在播放"
     r.add(ui.lbl(verb, 11, if kind == "download" then TXT_DIM else ACCENT, false),
           {grow: 0, shrink: 0, basis: 64, align: 1})
     r.add(ui.lblFit(title, 12.5, TXT, false), {grow: 1, shrink: 1, align: 1})
     r.add(ui.lblFit(artist, 10.5, TXT_DIM, false), {grow: 0, shrink: 0, basis: 130, align: 1})
     Label when = ui.lbl(ago(f[6]), 10, TXT_DIM, false)
+    // ★ 2026-12-23 修「长歌手名和右侧时间叠在一起」（用户截图实测）：
+    //   Label 的 RIGHT 默认把 `x` 当**右锚点**（alignBox=false），而 HBox 给的是槽位**左端**
+    //   ⇒ 10 点几的「13 分钟前」整段往左画进歌手列（短歌手名时右边还空一大截）✗。
+    //   时间在本行是固定 72px 槽右对齐 ⇒ 必须开 align_box，按槽宽 `_w` 算右缘 ✓
+    when.set_align_box(true)
     when.set_align(2)
     r.add(when, {grow: 0, shrink: 0, basis: 72, align: 1})
     card.set_content(r)
