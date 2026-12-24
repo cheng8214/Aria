@@ -302,6 +302,11 @@ extend pl.Player {
         string extAq = if pl.g_audioQ == "lossless" then ".flac" else ".mp3"
         string f = dirs.join(ui.audioCacheDir(), id + extAq)
         // 已缓存 ⇒ 直接开声（createSound 是毫秒级，不会卡 ✓）
+        //   ★ 2026-12-24：先剔除旧版在 VIP 歌上缓存下来的 6 秒试听/提示音（252992/208879 字节）——
+        //     否则改了取直链逻辑也还会先播旧缓存里的「酷我登录状态已过期」提示音 ✗
+        if files.exists(f) and kuwo.is_trial_preview_size(files.size(f)) {
+            try { files.delete(f) } catch e { print("[play] 删旧试听缓存失败：" + _str(e)) }
+        }
         if files.exists(f) {
             play_ready(sg, f)
             return

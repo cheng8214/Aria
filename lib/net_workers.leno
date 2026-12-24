@@ -43,11 +43,19 @@ export func prepare(string id, string cacheDir, string quality, Channel ch) {
     // 已缓存 ⇒ 立刻回信（UI 那边只是 createSound，很快 ✓）
     // ⚠ 回信第 3 项带 **id**：用户连点两首时，UI 靠它丢弃过期回信（别把 A 的路径贴给 B ✓）
     if files.exists(f) {
+        if kuwo.is_trial_preview_size(files.size(f)) {
+            try { files.delete(f) } catch e { print("[play] 删旧试听缓存失败：" + _str(e)) }
+        }
+    }
+    if files.exists(f) {
         ch.send(["OK", f, id])
         return
     }
     // 另一种格式的旧缓存在 ⇒ 直接复用（切片换音质时不必重新下载 ✓）
     string alt = dirs.join(cacheDir, id + (if lossless then ".mp3" else ".flac"))
+    if files.exists(alt) and kuwo.is_trial_preview_size(files.size(alt)) {
+        try { files.delete(alt) } catch e { print("[play] 删旧试听缓存失败：" + _str(e)) }
+    }
     if files.exists(alt) {
         ch.send(["OK", alt, id])
         return
