@@ -58,31 +58,14 @@ const Color OK_BG = #E8F7ECFF
 const Color OK_TX = #2E7D32FF
 const Color BUSY_BG = #F3E6ECFF
 
-// 某个输入框当前是否聚焦（Z 组 Tab 链用）
+// 回车提交时判断焦点是否在"本表单的某个输入框"里
+//   ★ 2026-12-24：Tab 换焦点已交回框架 Window._focusKey（见 dlg.on_key 的注释），
+//     应用不再自己维护 Tab 链 —— 原来 self 挪一格 + 框架挪一格 = 跳两格 ✗
 func any_focused(Array[Edit] cs): bool {
     for cs to e {
         if e.is_focused() { return true }
     }
     return false
-}
-
-// 在一组输入框之间挪一格：Tab 往后、Shift+Tab 往前，首尾循环
-//   为什么要它：窗口的焦点链只管"链内控件"，而**鼠标点进输入框**这种路径不会更新链序号
-//   ⇒ 表单自己按"输入框摆放顺序"换焦点最直接，也不会和链打架（链那边看到 focusIdx<0 就放行 ✓）
-func tab_move(Array[Edit] cs, bool back) {
-    int n = cs.len()
-    if n == 0 { return }
-    int cur = -1
-    for 0 : n - 1 to i {
-        if cs[i].is_focused() { cur = i }
-    }
-    int nx = cur + 1
-    if back { nx = cur - 1 }
-    if nx < 0 { nx = n - 1 }
-    if nx >= n { nx = 0 }
-    for 0 : n - 1 to i { cs[i].blur() }
-    cs[nx].focus()
-    SDL3.markFrameRedraw()
 }
 
 // 取首行：卡片里只有一行位置放签名，而签名是多行文本 ⇒ 必须截断，
@@ -167,11 +150,6 @@ export func show(Window parent, func():void onChanged = null, bool force = false
     // 闭包里改局部变量可能按值捕获 ⇒ 用单元素数组（本仓库既有套路 ✓）
     Array[string] avatarPath = [curAvatar]     // 当前头像本地路径（"" = 用首字）
     Array[acc.Account] meBox = [cur]
-    // Tab 键的三条焦点链（顺序 = 界面摆放顺序；见 tab_move ✓）
-    Array[Edit] tabLogin = []
-    Array[Edit] tabReg = []
-    Array[Edit] tabReset = []
-
     // 状态条：失败浅红 / 成功浅绿 / 进行中浅粉灰（用户反馈"登录失败太不明显" ✓）
     HBox statusBar = SDL3.createHBox({x: 0, y: 0, w: dw - 40, h: 28, pad_x: 10, pad_y: 0,
                                       spacing: 0, bg_color: TRANS, bg_radius: 8})
@@ -212,6 +190,10 @@ export func show(Window parent, func():void onChanged = null, bool force = false
     Array[VBox] resetPaneBox = []
     Array[TabControl] tabsBox = []
     Array[CheckBox] rememberBox = []
+    // ★ 2026-12-24：找回页的密保问题（服务端异步拉取）+ 已加载问题对应的账号
+    Array[Label] rsQuestionBox = []
+    Array[Button] rsAskBtnBox = []
+    Array[string] qLoaded = [""]
 
     if logged {
         th.start(workers.stats_fetch, cur, stCh)
@@ -411,6 +393,13 @@ export func show(Window parent, func():void onChanged = null, bool force = false
                  {grow: 0, shrink: 0, basis: 20, align: 3})
         int innerW = dw - 40
         int paneH = 350
+        // ★ 2026-12-24 修复（用户实测「点忘记密码? 后整片空白、找不到返回登录」）：
+        //   root 是 VBox（子项纵向依次排列），原来把 tabs 和 resetPane 直接 add 进 root ⇒
+        //   resetPane 排在 tabs 后面、y≈root.y+462，而浮层 body 只有 448 高 ⇒
+        //   整个找回面板被 OverlayDialog 的内区裁剪掉，只剩状态栏那句提示，看着像空白页 ✗
+        //   ⇒ 用 AnchorBox 做同位置叠层槽（left/top 0 + 同样尺寸），两屏共用一格 ✓
+        AnchorBox paneSlot = SDL3.createAnchorBox({x: 0, y: 0, w: _float(innerW), h: _float(paneH)})
+        root.add(paneSlot, {grow: 0, shrink: 0, basis: _float(paneH), align: 3})
         TabControl tabs = SDL3.createTabControl({x: 0, y: 0, w: _float(innerW), h: _float(paneH),
                                                  tabs: ["登录", "注册"], active: 0,
                                                  tab_h: 42, font_size: 14.5,
@@ -422,7 +411,7 @@ export func show(Window parent, func():void onChanged = null, bool force = false
                                                  text_color: TXT_MID,
                                                  active_text_color: ACCENT,
                                                  accent_color: ACCENT})
-        root.add(tabs, {grow: 0, shrink: 0, basis: _float(paneH), align: 3})
+        paneSlot.add(tabs, {left: 0, top: 0, w: _float(innerW), h: _float(paneH)})
 
         // ---- 页 0：登录 ----
         Edit userEdit = SDL3.createEdit({text: cur.username, w: _float(innerW), h: 42, font_size: 13,
@@ -478,35 +467,52 @@ export func show(Window parent, func():void onChanged = null, bool force = false
                                            text_color: #FFFFFFFF})
         tabs.addToPage(1, regBtn, 0, 244)
 
-        // ---- 找回密码面板（与 tabs 同位置，登录后隐藏 tabs 显示它）----
+        // ---- 找回密码面板（与 tabs 同位置叠在 paneSlot 里，隐藏 tabs 显示它）----
         VBox resetPane = SDL3.createVBox({x: 0, y: 0, w: _float(innerW), h: _float(paneH),
                                           pad_x: 0, pad_y: 0, spacing: 8})
-        root.add(resetPane, {grow: 0, shrink: 0, basis: _float(paneH), align: 3})
+        paneSlot.add(resetPane, {left: 0, top: 0, w: _float(innerW), h: _float(paneH)})
         resetPane.set_visible(false)
 
-        Label resetHint = SDL3.createLabel({text: "输入注册时的账号、密保答案和新密码",
+        Label resetHint = SDL3.createLabel({text: "先填账号取密保问题，再用答案设置新密码",
                                             font_size: 12, text_color: TXT_MID})
         resetPane.add(resetHint, {grow: 0, shrink: 0, basis: 20, align: 0})
-        Edit rsUser = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+        // ★ 2026-12-24：账号行内放「获取问题」按钮，密保问题从服务端 /api/question 拉，不再让用户猜
+        HBox rsUserRow = SDL3.createHBox({x: 0, y: 0, w: _float(innerW), h: 38,
+                                          pad_x: 0, pad_y: 0, spacing: 8})
+        Edit rsUser = SDL3.createEdit({text: "", w: _float(innerW - 112), h: 38, font_size: 12.5,
                                        pad_x: 14.0, radius: 8, placeholder: "账号"})
-        resetPane.add(rsUser, {grow: 0, shrink: 0, basis: 38, align: 0})
+        Button rsAskBtn = SDL3.createButton({text: "获取问题", w: 104, h: 38, font_size: 12,
+                                             radius: 8, bg_color: #FFFFFFB4, hover_color: #FFFFFFFF,
+                                             border_color: LINE, text_color: ACCENT})
+        rsUserRow.add(rsUser, {grow: 1, shrink: 1, basis: _float(innerW - 112), align: 3})
+        rsUserRow.add(rsAskBtn, {grow: 0, shrink: 0, basis: 104, align: 3})
+        resetPane.add(rsUserRow, {grow: 0, shrink: 0, basis: 38, align: 0})
+        Label rsQuestionLbl = SDL3.createLabel({text: "密保问题：点「获取问题」加载",
+                                                font_size: 11.5, text_color: TXT})
+        resetPane.add(rsQuestionLbl, {grow: 0, shrink: 0, basis: 24, align: 0})
         Edit rsAns = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
                                       pad_x: 14.0, radius: 8,
-                                      placeholder: "密保答案（注册时填的那个）"})
+                                      placeholder: "密保答案（不区分大小写）"})
         resetPane.add(rsAns, {grow: 0, shrink: 0, basis: 38, align: 0})
         Edit rsPass = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
                                        pad_x: 14.0, radius: 8, password: true,
                                        placeholder: "新密码（至少 6 位）"})
         resetPane.add(rsPass, {grow: 0, shrink: 0, basis: 38, align: 0})
+        // ★ 2026-12-24：新密码二次输入校验（与注册页同口径，避免手滑锁死账号）
+        Edit rsPass2 = SDL3.createEdit({text: "", w: _float(innerW), h: 38, font_size: 12.5,
+                                        pad_x: 14.0, radius: 8, password: true,
+                                        placeholder: "再输入一次新密码"})
+        resetPane.add(rsPass2, {grow: 0, shrink: 0, basis: 38, align: 0})
         HBox rsRow = SDL3.createHBox({x: 0, y: 0, w: _float(innerW), h: 42, pad_x: 0, pad_y: 0, spacing: 10})
         Button rsBtn = SDL3.createButton({text: "重置密码", w: 160, h: 42, font_size: 13, radius: 8,
                                           bg_color: ACCENT, hover_color: #F08CB0FF,
                                           text_color: #FFFFFFFF})
-        Button rsBack = SDL3.createButton({text: "返回登录", w: 120, h: 42, type: "dark", font_size: 12})
+        Button rsBack = SDL3.createButton({text: "返回登录", w: 120, h: 42, font_size: 12.5, radius: 21,
+                                           bg_color: #FFFFFFB4, hover_color: #FFFFFFFF,
+                                           border_color: LINE, text_color: TXT_MID})
         rsRow.add(rsBtn, {grow: 0, shrink: 0, basis: 160, align: 1})
         rsRow.add(rsBack, {grow: 0, shrink: 0, basis: 120, align: 1})
         resetPane.add(rsRow, {grow: 0, shrink: 0, basis: 42, align: 0})
-        resetPane.add(SDL3.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
 
         // ---- 行为 ----
         // 登录动作抽成具名局部函数：**按钮点击 与 输入框回车 共用同一段逻辑**
@@ -573,21 +579,35 @@ export func show(Window parent, func():void onChanged = null, bool force = false
         regBtn.on_click(func() { do_register() })
         // 最后一个字段（密保答案）回车 = 提交注册；中途字段回车不提交（免得填一半就发请求 ✗）
         rA.on_enter(func() { do_register() })
-        // Tab 链（账号 → 密码；注册页 5 个；重置页 3 个 ✓）
-        tabLogin.add(userEdit)
-        tabLogin.add(passEdit)
-        tabReg.add(rUser)
-        tabReg.add(rPass)
-        tabReg.add(rPass2)
-        tabReg.add(rQ)
-        tabReg.add(rA)
+        // ★ 2026-12-24：从服务端拉该账号的密保问题（异步，回信见 poll_channels 的 "question" 分支）
+        func do_ask_question() {
+            if authBusy[0] { return }
+            string u = trim_text(rsUser.get_text())
+            if u == "" {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("请先填账号再获取密保问题")
+                SDL3.markFrameRedraw()
+                return
+            }
+            statusBar.set_bg_color(BUSY_BG)
+            statusLbl.set_text_color(TXT_MID)
+            statusLbl.set_text("正在获取密保问题…")
+            rsAskBtn.set_text("获取中…")
+            rsAskBtn.set_enabled(false)
+            SDL3.markFrameRedraw()
+            authBusy[0] = true
+            th.start(workers.question_op, cur.base, u, authCh)
+        }
         forgotBtn.on_click(func() {
             tabs.set_visible(false)
             resetPane.set_visible(true)
             rsUser.set_text(userEdit.get_text())     // 把已填的账号带过去，少打一次 ✓
             statusBar.set_bg_color(TRANS)
             statusLbl.set_text_color(TXT_MID)
-            statusLbl.set_text("用密保答案重置密码；成功后需重新登录")
+            statusLbl.set_text("先获取密保问题，再用答案重置密码；成功后需重新登录")
+            // 账号是从登录页带过来的 ⇒ 顺手拉取密保问题，少点一下 ✓
+            if trim_text(rsUser.get_text()) != "" { do_ask_question() }
             SDL3.markFrameRedraw()
         })
         rsBack.on_click(func() {
@@ -598,9 +618,50 @@ export func show(Window parent, func():void onChanged = null, bool force = false
             statusLbl.set_text("登录后，听歌 / 下载记录会同步到你的账号")
             SDL3.markFrameRedraw()
         })
+        rsAskBtn.on_click(func() { do_ask_question() })
+        rsUser.on_enter(func() { do_ask_question() })
+        rsUser.on_change(func() {
+            // 换号后旧问题立刻作废，避免拿 A 的问题填 B 的答案 ✗
+            if qLoaded[0] != "" and trim_text(rsUser.get_text()) != qLoaded[0] {
+                qLoaded[0] = ""
+                rsQuestionLbl.set_text("密保问题：账号已变更，请重新获取")
+            }
+        })
         // 重置密码动作（按钮 / 回车共用 ✓）
         func do_reset() {
             if authBusy[0] { return }         // 同上：窗口级回车 + Edit.on_enter 只算一次 ✓
+            string u = trim_text(rsUser.get_text())
+            string an = trim_text(rsAns.get_text())
+            string p = rsPass.get_text()
+            if u == "" or an == "" {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("账号和密保答案都要填")
+                SDL3.markFrameRedraw()
+                return
+            }
+            if qLoaded[0] != u {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("请先点「获取问题」加载该账号的密保问题")
+                SDL3.markFrameRedraw()
+                return
+            }
+            if p.byte_len() < 6 {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("新密码至少 6 位")
+                SDL3.markFrameRedraw()
+                return
+            }
+            // ★ 2026-12-24：新密码二次输入核对（与注册页一致，防手滑输错把自己锁在外面）
+            if p != rsPass2.get_text() {
+                statusBar.set_bg_color(ERR_BG)
+                statusLbl.set_text_color(ERR_TX)
+                statusLbl.set_text("两次输入的新密码不一致")
+                SDL3.markFrameRedraw()
+                return
+            }
             statusBar.set_bg_color(BUSY_BG)
             statusLbl.set_text_color(TXT_MID)
             statusLbl.set_text("正在重置…")
@@ -609,25 +670,25 @@ export func show(Window parent, func():void onChanged = null, bool force = false
             // ★ 2026-11-05：异步（回信在 onRender 的 "reset" 分支处理 ✓）
             //   成功后的"切回登录页 / 回填账号"也在那边做（那些控件要靠数组带出去）
             authBusy[0] = true
-            th.start(workers.reset_op, cur.base, trim_text(rsUser.get_text()),
-                     rsAns.get_text(), rsPass.get_text(), authCh)
+            th.start(workers.reset_op, cur.base, u, an, p, authCh)
         }
         rsBtn.on_click(func() { do_reset() })
-        rsPass.on_enter(func() { do_reset() })
+        // 新密码框回车 = 移到确认框；确认框回车 = 提交（与注册页同口径 ✓）
+        rsPass.on_enter(func() { rsPass2.focus(); SDL3.markFrameRedraw() })
+        rsPass2.on_enter(func() { do_reset() })
         // 登记到 onRender 的收信分支（异步回信要还原按钮 / 切页 ✓）
         loginBtnBox.add(loginBtn)
         regBtnBox.add(regBtn)
         rsBtnBox.add(rsBtn)
+        rsAskBtnBox.add(rsAskBtn)
+        rsQuestionBox.add(rsQuestionLbl)
         resetPaneBox.add(resetPane)
         tabsBox.add(tabs)
         rememberBox.add(remember)
-        tabReset.add(rsUser)
-        tabReset.add(rsAns)
-        tabReset.add(rsPass)
         enterOk.add(userEdit)
         enterOk.add(passEdit)
         enterOk.add(rA)
-        enterOk.add(rsPass)
+        enterOk.add(rsPass2)
         // 回车按"当前可见的那一屏"分发：找回密码面板 → 重置；注册页 → 注册；其余 → 登录 ✓
         enterSubmitBox.add(func() {
             // ⚠ 控件也要走数组：闭包按值捕获局部变量 ⇒ 直接写 resetPane/tabs 会拿到副本
@@ -653,15 +714,12 @@ export func show(Window parent, func():void onChanged = null, bool force = false
 
     // 浮层没有 Window.onEvent ⇒ TAB / 回车走框架 2026-11-29 新增的 dlg.on_key(..)
     dlg.on_key(func(Event ev): bool {
-        // Tab / Shift+Tab：在当前这一屏的输入框之间换焦点
-        //   （鼠标点进 Edit 后窗口 focusIdx 仍是 -1，框架会把 TAB 放行给 Edit ⇒ 必须应用接手 ✓）
-        if ev.isKeyDown() and ev.scancode() == Scancode.TAB {
-            bool back = (ev.keyMod() & 3) != 0
-            if any_focused(tabReset) { tab_move(tabReset, back) }
-            else if any_focused(tabReg) { tab_move(tabReg, back) }
-            else { tab_move(tabLogin, back) }
-            return true
-        }
+        // ★ 2026-12-24 修复（用户实测「密保答案后按 Tab 跳到第二个密码框，
+        //   再点第一个密码框输入时两个框同时响应」）：
+        //   Tab / Shift+Tab 交给框架 Window._focusKey —— 它已按控件树顺序下钻浮层、
+        //   按坐标同步焦点、统一 _applyFocus 刷 focused 状态 ✓
+        //   原来应用自己 tab_move 一格 + 框架 _focusKey 一格 = 跳两格，且应用不更新
+        //   窗口 focusRef ⇒ 焦点错位后点已聚焦框不清理旧焦点 ⇒ 两个 Edit 一起收字符 ✗
         // ★ 2026-11-10：回车提交走**窗口级兜底**（用户实测"输完密码回车没反应"✗）
         //   Edit.on_enter 依赖"事件派到控件 + 控件自己 focused"这一整条链，
         //   小键盘回车（KP_ENTER）、IME 组合态都可能让它断 ⇒ 焦点在任一输入框时
@@ -707,11 +765,23 @@ export func show(Window parent, func():void onChanged = null, bool force = false
                         if loginBtnBox.len() > 0 { loginBtnBox[0].set_text("登录"); loginBtnBox[0].set_enabled(true) }
                         if regBtnBox.len() > 0 { regBtnBox[0].set_text("注册"); regBtnBox[0].set_enabled(true) }
                         if rsBtnBox.len() > 0 { rsBtnBox[0].set_enabled(true) }
+                        if rsAskBtnBox.len() > 0 { rsAskBtnBox[0].set_text("获取问题"); rsAskBtnBox[0].set_enabled(true) }
                         if saveBtnBox.len() > 0 { saveBtnBox[0].set_enabled(true) }
                         if aok {
                             statusBar.set_bg_color(OK_BG)
                             statusLbl.set_text_color(OK_TX)
-                            if kind == "profile" {
+                            if kind == "question" {
+                                // ★ 2026-12-24：服务端回的问题展示出来，并记下账号（换号后失效 ✓）
+                                if aa.len() >= 5 {
+                                    qLoaded[0] = aa[4]
+                                    if rsQuestionBox.len() > 0 {
+                                        rsQuestionBox[0].set_text("密保问题：" + aa[3])
+                                    }
+                                }
+                                statusBar.set_bg_color(TRANS)
+                                statusLbl.set_text_color(TXT_MID)
+                                statusLbl.set_text("回答上面的密保问题并设置新密码")
+                            } else if kind == "profile" {
                                 acc.Account a2 = meBox[0]
                                 a2.nickname = aa[6]
                                 a2.bio = aa[7]
@@ -754,6 +824,7 @@ export func show(Window parent, func():void onChanged = null, bool force = false
                             if kind == "login" { pre = "登录失败：" }
                             else if kind == "register" { pre = "注册失败：" }
                             else if kind == "reset" { pre = "重置失败：" }
+                            else if kind == "question" { pre = "获取密保问题失败：" }
                             statusLbl.set_text(pre + amsg)
                         }
                         SDL3.markFrameRedraw()

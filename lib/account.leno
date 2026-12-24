@@ -498,6 +498,26 @@ export func avatar_path(string base, int uid, int aver, string cacheDir): string
     return ""
 }
 
+// 按账号取密保问题（找回页展示用）：{username} ⇒ 服务端返回的 question
+//   ★ 2026-12-24：配合找回页"显示服务端密保问题"的需求；账号不存在时服务端回统一占位问题，
+//     不泄露账号存在性，答案仍只在 /api/reset 校验 ✓
+export func security_question(string base, string user): Result[string] {
+    string u = user.trim()
+    if u == "" {
+        return rstd.err[string](rstd.ErrCode.INVALID_ARG, "请先填账号")
+    }
+    Response r = do_post(normalize_base(base), "/api/question", jsons.encode({username: u}), "")
+    if not r.ok() {
+        int code = if r.statusCode == 0 then rstd.ErrCode.NET else rstd.ErrCode.AUTH
+        return rstd.err[string](code, err_text(r))
+    }
+    var d = r.json()
+    if d == null { return rstd.err[string](rstd.ErrCode.PARSE, "服务器返回的不是 JSON") }
+    string q = _str(d.get("question", ""))
+    if q == "" { return rstd.err[string](rstd.ErrCode.PARSE, "服务器没有返回密保问题") }
+    return rstd.ok(q)
+}
+
 // 用密保找回密码：{username, answer, password} ⇒ 服务端校验答案后改密码，并吊销全部 token
 export func reset(string base, string user, string ans, string pass): Result[AuthOk] {
     string u = user.trim()

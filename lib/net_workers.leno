@@ -855,6 +855,18 @@ export func reset_op(string base, string user, string ans, string pass, Channel 
     ch.send(_auth_row("reset", acc.reset(base, user, ans, pass)))
 }
 
+// 取密保问题 → 回信 ["question", "1"/"0", msg, question, 请求的账号]
+//   （第 5 项带回账号：UI 靠它判断"已加载的问题是不是当前账号的"，避免换号后显示旧问题 ✓）
+export func question_op(string base, string user, Channel ch) {
+    string u = user.trim()
+    var r = acc.security_question(base, u)
+    if r.isErr() {
+        ch.send(["question", "0", r.msg, "", u])
+    } else {
+        ch.send(["question", "1", "", r.val, u])
+    }
+}
+
 // 改资料 → 回信 ["profile", ok, msg, "", "", "", 昵称, 签名, "", ""]
 export func profile_op(acc.Account a, string nick, string bio, Channel ch) {
     ch.send(_auth_row("profile", acc.update_profile(a, nick, bio)))
