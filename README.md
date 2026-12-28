@@ -6,6 +6,16 @@
 Aria 的客户端（Leno + SDL3）和服务端（[lenoAriaServer](https://gitee.com/cheng8214/lenoAriaServer)）全部是 Leno 代码，
 没有 Electron / 浏览器内核，打包后就是一个 `aria.exe`。
 
+## 界面预览
+
+| 首页 · 继续收听 / 为你推荐 | 搜索结果 · 无损音质与下载 |
+|:---:|:---:|
+| ![首页](docs/screenshots/home.jpg) | ![搜索结果](docs/screenshots/search.png) |
+
+| 发现 · 精选歌单 / 热门歌手 | 广场 · 热门下载 / 歌单广场 / 动态 |
+|:---:|:---:|
+| ![发现](docs/screenshots/discover.jpg) | ![广场](docs/screenshots/square.png) |
+
 ## 功能
 
 - **音乐**：搜索、排行榜、发现、试听、下载（可选格式 / 歌词 / 封面 / 内嵌标签）
